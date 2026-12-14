@@ -31,7 +31,7 @@ Download `Project-Resurrected_<version>_x64-setup.exe` from the [Releases page](
 
 - Windows 10 (22H2) or Windows 11, 64-bit
 - Your own Diablo II: Resurrected installation
-- [D2RLoader](https://d2rloader.net/download.html). The launcher tells you if it is missing or the wrong version.
+- [D2RLoader](https://github.com/D2RLoader/D2RLoader/releases). The launcher tells you if it is missing or the wrong version, and its **Get D2RLoader** button opens the version you need.
 - An internet connection to install and update.
 
 ## Updates

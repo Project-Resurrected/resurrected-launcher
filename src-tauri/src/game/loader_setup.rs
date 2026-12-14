@@ -1,15 +1,41 @@
 //! D2RLoader guidance (#59). The launcher never downloads, bundles or runs the
 //! loader installer: when the loader is missing, unsupported or modified it points the
-//! player to the official download page, and "Check again" reassesses readiness.
+//! player to the page offering the version the release pins, and "Check again" reassesses readiness.
 
-use crate::catalog::ReleaseManifest;
-use crate::contract::{LoaderGuidance, Readiness, LOADER_DOWNLOAD_PAGE};
+use crate::catalog::{Compatibility, ReleaseManifest};
+use crate::contract::{LoaderGuidance, Readiness, LOADER_DOWNLOAD_PAGE, LOADER_RELEASES_PAGE};
+
+/// The official page for a release's loader pin (#320). One exact version of 1.4 or
+/// later: its GitHub release tag (the manifest parser limits it to semver characters).
+/// Only pins older than 1.4: the website, as GitHub has no releases that old.
+/// Anything else (a series, several versions): the releases list.
+pub fn download_page(compatibility: &Compatibility) -> String {
+    // A series is `MAJOR.MINOR`, a version `MAJOR.MINOR.PATCH[-pre]`.
+    let legacy = |v: &String| {
+        let mut n = v
+            .split(['.', '-'])
+            .map(|p| p.parse::<u64>().unwrap_or(u64::MAX));
+        (n.next(), n.next()) < (Some(1), Some(4))
+    };
+    let versions = &compatibility.loader_versions;
+    if versions
+        .iter()
+        .chain(&compatibility.loader_series)
+        .all(legacy)
+    {
+        LOADER_DOWNLOAD_PAGE.to_string()
+    } else if let [version] = versions.as_slice() {
+        format!("{LOADER_RELEASES_PAGE}/tag/v{version}")
+    } else {
+        LOADER_RELEASES_PAGE.to_string()
+    }
+}
 
 /// Guidance for `readiness`, or `None` unless it is `loader_missing`,
 /// `loader_unsupported` or `loader_modified`. `manifest` is the one the readiness was assessed against
 /// (installed, else recommended); `allowed` is its [`crate::catalog::Compatibility::allowed_loaders`],
 /// `found` the unsupported or modified file's version (`None` when missing), and `download_page`
-/// [`crate::contract::LOADER_DOWNLOAD_PAGE`].
+/// is [`download_page`].
 pub fn guidance(readiness: &Readiness, manifest: &ReleaseManifest) -> Option<LoaderGuidance> {
     let found = match readiness {
         Readiness::LoaderMissing => None,
@@ -20,7 +46,7 @@ pub fn guidance(readiness: &Readiness, manifest: &ReleaseManifest) -> Option<Loa
     Some(LoaderGuidance {
         found,
         allowed: manifest.compatibility.allowed_loaders(),
-        download_page: LOADER_DOWNLOAD_PAGE.to_string(),
+        download_page: download_page(&manifest.compatibility),
     })
 }
 
@@ -37,11 +63,31 @@ mod tests {
     }
 
     #[test]
+    fn download_page_follows_the_pin() {
+        let mut c = manifest().compatibility;
+        for (versions, series, expected) in [
+            (
+                vec!["1.4.0-beta"],
+                vec![],
+                "https://github.com/D2RLoader/D2RLoader/releases/tag/v1.4.0-beta",
+            ),
+            (vec!["1.3.1-beta"], vec![], LOADER_DOWNLOAD_PAGE),
+            (vec!["1.3.1-beta", "1.4.0"], vec![], LOADER_RELEASES_PAGE),
+            (vec![], vec!["1.4"], LOADER_RELEASES_PAGE),
+            (vec![], vec!["1.3"], LOADER_DOWNLOAD_PAGE),
+        ] {
+            c.loader_versions = versions.into_iter().map(String::from).collect();
+            c.loader_series = series.into_iter().map(String::from).collect();
+            assert_eq!(download_page(&c), expected, "{c:?}");
+        }
+    }
+
+    #[test]
     fn missing_loader_has_no_found_version() {
         let g = guidance(&Readiness::LoaderMissing, &manifest()).unwrap();
         assert_eq!(g.found, None);
         assert_eq!(g.allowed, ["1.3.1-beta", "1.4.0"]);
-        assert_eq!(g.download_page, LOADER_DOWNLOAD_PAGE);
+        assert_eq!(g.download_page, LOADER_RELEASES_PAGE);
     }
 
     #[test]
@@ -55,7 +101,7 @@ mod tests {
         let g = guidance(&r, &manifest()).unwrap();
         assert_eq!(g.found.as_deref(), Some("0.9"));
         assert_eq!(g.allowed, ["1.3.1-beta", "1.4.0"]);
-        assert_eq!(g.download_page, LOADER_DOWNLOAD_PAGE);
+        assert_eq!(g.download_page, LOADER_RELEASES_PAGE);
     }
 
     #[test]
@@ -68,7 +114,7 @@ mod tests {
         let g = guidance(&r, &manifest()).unwrap();
         assert_eq!(g.found.as_deref(), Some("1.3.1-beta"));
         assert_eq!(g.allowed, ["1.3.1-beta", "1.4.0"]);
-        assert_eq!(g.download_page, LOADER_DOWNLOAD_PAGE);
+        assert_eq!(g.download_page, LOADER_RELEASES_PAGE);
     }
 
     #[test]

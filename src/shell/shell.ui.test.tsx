@@ -1019,7 +1019,7 @@ describe("journey states", () => {
     const { api, user } = mount("loader-missing");
     expect(await screen.findByText(/This release allows 1\.3\.1-beta/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Get D2RLoader" }));
-    expect(names(api)).toContain("openLoaderDownloadPage");
+    expect(api!.calls).toContainEqual({ name: "openLoaderDownloadPage", args: ["pd2r"] });
   });
 
   // issue 148: an allowed version whose bytes differ from the pinned official file.
