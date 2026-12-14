@@ -571,7 +571,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
       case "loader-missing":
         return (
           <>
-            {busy("primary", "Get D2RLoader", "loader", () => api.openLoaderDownloadPage().catch(fail))}
+            {busy("primary", "Get D2RLoader", "loader", () => api.openLoaderDownloadPage(product.id).catch(fail))}
             {!compact && busy("ghost", "Check again", "check", checkAgain)}
             {!compact && installed && manage}
           </>

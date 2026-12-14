@@ -171,7 +171,7 @@ Every state keeps the hero, ribbon, title and description. The state appears in 
 | --- | --- | --- |
 | D2R not found | `d2r-missing` | "Locate D2R", a red dot with "wasn't found on this PC", and a notice to choose the folder with `D2R.exe`. Nothing is moved or copied. |
 | Choose D2R location | `d2r-choose` | Dialog with a radio list of detected installations (path, store, build, support, whether PD2R is there) and "Browse for another folder…". The choice is remembered and can be changed in Settings. |
-| Loader not ready | `loader-missing` | "Get D2RLoader" opens the official download page (`https://d2rloader.net/download.html`) in the system browser, plus "Check again". The notice says D2RLoader is missing, or names the found version, and lists the versions this release allows. When an allowed version's bytes don't match the release's pinned official file (`loader_modified`, [#148](https://github.com/synpoox/resurrected-launcher/issues/148)), it says "D2RLoader.exe doesn't match the official D2RLoader 1.3.1-beta download, so it may be damaged or changed" and asks the player to reinstall it from the official page. The launcher never downloads or runs the loader installer ([#60](https://github.com/synpoox/resurrected-launcher/issues/60)). |
+| Loader not ready | `loader-missing` | "Get D2RLoader" opens the official page for the release's loader pin in the system browser (see below), plus "Check again". The notice says D2RLoader is missing, or names the found version, and lists the versions this release allows. When an allowed version's bytes don't match the release's pinned official file (`loader_modified`, [#148](https://github.com/synpoox/resurrected-launcher/issues/148)), it says "D2RLoader.exe doesn't match the official D2RLoader 1.3.1-beta download, so it may be damaged or changed" and asks the player to reinstall it from the official page. The launcher never downloads or runs the loader installer ([#60](https://github.com/synpoox/resurrected-launcher/issues/60)). |
 | Ready to install | `install` | "Install", plus the release, download size and free space needed. When some of the release's files are already in the product folder and none differ, the line also says how many are missing; Install adds only those ([#126](https://github.com/synpoox/resurrected-launcher/issues/126)). |
 | Existing install to adopt | `adopt` | Nothing installed by the launcher, but the product folder already holds every file of the offered release: "Adopt" replaces Install, with "alpha 0.4.2 is already in your game folder · Adopt uses it without downloading". Adopt writes only the launcher's record ([#126](https://github.com/synpoox/resurrected-launcher/issues/126)). |
 | Clean install finished | — | After a clean install, a notice above the action row: "**Clean install finished.** Your previous files were backed up." with **Open backup** (opens the newest backup folder) and **Dismiss**. No path is shown. It clears when another operation on the product starts ([#156](https://github.com/synpoox/resurrected-launcher/issues/156)). |
@@ -193,6 +193,14 @@ Every state keeps the hero, ribbon, title and description. The state appears in 
 | Offline | `offline` | Play still works: "Offline · alpha 0.4.1 verified · can't check for updates". The news feed reads "News needs a connection. Retry". When the catalog failed for another reason the line says that instead of Offline ([#272](https://github.com/synpoox/resurrected-launcher/issues/272)): "A launcher update is needed for the latest PD2R · Settings → Launcher → Check for updates", or "The latest PD2R release information couldn't be read · Try again later". |
 | Offline, never installed | `offline-empty` | No release to offer: Install is replaced by "Can't reach the release catalog" (or the same launcher-update and unreadable-release lines as Offline) with "Try again" (refreshes the catalog). Nothing is downloaded or installed until it loads. |
 | Coming soon | `coming-soon` | Ribbon, description and "Follow for updates on Discord ↗"; no tabs. It becomes "About Forever" once Forever has a public page. |
+
+**Loader page** ([#320](https://github.com/synpoox/resurrected-launcher/issues/320)). `game::loader_setup::download_page` picks it from the `compatibility` pin of the installed (else offered) release, so a new pin needs no launcher change. The frontend sends only the product ID, never a URL.
+
+| Pin | Page |
+| --- | --- |
+| One exact version, 1.4 or later | `https://github.com/D2RLoader/D2RLoader/releases/tag/v<version>` |
+| Only versions or series before 1.4 | `https://d2rloader.net/download.html` (GitHub has no releases that old) |
+| A series, or several versions | `https://github.com/D2RLoader/D2RLoader/releases` |
 
 ## Motion
 

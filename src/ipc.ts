@@ -304,9 +304,9 @@ export async function playProduct(productId: string): Promise<RunningGame> {
   return current(await invoke<Versioned<RunningGame>>("play_product", { product_id: productId }));
 }
 
-/** Opens the official D2RLoader download page in the default browser. */
-export async function openLoaderDownloadPage(): Promise<void> {
-  await invoke("open_loader_download_page");
+/** Opens the official D2RLoader page for the version the product's release pins. */
+export async function openLoaderDownloadPage(productId: string): Promise<void> {
+  await invoke("open_loader_download_page", { product_id: productId });
 }
 
 /** `product-state-changed`: read `getProductState` again. */

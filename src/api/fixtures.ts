@@ -655,7 +655,7 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
       set({ location: chosen, readiness: state.installed ? { status: "ready" } : { status: "not_installed" } });
       return Promise.resolve(structuredClone(chosen));
     },
-    openLoaderDownloadPage: () => done("openLoaderDownloadPage"),
+    openLoaderDownloadPage: (productId) => done("openLoaderDownloadPage", productId),
 
     getReleaseNotes(id) {
       record("getReleaseNotes", id);

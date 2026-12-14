@@ -66,7 +66,7 @@ export interface LauncherApi {
   /** Selects entry `index` of the latest detectGameLocations() reply. */
   selectGameLocation(index: number): Promise<GameLocation>;
   chooseGameLocation(): Promise<GameLocation | null>;
-  openLoaderDownloadPage(): Promise<void>;
+  openLoaderDownloadPage(productId: string): Promise<void>;
 
   // Patch Notes, folders, diagnostics, Start with Windows (#74)
   getReleaseNotes(productId: string): Promise<ReleaseNotes[]>;

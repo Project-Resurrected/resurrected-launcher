@@ -33,9 +33,6 @@ impl Desktop for Browser {
     fn pick_folder(&self) -> Option<PathBuf> {
         None
     }
-    fn open_loader_download_page(&self) -> std::io::Result<()> {
-        Ok(())
-    }
     fn open_link(&self, url: &str) -> std::io::Result<()> {
         self.0.lock().unwrap().push(url.to_owned());
         Ok(())

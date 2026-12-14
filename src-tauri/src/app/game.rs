@@ -18,7 +18,7 @@ use super::winapi::{self, ProcessHandle};
 use crate::catalog::{self, Availability, Feed, FEED_IDENTITY};
 use crate::contract::{
     ErrorCode, GameLocation, LauncherError, LoaderGuidance, OperationKind, ProductId, Readiness,
-    RunningGame, Versioned, LOADER_DOWNLOAD_PAGE,
+    RunningGame, Versioned, LOADER_RELEASES_PAGE,
 };
 use crate::game::process::{wait_until_exited, wait_until_exited_after_handoff};
 use crate::game::readiness::{self, Facts};
@@ -51,10 +51,8 @@ pub(super) const STARTUP_WINDOW: Duration = Duration::from_secs(30);
 pub trait Desktop: Send + Sync {
     /// The native folder picker; `None` when the player cancels.
     fn pick_folder(&self) -> Option<PathBuf>;
-    /// Opens [`LOADER_DOWNLOAD_PAGE`] in the default browser. No other URL.
-    fn open_loader_download_page(&self) -> io::Result<()>;
     /// Opens an `https` URL in the default browser: a link from a validated
-    /// `news.json` or a bundled product page, never one from the frontend.
+    /// `news.json`, a bundled product page or the loader page, never one from the frontend.
     fn open_link(&self, url: &str) -> io::Result<()>;
     /// Opens `dir` in Explorer. Paths are built natively only.
     fn open_folder(&self, dir: &Path) -> io::Result<()>;
@@ -91,13 +89,8 @@ impl Desktop for SystemDesktop {
             .ok()
     }
 
-    fn open_loader_download_page(&self) -> io::Result<()> {
-        // explorer.exe hands an https URL to the default browser; no shell parses it.
-        explorer().arg(LOADER_DOWNLOAD_PAGE).spawn().map(drop)
-    }
-
     fn open_link(&self, url: &str) -> io::Result<()> {
-        // As above: explorer.exe hands the URL to the browser; no shell parses it.
+        // explorer.exe hands an https URL to the default browser; no shell parses it.
         explorer().arg(url).spawn().map(drop)
     }
 
@@ -893,14 +886,20 @@ pub async fn play_product<R: Runtime>(
     launcher.inner().play(&app, &product_id).map(Versioned::new)
 }
 
-/// `open_loader_download_page`: opens the official D2RLoader download page
-/// ([`LOADER_DOWNLOAD_PAGE`]) in the default browser. Takes no URL.
+/// `open_loader_download_page`: opens the official D2RLoader page for the loader
+/// `product_id`'s installed (else offered) release pins, in the default browser.
+/// Takes no URL.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn open_loader_download_page(
     launcher: State<'_, Arc<Launcher>>,
+    product_id: ProductId,
 ) -> Result<(), LauncherError> {
+    let url = launcher.manifest_of(&product_id).map_or_else(
+        |_| LOADER_RELEASES_PAGE.to_string(),
+        |r| loader_setup::download_page(&r.manifest.compatibility),
+    );
     launcher
         .desktop
-        .open_loader_download_page()
-        .map_err(|e| internal(format!("opening {LOADER_DOWNLOAD_PAGE}: {e}")))
+        .open_link(&url)
+        .map_err(|e| internal(format!("opening {url}: {e}")))
 }

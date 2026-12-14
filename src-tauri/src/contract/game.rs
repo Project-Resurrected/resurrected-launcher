@@ -134,12 +134,16 @@ pub struct LoaderGuidance {
     /// The loader versions the release allows: each series as `1.4.x`,
     /// else the exact `compatibility.loader_versions`.
     pub allowed: Vec<String>,
-    /// Always [`LOADER_DOWNLOAD_PAGE`].
+    /// Resolved natively from the release's loader pin
+    /// (`game::loader_setup::download_page`); never supplied by the frontend.
     pub download_page: String,
 }
 
-/// The official D2RLoader download page, the only place guidance points to.
+/// D2RLoader's website, for pins older than its GitHub releases (before 1.4).
 pub const LOADER_DOWNLOAD_PAGE: &str = "https://d2rloader.net/download.html";
+
+/// D2RLoader's GitHub releases: one `tag/v<version>` page per release from 1.4.0-beta.
+pub const LOADER_RELEASES_PAGE: &str = "https://github.com/D2RLoader/D2RLoader/releases";
 
 /// One process whose image is under the selected D2R root.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

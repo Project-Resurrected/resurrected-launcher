@@ -23,6 +23,7 @@ pub use error::{ErrorCode, LauncherError};
 pub use fault::{FailAt, FaultInjector, FaultPoint, InjectedFault, NoFaults};
 pub use game::{
     GameLocation, GameStore, LoaderGuidance, Readiness, RunningGame, LOADER_DOWNLOAD_PAGE,
+    LOADER_RELEASES_PAGE,
 };
 pub use guard::{WriteGuard, DISPOSABLE_SENTINEL};
 pub use inventory::{

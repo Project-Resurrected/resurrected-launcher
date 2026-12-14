@@ -170,7 +170,7 @@ impl GameHost for FakeGame {
 #[derive(Clone, Default)]
 struct FakeDesktop {
     pick: Arc<Mutex<Option<PathBuf>>>,
-    opened: Arc<AtomicUsize>,
+    opened: Arc<Mutex<Vec<String>>>,
     /// Every folder opened in "Explorer".
     folders: Arc<Mutex<Vec<PathBuf>>>,
     /// Every file shown in its folder.
@@ -186,11 +186,8 @@ impl Desktop for FakeDesktop {
     fn pick_folder(&self) -> Option<PathBuf> {
         self.pick.lock().unwrap().clone()
     }
-    fn open_loader_download_page(&self) -> std::io::Result<()> {
-        self.opened.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-    fn open_link(&self, _: &str) -> std::io::Result<()> {
+    fn open_link(&self, url: &str) -> std::io::Result<()> {
+        self.opened.lock().unwrap().push(url.to_owned());
         Ok(())
     }
     fn open_folder(&self, dir: &Path) -> std::io::Result<()> {
@@ -988,8 +985,9 @@ fn loader_readiness_carries_guidance_from_the_assessed_manifest() {
     assert_eq!(guidance.allowed, r1.manifest.compatibility.loader_versions);
     assert_eq!(guidance.download_page, LOADER_DOWNLOAD_PAGE);
 
-    rig.invoke("open_loader_download_page", json!({})).unwrap();
-    assert_eq!(rig.desktop.opened.load(Ordering::SeqCst), 1);
+    rig.invoke("open_loader_download_page", json!({ "product_id": "pd2r" }))
+        .unwrap();
+    assert_eq!(*rig.desktop.opened.lock().unwrap(), [LOADER_DOWNLOAD_PAGE]);
     // "Check again" after the player installs the loader.
     fs::write(rig.game.d2r().join("D2RCore.dll"), b"core").unwrap();
     let state = rig.state();
@@ -1114,6 +1112,24 @@ fn offline_with_no_catalog_reports_nothing_to_offer() {
     });
 }
 
+// #320: PD2R 0.6.0-alpha pins 1.4.0-beta, which only its GitHub release page offers.
+#[test]
+fn get_d2rloader_opens_the_pinned_release_page() {
+    let rig = Rig::new();
+    let r1 = rig.publish_with(PD2R_1, |m| {
+        m.compatibility.loader_versions = vec!["1.4.0-beta".into()];
+        m.compatibility.loader_builds.clear();
+    });
+    rig.game.product_root(&r1);
+    rig.start_up();
+    fs::remove_file(rig.game.d2r().join("D2RCore.dll")).unwrap();
+    let page = "https://github.com/D2RLoader/D2RLoader/releases/tag/v1.4.0-beta";
+    assert_eq!(rig.state().loader_guidance.unwrap().download_page, page);
+    rig.invoke("open_loader_download_page", json!({ "product_id": "pd2r" }))
+        .unwrap();
+    assert_eq!(*rig.desktop.opened.lock().unwrap(), [page]);
+}
+
 #[test]
 fn game_commands_take_no_paths_or_urls() {
     let rig = Rig::new();
@@ -1126,10 +1142,10 @@ fn game_commands_take_no_paths_or_urls() {
     );
     rig.invoke(
         "open_loader_download_page",
-        json!({ "url": "https://evil.example" }),
+        json!({ "product_id": "pd2r", "url": "https://evil.example" }),
     )
     .unwrap();
-    assert_eq!(rig.desktop.opened.load(Ordering::SeqCst), 1);
+    assert_eq!(*rig.desktop.opened.lock().unwrap(), [LOADER_DOWNLOAD_PAGE]);
     assert_eq!(rig.state().location.unwrap().location.path, rig.game.d2r());
 }
 
