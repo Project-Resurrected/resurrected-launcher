@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.3
+
+Get D2RLoader now opens the right D2RLoader version.
+
+### Fixed
+
+- **Get D2RLoader** now opens the download for the version your mod needs, including D2RLoader 1.4.0-beta for Project Diablo 2: Resurrected 0.6.0-alpha. (#321)
+
 ## 0.2.2
 
 Faster cold starts for Project Diablo 2: Resurrected.
