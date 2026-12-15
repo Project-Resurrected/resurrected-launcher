@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::journal::io_error;
+use super::packed::{self, ARCHIVE};
 use super::paths::{cached_pack, pack_cache, pack_cache_exists, under};
 use super::preflight::SpaceNeeds;
 use super::preserve::{self, at, fate, is, mandatory_settings, Digest, Fate, Files, OnDisk};
@@ -119,6 +120,8 @@ pub struct Inspection {
     pub(crate) expect_backup: Vec<(String, Want)>,
     /// Every release file read, with the size and modified time it had (#300).
     pub(crate) files: Stamps,
+    pub(crate) loose_tree: bool,
+    pub(crate) packed_source: Option<packed::Source>,
 }
 
 fn invalid(why: impl Into<String>) -> LauncherError {
@@ -176,7 +179,12 @@ fn check_request(state: &StateStore, req: &Request) -> Result<(), LauncherError>
     let installed_id = record.map(|r| r.release_id.as_str());
     let ok = match req.kind {
         Install | Adopt => installed_id.is_none(),
-        Update => installed_id.is_some_and(|id| id != m.release_id),
+        Update => installed_id.is_some_and(|id| {
+            id != m.release_id
+                || (record.is_some_and(|r| {
+                    r.packed_archive.is_none() && r.manifest_sha256 == req.release_sha256
+                }) && packed::supported(m))
+        }),
         Repair | Uninstall => installed_id == Some(m.release_id.as_str()),
         CleanInstall => true,
     };
@@ -236,12 +244,70 @@ pub(crate) fn inspect(
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Inspection, LauncherError> {
     use OperationKind::*;
-    check_request(&*lock(state)?, req)?;
+    let (kind, new) = (req.kind, req.release);
+    let receipt = {
+        let state = lock(state)?;
+        check_request(&state, req)?;
+        state
+            .installed_release(&new.product_id)
+            .and_then(|r| r.packed_archive)
+    };
+    let migrating = kind == Update && receipt.is_none() && packed::requested(req, root, None);
+    let loose_tree = migrating
+        && match std::fs::symlink_metadata(root.join(ARCHIVE)) {
+            Ok(_) => {
+                packed::check_tree(root, req.installed.expect("update requires baseline"), None)?;
+                true
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(io_error("checking loose mod", root, e)),
+        };
     let mut files = Files::trusting(trusted);
+    let packed_source = if let Some(receipt) = receipt.filter(|_| kind != CleanInstall) {
+        if matches!(kind, Update | Repair) && !packed::logical_manifest(new) {
+            return Err(packed::failure(
+                "the target cannot be installed as a packed MPQ",
+            ));
+        }
+        let digest = match files.on_disk(&root.join(ARCHIVE), ARCHIVE)? {
+            OnDisk::File(digest) => Some(digest),
+            OnDisk::Absent => None,
+            OnDisk::Other => {
+                return Err(packed::failure(
+                    "the installed MPQ path is no longer a regular file",
+                ))
+            }
+        };
+        Some(packed::Source {
+            digest,
+            reusable: digest == Some(packed::digest(receipt)),
+        })
+    } else {
+        None
+    };
+    let old_members = req.installed.map(files_by_fold).unwrap_or_default();
+    let read_live = |files: &mut Files, f: &ExpectedFile| {
+        if let Some(source) = packed_source {
+            if packed::entry(f.path.as_str()).is_some() {
+                let existing = old_members
+                    .get(&fold(f.path.as_str()))
+                    .filter(|_| source.reusable);
+                return Ok(existing.map_or(OnDisk::Absent, |old| {
+                    OnDisk::File((old.size, *old.sha256.as_bytes()))
+                }));
+            }
+        }
+        // A clean install can replace the whole packed root with a loose root.
+        if receipt.is_some() && kind == CleanInstall && packed::entry(f.path.as_str()).is_some() {
+            return Ok(OnDisk::Absent);
+        }
+        files.on_disk(&under(root, &f.path), f.path.as_str())
+    };
     // Files the record does not vouch for are hashed in parallel up front (#300).
     let mut listed = BTreeSet::new();
     let paths: Vec<_> = (req.release.inventory.files().iter())
         .chain(req.installed.into_iter().flat_map(|m| m.inventory.files()))
+        .filter(|f| receipt.is_none() || packed::entry(f.path.as_str()).is_none())
         .filter(|f| listed.insert(fold(f.path.as_str())))
         .map(|f| (under(root, &f.path), f.path.to_string()))
         .collect();
@@ -249,7 +315,6 @@ pub(crate) fn inspect(
     files.prefetch(&paths, &AtomicBool::new(false), &mut |done| {
         progress(done, total)
     });
-    let (kind, new) = (req.kind, req.release);
     // Repair restores the installed release, so it is its own baseline.
     let baseline = if kind == Repair {
         Some(new)
@@ -278,6 +343,8 @@ pub(crate) fn inspect(
         expect: Vec::new(),
         expect_backup: Vec::new(),
         files: Stamps::new(),
+        packed_source,
+        loose_tree,
     };
     let (plan, expect) = (&mut insp.plan, &mut insp.expect);
     let mut known: BTreeSet<String> = new
@@ -286,12 +353,28 @@ pub(crate) fn inspect(
         .iter()
         .map(|f| fold(f.path.as_str()))
         .collect();
+    if let Some(source) = packed_source {
+        known.insert(fold(ARCHIVE));
+        if let Some(digest) = source.digest {
+            if kind == Uninstall && !source.reusable {
+                plan.to_keep.push(packed::path());
+            } else {
+                plan.to_backup.push(packed::path());
+                insp.expect_backup
+                    .push((ARCHIVE.into(), Want::File(digest)));
+            }
+        }
+        expect.push((ARCHIVE.into(), Want::Absent));
+    }
 
     if kind == Uninstall {
         // Byte-identical release files are removed; other managed files (changed,
         // damaged) go to the labelled backup; edited shipped defaults stay (#266).
         for f in new.inventory.files() {
-            match files.on_disk(&under(root, &f.path), f.path.as_str())? {
+            if packed_source.is_some() && packed::entry(f.path.as_str()).is_some() {
+                continue;
+            }
+            match read_live(&mut files, f)? {
                 OnDisk::File(d) if is(&d, f) => {
                     plan.to_backup.push(f.path.clone());
                     insp.expect_backup.push((f.path.to_string(), Want::File(d)));
@@ -319,13 +402,24 @@ pub(crate) fn inspect(
         // can copy instead of downloading their pack.
         let mut local = BTreeSet::new();
         for f in new.inventory.files() {
-            let disk = files.on_disk(&under(root, &f.path), f.path.as_str())?;
+            let disk = read_live(&mut files, f)?;
             let base = old.get(&fold(f.path.as_str())).map(|o| {
                 (
                     *o,
                     baseline.map_or(Ownership::Unknown, |b| b.ownership_of(&o.path)),
                 )
             });
+            if loose_tree && packed::entry(f.path.as_str()).is_some() {
+                if let OnDisk::File(d) = disk {
+                    if !base.is_some_and(|(old, _)| is(&d, old)) {
+                        return Err(packed::failure(format!(
+                            "Move the edited override {} outside the mod before updating",
+                            f.path
+                        )));
+                    }
+                    insp.expect_backup.push((f.path.to_string(), Want::File(d)));
+                }
+            }
             let want = Want::File((f.size, *f.sha256.as_bytes()));
             let mut fate = match kind {
                 // Adopt changes nothing; LiveVerified checks managed files match.
@@ -335,6 +429,15 @@ pub(crate) fn inspect(
                 },
                 _ => fate(disk, f, new.ownership_of(&f.path), base),
             };
+            // Preserve edited companion settings even when older manifests
+            // labelled them as managed. An untouched default can still update.
+            if (migrating || packed_source.is_some())
+                && kind == Update
+                && f.path.as_str().starts_with("d2rloader/config/")
+                && matches!(disk, OnDisk::File(d) if !is(&d, f) && base.is_some_and(|(old, _)| !is(&d, old)))
+            {
+                fate = Fate::KeepEdited;
+            }
             // Clean install: an older release's untouched file is not carried
             // forward or listed; the new release's goes live (#134).
             if kind == CleanInstall && matches!(fate, Fate::KeepEdited | Fate::Conflict) {
@@ -359,7 +462,9 @@ pub(crate) fn inspect(
                 Fate::Replace => {
                     let d = file_digest(disk)?;
                     plan.to_backup.push(f.path.clone());
-                    insp.expect_backup.push((f.path.to_string(), Want::File(d)));
+                    if !loose_tree || packed::entry(f.path.as_str()).is_none() {
+                        insp.expect_backup.push((f.path.to_string(), Want::File(d)));
+                    }
                     plan.to_live.push(f.path.clone());
                     expect.push((f.path.to_string(), want));
                 }
@@ -419,14 +524,18 @@ pub(crate) fn inspect(
                     }
                     known.insert(key);
                     // Removed by the new release: only the old release's exact bytes go.
-                    if let OnDisk::File(d) =
-                        files.on_disk(&under(root, &f.path), f.path.as_str())?
-                    {
+                    if let OnDisk::File(d) = read_live(&mut files, f)? {
                         if is(&d, f) {
                             plan.to_backup.push(f.path.clone());
                             insp.expect_backup.push((f.path.to_string(), Want::File(d)));
                             expect.push((f.path.to_string(), Want::Absent));
                         } else {
+                            if loose_tree && packed::entry(f.path.as_str()).is_some() {
+                                return Err(packed::failure(format!(
+                                    "Move the edited override {} outside the mod before updating",
+                                    f.path
+                                )));
+                            }
                             insp.preserved.push(f.path.clone());
                             expect.push((f.path.to_string(), Want::File(d)));
                         }
@@ -450,6 +559,7 @@ pub(crate) fn inspect(
             manifest_sha256: req.release_sha256,
             installed_at: secs,
             verified: true,
+            packed_archive: None,
             d2r_location: Some(req.d2r.to_path_buf()),
         };
         plan.record =
@@ -500,11 +610,38 @@ pub(crate) fn inspect(
             }
         }
     }
+    if packed::requested(req, root, packed_source) {
+        let scratch = match packed_source.filter(|s| s.reusable).and_then(|s| s.digest) {
+            Some(_) => new
+                .inventory
+                .files()
+                .iter()
+                .map(|f| f.size)
+                .max()
+                .unwrap_or_default(),
+            None => 0,
+        };
+        plan.space.staging = plan
+            .space
+            .staging
+            .saturating_add(1 << 32)
+            .saturating_add(scratch);
+    }
     if kind == CleanInstall {
         // The whole old root becomes the labelled backup; nothing moves file by file.
         plan.to_backup.clear();
         insp.expect_backup.clear();
         plan.to_live.clear();
+    }
+    if packed_source.is_some() {
+        // The packed entries are verified individually in staging. Only the
+        // physical MPQ may move to backup or be pruned in the live tree.
+        plan.to_backup
+            .retain(|p| packed::entry(p.as_str()).is_none());
+        insp.expect_backup
+            .retain(|(p, _)| packed::entry(p).is_none());
+        plan.prune_if_empty
+            .retain(|p| packed::entry(p.as_str()).is_none() && p.as_str() != ARCHIVE);
     }
 
     // Unknown files (saves, plugins, anything unlisted) must still be there after.

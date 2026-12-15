@@ -336,6 +336,17 @@ impl Launcher {
             Ok(Readiness::Ready | Readiness::UpdateAvailable) if mod_missing => {
                 Readiness::RepairNeeded
             }
+            Ok(Readiness::Ready)
+                if record.as_ref().is_some_and(|r| r.packed_archive.is_none())
+                    && recommended.as_ref().is_some_and(|r| {
+                        record
+                            .as_ref()
+                            .is_some_and(|i| i.manifest_sha256 == r.sha256)
+                            && crate::install::packed::supported(&r.manifest)
+                    }) =>
+            {
+                Readiness::UpdateAvailable
+            }
             Ok(r) => r,
             // A pinned loader file could not be hashed: unverified, so not playable.
             Err(_) => Readiness::BuildUnsupported {

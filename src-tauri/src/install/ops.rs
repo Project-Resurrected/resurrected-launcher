@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use super::download::Downloader;
+use super::download::{Downloader, Fetched};
 use super::extract::{extract, extract_packs, verify_staging, SevenZip};
 use super::journal::{refuse_pending_journal, Paths};
 use super::lock::OperationLock;
+use super::packed;
 use super::paths::{pack_cache_exists, sibling_exists, TransactionPaths};
 use super::plan::{self, Conflict, Inspection, Request};
 use super::preflight::Host;
@@ -218,9 +219,14 @@ struct OpSteps<'a> {
     insp: Inspection,
     /// What live verification read, for the installed-file record (#300).
     live: Stamps,
+    packed_prepared: bool,
 }
 
 impl Steps for OpSteps<'_> {
+    fn prepared_plan(&self) -> Option<&transaction::Plan> {
+        self.packed_prepared.then_some(&self.insp.plan)
+    }
+
     fn perform(&mut self, b: Boundary, paths: &Paths) -> Result<(), LauncherError> {
         let cancel = self.env.cancel;
         if cancel.load(Ordering::Relaxed) {
@@ -282,6 +288,8 @@ impl Steps for OpSteps<'_> {
                         .map_err(|e| super::journal::io_error("creating", tx.packs(), e))?;
                 }
                 let mut done = 0;
+                let started = std::time::Instant::now();
+                let mut downloaded = 0;
                 for &i in packs {
                     let a = &m.packs[i].archive;
                     let dest = tx.pack(a);
@@ -289,15 +297,26 @@ impl Steps for OpSteps<'_> {
                     sibling_exists(&dest, false)?;
                     let mut partial = dest.clone().into_os_string();
                     partial.push(".partial");
-                    self.env.downloader.fetch_verified(
+                    let fetched = self.env.downloader.fetch_verified(
                         a,
                         &dest,
                         Path::new(&partial),
                         cancel,
                         &mut |n, _| injector.bytes(done + n, total),
                     )?;
+                    if fetched == Fetched::Downloaded {
+                        downloaded += a.size;
+                    }
                     done += a.size;
                     injector.bytes(done, total);
+                }
+                if packed::requested(self.req, &paths.root, self.insp.packed_source) {
+                    if let Ok(state) = lock(self.env.state) {
+                        state.log(&format!(
+                            "Packed MPQ source packs: {downloaded} bytes downloaded, {} bytes reused in {:.3}s",
+                            done - downloaded, started.elapsed().as_secs_f64()
+                        ));
+                    }
                 }
                 Ok(())
             }
@@ -347,37 +366,78 @@ impl Steps for OpSteps<'_> {
                         p.carry_forward.clone(),
                     )
                 };
-                if moves(&fresh) != moves(&self.insp) {
+                if moves(&fresh) != moves(&self.insp)
+                    || fresh.packed_source != self.insp.packed_source
+                {
                     return Err(LauncherError::new(
                         ErrorCode::InventoryMismatch,
                         "the product folder changed during the operation",
                     ));
                 }
                 self.insp = fresh;
+                match packed::prepare(
+                    self.req,
+                    paths,
+                    &mut self.insp,
+                    cancel,
+                    self.env.host,
+                    injector,
+                ) {
+                    Ok(packed::Preparation::Packed(m)) => {
+                        self.packed_prepared = true;
+                        if let Ok(state) = lock(self.env.state) {
+                            state.log(&format!(
+                                "Packed MPQ: {} bytes, {:.3}s assembly, {:.3}s verification",
+                                m.bytes,
+                                m.assembly.as_secs_f64(),
+                                m.verification.as_secs_f64()
+                            ));
+                        }
+                    }
+                    Ok(packed::Preparation::Unchanged) => {}
+                    Ok(packed::Preparation::LooseFallback(error)) => {
+                        if let Ok(state) = lock(self.env.state) {
+                            state.log(&format!(
+                                "Packing failed, using verified loose files: {}",
+                                error.message
+                            ));
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
                 // Files move next: the record stops vouching until the commit rewrites it.
                 record::drop_record(&record_path(self.env.state, self.req)?)
             }
             Boundary::LiveVerified => {
                 // What moved to `B` is what was inspected; else roll back, putting it back.
                 // A real I/O error surfaces as itself.
-                let mut backup = Files::default();
+                if self.packed_prepared && self.insp.loose_tree {
+                    packed::check_tree(
+                        &paths.backup,
+                        self.req.installed.expect("migration baseline"),
+                        Some(&self.insp.expect_backup),
+                    )?;
+                }
                 let expect_backup = &self.insp.expect_backup;
-                plan::verify_live(
-                    &paths.backup,
-                    expect_backup,
-                    &mut backup,
-                    cancel,
-                    &mut |_, _| {},
-                )
-                .map_err(|e| {
-                    if e.code != ErrorCode::InventoryMismatch {
-                        return e;
-                    }
-                    LauncherError::new(
-                        ErrorCode::InventoryMismatch,
-                        "the product folder changed during the operation",
+                let verify_backup = || {
+                    let mut backup = Files::default();
+                    plan::verify_live(
+                        &paths.backup,
+                        expect_backup,
+                        &mut backup,
+                        cancel,
+                        &mut |_, _| {},
                     )
-                })?;
+                    .map_err(|e| {
+                        if e.code != ErrorCode::InventoryMismatch {
+                            return e;
+                        }
+                        LauncherError::new(
+                            ErrorCode::InventoryMismatch,
+                            "the product folder changed during the operation",
+                        )
+                    })
+                };
                 // A file the plan left in place that kept its size and time is not
                 // reread (#300). Repair rereads all; clean install swapped the root.
                 let kind = self.req.kind;
@@ -392,7 +452,35 @@ impl Steps for OpSteps<'_> {
                 let expect = &self.insp.expect;
                 // Cancel still rolls back here: nothing is committed before this step.
                 let mut progress = |d, t| injector.files(d, t);
-                plan::verify_live(&paths.root, expect, &mut files, cancel, &mut progress)?;
+                let mut verify_root =
+                    || plan::verify_live(&paths.root, expect, &mut files, cancel, &mut progress);
+                if self.packed_prepared && self.insp.packed_source.is_some() {
+                    // Both full physical hashes are mandatory before commit.
+                    // The backup and the newly activated file are independent.
+                    let hook = super::download::hash_hook();
+                    std::thread::scope(|scope| {
+                        let backup = std::thread::Builder::new()
+                            .spawn_scoped(scope, move || {
+                                super::download::on_hash_in_this_thread(hook);
+                                verify_backup()
+                            })
+                            .map_err(|e| {
+                                super::journal::io_error(
+                                    "starting backup verification",
+                                    &paths.backup,
+                                    e,
+                                )
+                            })?;
+                        let live = verify_root();
+                        backup.join().map_err(|_| {
+                            LauncherError::new(ErrorCode::Internal, "backup verification failed")
+                        })??;
+                        live
+                    })?;
+                } else {
+                    verify_backup()?;
+                    verify_root()?;
+                }
                 self.live = files.seen;
 
                 Ok(())
@@ -479,7 +567,17 @@ pub fn run(env: &Env, req: &Request) -> Result<Report, LauncherError> {
     let op_lock = OperationLock::acquire(&guard)?;
     refuse_pending_journal(guard.root())?;
     TransactionPaths::of(&guard).refuse_links()?;
-    let trusted = plan::trusted_record(env.state, req)?.unwrap_or_default();
+    // Preview can use stamps. Migration itself must prove ownership from bytes.
+    let trusted = if req.kind == Update
+        && packed::supported(req.release)
+        && lock(env.state)?
+            .installed_release(&req.release.product_id)
+            .is_some_and(|r| r.packed_archive.is_none())
+    {
+        Stamps::new()
+    } else {
+        plan::trusted_record(env.state, req)?.unwrap_or_default()
+    };
     let insp = plan::inspect(env.state, req, guard.root(), trusted, &mut |_, _| {})?;
     refuse(&insp.conflicts)?;
     let preserved = insp.preserved.clone();
@@ -509,6 +607,7 @@ pub fn run(env: &Env, req: &Request) -> Result<Report, LauncherError> {
         guard: &guard,
         insp,
         live: Stamps::new(),
+        packed_prepared: false,
     };
     transaction::run(&guard, &op_lock, tx_plan, &mut steps, &ctx)?;
     if req.kind != Uninstall {
