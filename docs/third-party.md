@@ -1,5 +1,9 @@
 # Third-party components
 
+## StormLib (experimental packed MPQ builds)
+
+The Windows `packed-mpq` Cargo feature statically links [StormLib at 44ebfbfc109d](https://github.com/ladislav-zezula/StormLib/tree/44ebfbfc109d76e2a85bbd5d8b0c949df7e65c6f), the revision used in the PD2R MPQ trial. The source ZIP is verified by SHA-256 by CMake. Its [MIT notice](../src-tauri/native/StormLib-LICENSE.txt) accompanies the binary.
+
 ## 7-Zip console (bundled)
 
 The launcher extracts release archives only with this pinned 7-Zip build (#35, architecture resolution in #8). Rust refuses to run any other file: `SevenZip` in `src-tauri/src/install/extract.rs` checks the size and SHA-256 below when it is located and again before every invocation.

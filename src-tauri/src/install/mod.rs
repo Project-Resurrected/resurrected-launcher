@@ -14,6 +14,7 @@ pub mod extract;
 pub mod journal;
 pub mod lock;
 pub mod ops;
+mod packed;
 pub mod paths;
 pub mod plan;
 pub mod preflight;

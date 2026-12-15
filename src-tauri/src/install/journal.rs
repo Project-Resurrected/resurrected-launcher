@@ -210,6 +210,10 @@ pub enum Direction {
 pub enum Entry {
     Rename(PlannedRename),
     Copy(PlannedCopy),
+    /// Keep an NTFS link to the previous MPQ and atomically replace its live name.
+    SwapMpq {
+        rollback: bool,
+    },
     /// A live-root dir created for an incoming entry; rollback removes it if empty.
     MakeDir {
         path: PathBuf,
@@ -237,6 +241,7 @@ impl Entry {
         match self {
             Entry::Rename(r) => r.on_disk(),
             Entry::Copy(c) => c.on_disk(),
+            Entry::SwapMpq { .. } => EntryOnDisk::Conflict, // requires the journal's roots
             Entry::MakeDir { path } if is_real_dir(path) => EntryOnDisk::Done,
             Entry::MakeDir { path } if present(path) => EntryOnDisk::Conflict,
             Entry::MakeDir { .. } => EntryOnDisk::NotDone,
@@ -254,11 +259,35 @@ impl Entry {
         }
     }
 
+    pub(crate) fn on_disk_in(&self, paths: &Paths) -> EntryOnDisk {
+        let Entry::SwapMpq { rollback } = self else {
+            return self.on_disk();
+        };
+        let Ok((staged, live, backup)) = mpq_paths(paths) else {
+            return EntryOnDisk::Conflict;
+        };
+        let regular = |p: &Path| {
+            fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+        };
+        if !regular(&live)
+            || (present(&staged) && !regular(&staged))
+            || (present(&backup) && !regular(&backup))
+        {
+            return EntryOnDisk::Conflict;
+        }
+        match (*rollback, present(&staged), present(&backup)) {
+            (false, true, _) | (true, _, true) => EntryOnDisk::NotDone,
+            (false, false, true) | (true, _, false) => EntryOnDisk::Done,
+            _ => EntryOnDisk::Conflict,
+        }
+    }
+
     /// The entry that undoes this one during rollback. Copies have none: their
     /// destinations are in `S` or the new `L`, which rollback discards whole.
     pub fn reversed(&self) -> Option<Entry> {
         match self {
             Entry::Rename(r) => Some(Entry::Rename(r.reversed())),
+            Entry::SwapMpq { rollback: false } => Some(Entry::SwapMpq { rollback: true }),
             Entry::MakeDir { path } => Some(Entry::RemoveDir { path: path.clone() }),
             _ => None,
         }
@@ -268,6 +297,24 @@ impl Entry {
     /// own scratch and reserved temps.
     pub fn apply(&self, paths: &Paths) -> Result<(), LauncherError> {
         match self {
+            Entry::SwapMpq { rollback } => {
+                let (staged, live, backup) = mpq_paths(paths)?;
+                let swap = || -> io::Result<()> {
+                    if *rollback {
+                        if present(&staged) {
+                            // The link was made, but the original still has the live name.
+                            return fs::remove_file(&backup);
+                        }
+                        return durable_rename(&backup, &live, true);
+                    }
+                    if !present(&backup) {
+                        fs::create_dir_all(&paths.backup)?;
+                        fs::hard_link(&live, &backup)?;
+                    }
+                    durable_rename(&staged, &live, true)
+                };
+                swap().map_err(|e| io_error("swapping the MPQ", &live, e))
+            }
             Entry::Rename(r) => {
                 if let Some(parent) = r.to.parent() {
                     fs::create_dir_all(parent).map_err(|e| io_error("creating", parent, e))?;
@@ -333,6 +380,15 @@ impl Entry {
             }
         }
     }
+}
+
+fn mpq_paths(paths: &Paths) -> Result<(PathBuf, PathBuf, PathBuf), LauncherError> {
+    let mpq = super::packed::path();
+    Ok((
+        confined(&paths.staging, &mpq)?,
+        confined(&paths.root, &mpq)?,
+        confined(&paths.backup, &mpq)?,
+    ))
 }
 
 /// A multi-entry step's complete planned entry list, written at `BeforeStep`.

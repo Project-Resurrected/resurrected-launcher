@@ -109,11 +109,21 @@ pub struct InstalledRelease {
     /// written after `LiveVerified`); [`StateStore::mark_unverified`] sets `false`
     /// when a Repair starts, and that Repair's commit sets it back (#155).
     pub verified: bool,
+    /// Physical digest of the locally built archive after verifying its manifest entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packed_archive: Option<PackedArchive>,
     /// The D2R folder the release was installed into (#260). A record only applies
     /// while that folder is the selected location. `None` is a record from before
     /// this field; the launcher stamps it once it finds the product's folder there.
     #[serde(default)]
     pub d2r_location: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackedArchive {
+    pub size: u64,
+    pub sha256: Sha256Digest,
 }
 
 impl InstalledRelease {
@@ -566,6 +576,7 @@ mod tests {
             manifest_sha256: sha256(release.as_bytes()),
             installed_at: 1_760_000_000,
             verified: true,
+            packed_archive: None,
             d2r_location: None,
         }
     }

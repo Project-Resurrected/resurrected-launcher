@@ -425,6 +425,16 @@ pub fn pack_release(id: &str) -> FixtureRelease {
         .clone()
 }
 
+pub fn mpq_pack_release(id: &str) -> FixtureRelease {
+    static CHAIN: OnceLock<Vec<FixtureRelease>> = OnceLock::new();
+    CHAIN
+        .get_or_init(|| build_pack_chain_for("PD2Resurrected"))
+        .iter()
+        .find(|r| r.release_id() == id)
+        .unwrap()
+        .clone()
+}
+
 /// The pack group of a manifest path.
 fn pack_group(path: &str) -> &'static str {
     if path.contains("/tiles/") {
@@ -457,16 +467,27 @@ fn pack_payload(id: &str) -> BTreeMap<String, Vec<u8>> {
 }
 
 fn build_pack_chain() -> Vec<FixtureRelease> {
+    build_pack_chain_for("PD2R")
+}
+
+fn build_pack_chain_for(top: &str) -> Vec<FixtureRelease> {
     let dir = products_dir();
     let mut base = read_json(&dir.join("base.json"));
     let shipped = strings(base.as_object_mut().unwrap().remove("shipped_defaults"));
-    let install_root = base["install_root"].as_str().unwrap();
-    let top = install_root.strip_prefix("mods/").unwrap().to_owned();
+    base["install_root"] = json!(format!("mods/{top}"));
     // content_id -> (URL path, 7z bytes); the first release holding it wins.
     let mut published: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
     let mut out = Vec::new();
     for (n, id) in PACK_RELEASES.into_iter().enumerate() {
-        let payload = pack_payload(id);
+        let payload: BTreeMap<_, _> = pack_payload(id)
+            .into_iter()
+            .map(|(p, bytes)| {
+                let p = p
+                    .strip_prefix("PD2R.mpq/")
+                    .map_or(p.clone(), |n| format!("{top}.mpq/{n}"));
+                (p, bytes)
+            })
+            .collect();
         let mut groups: BTreeMap<&str, BTreeMap<String, Vec<u8>>> = BTreeMap::new();
         for (path, bytes) in &payload {
             groups
@@ -489,7 +510,7 @@ fn build_pack_chain() -> Vec<FixtureRelease> {
                 .or_insert_with(|| {
                     (
                         format!("/pd2r/{id}/pack-{cid}.7z"),
-                        archive(&top, members, &[], None),
+                        archive(top, members, &[], None),
                     )
                 })
                 .clone();
@@ -637,6 +658,8 @@ pub fn add_unknown_plugin(root: &Path) -> Vec<u8> {
 pub enum Reply {
     /// 200 with this body.
     Body(Vec<u8>),
+    /// A release-scale fixture streamed off disk without copying it into RAM.
+    File(PathBuf),
     /// Announces the full length, sends `after` bytes, then closes cleanly.
     Truncated { body: Vec<u8>, after: usize },
     /// Waits, then answers with the inner reply.
@@ -856,6 +879,15 @@ fn respond(tls: &mut Tls, reply: Reply, port: u16) {
         Reply::Body(body) => {
             head(tls, "200 OK", "", body.len());
             let _ = tls.write_all(&body);
+        }
+        Reply::File(path) => {
+            if let Ok(mut file) = fs::File::open(path) {
+                let size = file.metadata().unwrap().len() as usize;
+                head(tls, "200 OK", "", size);
+                let _ = std::io::copy(&mut file, tls);
+            } else {
+                head(tls, "404 Fixture", "", 0);
+            }
         }
         Reply::Truncated { body, after } => {
             head(tls, "200 OK", "", body.len());

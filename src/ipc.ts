@@ -92,6 +92,7 @@ export interface InstalledRelease {
   release_id: string;
   display_version: string;
   manifest_sha256: string;
+  packed_archive?: { size: number; sha256: string };
   installed_at: number;
   verified: boolean;
   /** The D2R folder it was installed into; null for a record from an older launcher. */

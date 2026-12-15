@@ -6,6 +6,10 @@ edition = "2021"
 rust-version = "1.90"
 publish = false
 
+[features]
+# Experimental PD2R installer. Normal builds keep the loose install as their default.
+packed-mpq = []
+
 [lib]
 # `_lib` suffix avoids a Windows name clash between the lib and bin build artifacts.
 name = "resurrected_launcher_lib"

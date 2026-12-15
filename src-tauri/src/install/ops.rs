@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use super::download::Downloader;
+use super::download::{Downloader, Fetched};
 use super::extract::{extract, extract_packs, verify_staging, SevenZip};
 use super::journal::{refuse_pending_journal, Paths};
 use super::lock::OperationLock;
+use super::packed;
 use super::paths::{pack_cache_exists, sibling_exists, TransactionPaths};
 use super::plan::{self, Conflict, Inspection, Request};
 use super::preflight::Host;
@@ -218,9 +219,14 @@ struct OpSteps<'a> {
     insp: Inspection,
     /// What live verification read, for the installed-file record (#300).
     live: Stamps,
+    packed_prepared: bool,
 }
 
 impl Steps for OpSteps<'_> {
+    fn prepared_plan(&self) -> Option<&transaction::Plan> {
+        self.packed_prepared.then_some(&self.insp.plan)
+    }
+
     fn perform(&mut self, b: Boundary, paths: &Paths) -> Result<(), LauncherError> {
         let cancel = self.env.cancel;
         if cancel.load(Ordering::Relaxed) {
@@ -282,6 +288,7 @@ impl Steps for OpSteps<'_> {
                         .map_err(|e| super::journal::io_error("creating", tx.packs(), e))?;
                 }
                 let mut done = 0;
+                let mut downloaded = 0;
                 for &i in packs {
                     let a = &m.packs[i].archive;
                     let dest = tx.pack(a);
@@ -289,15 +296,26 @@ impl Steps for OpSteps<'_> {
                     sibling_exists(&dest, false)?;
                     let mut partial = dest.clone().into_os_string();
                     partial.push(".partial");
-                    self.env.downloader.fetch_verified(
+                    let fetched = self.env.downloader.fetch_verified(
                         a,
                         &dest,
                         Path::new(&partial),
                         cancel,
                         &mut |n, _| injector.bytes(done + n, total),
                     )?;
+                    if fetched == Fetched::Downloaded {
+                        downloaded += a.size;
+                    }
                     done += a.size;
                     injector.bytes(done, total);
+                }
+                if packed::requested(self.req, &paths.root, self.insp.packed_source) {
+                    if let Ok(state) = lock(self.env.state) {
+                        state.log(&format!(
+                            "Packed MPQ source packs: {downloaded} bytes downloaded, {} bytes reused",
+                            done - downloaded
+                        ));
+                    }
                 }
                 Ok(())
             }
@@ -347,13 +365,38 @@ impl Steps for OpSteps<'_> {
                         p.carry_forward.clone(),
                     )
                 };
-                if moves(&fresh) != moves(&self.insp) {
+                if moves(&fresh) != moves(&self.insp)
+                    || fresh.packed_source != self.insp.packed_source
+                {
                     return Err(LauncherError::new(
                         ErrorCode::InventoryMismatch,
                         "the product folder changed during the operation",
                     ));
                 }
                 self.insp = fresh;
+                match packed::prepare(self.req, paths, &mut self.insp, cancel, self.env.host) {
+                    Ok(packed::Preparation::Packed(m)) => {
+                        self.packed_prepared = true;
+                        if let Ok(state) = lock(self.env.state) {
+                            state.log(&format!(
+                                "Packed MPQ: {} bytes, {:.3}s assembly, {:.3}s verification",
+                                m.bytes,
+                                m.assembly.as_secs_f64(),
+                                m.verification.as_secs_f64()
+                            ));
+                        }
+                    }
+                    Ok(packed::Preparation::Unchanged) => {}
+                    Ok(packed::Preparation::LooseFallback(error)) => {
+                        if let Ok(state) = lock(self.env.state) {
+                            state.log(&format!(
+                                "Packing failed, using verified loose files: {}",
+                                error.message
+                            ));
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
                 // Files move next: the record stops vouching until the commit rewrites it.
                 record::drop_record(&record_path(self.env.state, self.req)?)
             }
@@ -509,6 +552,7 @@ pub fn run(env: &Env, req: &Request) -> Result<Report, LauncherError> {
         guard: &guard,
         insp,
         live: Stamps::new(),
+        packed_prepared: false,
     };
     transaction::run(&guard, &op_lock, tx_plan, &mut steps, &ctx)?;
     if req.kind != Uninstall {

@@ -501,6 +501,7 @@ fn a_product_installed_in_two_d2r_folders_is_known_once() {
                 manifest_sha256: support::sha256(b"manifest"),
                 installed_at: 1,
                 verified: true,
+                packed_archive: None,
                 d2r_location: Some(folder),
             })
             .unwrap();
