@@ -622,7 +622,9 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
         // Unpacking and checking happen before anything in the game folder changes (#307).
         const unchanged = "Your game folder hasn't changed yet";
         const [label, detail] =
-          step === "extracting"
+          step === "packing"
+            ? ["Packing game files", fileCount("Packed") ?? unchanged]
+            : step === "extracting"
             ? [`Unpacking ${offered ?? product.short}`, unchanged]
             : step === "verifying"
               ? [`Checking ${offered ?? product.short}`, fileCount("Checked") ?? unchanged]
@@ -664,7 +666,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
         if (finishing) return finishingBar(compact);
         const parts: string[] = [];
         const counted =
-          step === "verifying" ? fileCount("Checked") : step === "activating" ? fileCount("Moved") : step === "extracting" ? "Unpacking files" : null;
+          step === "packing" ? fileCount("Packed") : step === "verifying" ? fileCount("Checked") : step === "activating" ? fileCount("Moved") : step === "extracting" ? "Unpacking files" : null;
         if (counted) parts.push(counted);
         if (opInspection) parts.push(`${formatCount(opInspection.files_replaced_or_removed)} to restore`);
         if (opInspection && opInspection.download_bytes > 0) parts.push(`${formatBytes(opInspection.download_bytes)} to download`);

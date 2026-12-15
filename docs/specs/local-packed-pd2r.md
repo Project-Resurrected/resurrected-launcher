@@ -1,6 +1,10 @@
 # Local packed PD2R installs
 
-The experimental Windows build uses Cargo feature `packed-mpq` and needs CMake 3.24 or later. Launch it with `RESURRECTED_PD2R_PACKED=1` to opt in on a fresh PD2R install. Existing loose installs continue on the loose path. Updates and repairs of a launcher-managed MPQ keep using the packed layout. Clean Install can replace a packed installation with a loose one.
+Windows builds enable the packed-mpq feature by default and require CMake 3.24 or later. Fresh schema 4 PD2R installs from 0.8.0 use a local MPQ. The usual Update button also appears for a managed loose install of the recommended version. Earlier targets, incompatible inventories and other products keep their loose path.
+
+Migration hashes the installed files against their old manifest. Extra files, links and modified content inside the loose directory stop migration. Move overrides aside first. Matching files feed StormLib directly. Only missing or changed files select packs, with cached packs checked before download. A complete matching installation needs zero payload bytes. Packing and verification report separate file counts. Reserve 4 GiB for the candidate in addition to the selected packs and staging.
+
+Windows cannot replace a directory with a file in one rename. The journal blocks Play, renames the whole loose folder to rollback storage, then renames the verified file into place. A restart before commit restores the old directory. The launcher checks the backup for unexpected entries and hashes its files again before committing. Cleanup follows commit. Updates and repairs of a launcher-managed MPQ keep using the packed layout. Clean Install can replace a packed installation with a loose one.
 
 Use a shorter `CARGO_TARGET_DIR` if a deeply nested worktree exceeds MSBuild's tracking-file path limit.
 

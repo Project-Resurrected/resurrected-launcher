@@ -44,7 +44,6 @@ impl Host for NoRoomForMpq {
 
 #[test]
 fn fresh_skip_release_recover_atomic_swap_and_fall_back() {
-    std::env::set_var("RESURRECTED_PD2R_PACKED", "1");
     let server = FixtureServer::start();
     let first = mpq_pack_release(PACK_1);
     let skipped = mpq_pack_release(PACK_2);
@@ -151,6 +150,80 @@ fn fresh_skip_release_recover_atomic_swap_and_fall_back() {
         .unwrap()
         .packed_archive
         .is_none());
+
+    // A verified loose install of this exact version requires no network.
+    let migrate = req(OperationKind::Update, &first, &first_m, Some(&first_m));
+    let live = root.join(MPQ);
+    let before = server.hits().len();
+    let sidecar = root.join("pd2r-lan-host.txt");
+    fs::write(&sidecar, b"local override").unwrap();
+    let unknown = live.join("custom.txt");
+    fs::write(&unknown, b"keep").unwrap();
+    assert!(ops::run(&normal, &migrate).is_err());
+    assert_eq!(fs::read(&unknown).unwrap(), b"keep");
+    fs::remove_file(unknown).unwrap();
+    let info = live.join("modinfo.json");
+    let original = fs::read(&info).unwrap();
+    fs::write(&info, vec![b'x'; original.len()]).unwrap();
+    assert!(ops::run(&normal, &migrate).is_err());
+    assert_eq!(fs::read(&info).unwrap(), vec![b'x'; original.len()]);
+    fs::write(&info, &original).unwrap();
+    assert!(ops::run(&no_room, &migrate).is_err());
+    assert!(live.is_dir());
+    assert!(ops::inspect(&normal, &migrate).unwrap().packs.is_empty());
+    assert!(ops::run(&stopped, &migrate).is_err());
+    assert!(live.is_file());
+    assert_eq!(
+        ops::recover(&normal, game.d2r(), &first_m).unwrap(),
+        Recovery::RolledBack
+    );
+    assert_eq!(fs::read(&info).unwrap(), original);
+    ops::run(&normal, &migrate).unwrap();
+    assert!(live.is_file());
+    assert_eq!(server.hits().len(), before);
+    assert_eq!(fs::read(&sidecar).unwrap(), b"local override");
+    assert_eq!(fs::read(root.join(LOOT_FILTER)).unwrap(), filter);
+    assert_eq!(fs::read(root.join(UNKNOWN_PLUGIN)).unwrap(), player);
+    println!("Same-version loose migration: 0 payload bytes");
+
+    ops::run(
+        &normal,
+        &req(OperationKind::Uninstall, &first, &first_m, Some(&first_m)),
+    )
+    .unwrap();
+    let mut old = first_m.clone();
+    old.display_version = "0.7.0-alpha".into();
+    ops::run(&normal, &req(OperationKind::Install, &first, &old, None)).unwrap();
+    assert!(live.is_dir());
+    let upgrade = req(OperationKind::Update, &fourth, &fourth_m, Some(&old));
+    let start = server.hits().len();
+    let selected = ops::inspect(&normal, &upgrade).unwrap();
+    assert_eq!(selected.packs.len(), 2);
+    assert!(ops::run(&stopped, &upgrade).is_err());
+    assert_eq!(
+        ops::recover(&normal, game.d2r(), &fourth_m).unwrap(),
+        Recovery::RolledBack
+    );
+    assert!(live.is_dir());
+    ops::run(&normal, &upgrade).unwrap();
+    let hits = server.hits();
+    let requests = &hits[start..];
+    assert_eq!(requests.len(), 2);
+    let mut bytes = 0;
+    for group in ["layouts", "art-act1"] {
+        assert!(requests.contains(&FixtureServer::pack_path(&fourth, group)));
+        bytes += fourth_m
+            .packs
+            .iter()
+            .find(|p| p.name == group)
+            .unwrap()
+            .archive
+            .size;
+    }
+    assert_eq!(bytes, selected.plan.space.download);
+    println!("Older loose upgrade: {bytes} payload bytes, retry: 0");
+    assert!(live.is_file());
+    assert_eq!(fs::read(&sidecar).unwrap(), b"local override");
 }
 
 /// Run explicitly against a locked test slot and a private copy of the release
@@ -258,7 +331,9 @@ fn release_scale_slot() {
         cancel: &cancel,
     };
     let req = Request {
-        kind: if installed.is_some() {
+        kind: if action == "adopt" {
+            OperationKind::Adopt
+        } else if installed.is_some() {
             OperationKind::Update
         } else {
             OperationKind::Install
@@ -292,7 +367,7 @@ fn release_scale_slot() {
         match action.as_str() {
             "interrupt" => assert!(result.is_err(), "{result:?}"),
             "recover" => assert_eq!(result.unwrap(), "RolledBack"),
-            "install" | "update" => {
+            "install" | "update" | "adopt" => {
                 println!("{:?}", result.unwrap());
             }
             _ => panic!("invalid action {action}"),

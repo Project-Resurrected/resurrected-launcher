@@ -215,6 +215,7 @@ export type Phase =
   | "downloading"
   | "extracting"
   | "verifying"
+  | "packing"
   | "activating"
   | "committing"
   | "cleaning_up"

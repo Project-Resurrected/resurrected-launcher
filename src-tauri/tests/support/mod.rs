@@ -531,7 +531,11 @@ fn build_pack_chain_for(top: &str) -> Vec<FixtureRelease> {
         let mut doc = base.clone();
         doc["schema_version"] = json!(4);
         doc["release_id"] = json!(id);
-        doc["display_version"] = json!(format!("packs {}", n + 1));
+        doc["display_version"] = if top == "PD2Resurrected" {
+            json!(format!("0.8.{}-alpha", n))
+        } else {
+            json!(format!("packs {}", n + 1))
+        };
         doc["release_date"] = json!(format!("2026-12-0{}", n + 1));
         doc["packs"] = json!(packs_json);
         doc["files"] = payload

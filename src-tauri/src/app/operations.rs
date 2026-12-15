@@ -870,6 +870,17 @@ impl<F: Fn(ProgressEvent) + Send + Sync> FaultInjector for Progress<F> {
         self.count(done, total, false)
     }
 
+    fn packing(&self, done: u64, total: u64, verifying: bool) {
+        if let Ok(mut phase) = self.phase.lock() {
+            *phase = if verifying {
+                Phase::Verifying
+            } else {
+                Phase::Packing
+            };
+        }
+        self.count(done, total, true);
+    }
+
     fn files(&self, done: u64, total: u64) {
         self.count(done, total, true)
     }

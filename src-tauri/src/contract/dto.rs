@@ -92,6 +92,7 @@ pub enum Phase {
     Downloading,
     Extracting,
     Verifying,
+    Packing,
     Activating,
     Committing,
     CleaningUp,

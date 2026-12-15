@@ -262,6 +262,7 @@ fn verify(
     candidate: &Path,
     files: &[(&str, &ExpectedFile)],
     cancel: &AtomicBool,
+    progress: &dyn crate::contract::FaultInjector,
 ) -> Result<PackedArchive, LauncherError> {
     let size = bytes(candidate)?;
     let mut header = [0; 32];
@@ -299,7 +300,8 @@ fn verify(
     }
     drop((list, attributes));
     let mut buffer = vec![0; 1024 * 1024];
-    for (name, expected) in files {
+    for (index, (name, expected)) in files.iter().enumerate() {
+        progress.packing(index as u64, files.len() as u64, true);
         check_cancel(cancel)?;
         let member = archive.member(name)?;
         let mut remaining = member.size()?;
@@ -323,6 +325,7 @@ fn verify(
             )));
         }
     }
+    progress.packing(files.len() as u64, files.len() as u64, true);
     archive.close()?;
     let (size, digest) = hash_file(candidate, cancel)?;
     File::options()
@@ -374,6 +377,7 @@ pub(super) fn build(
     candidate: &Path,
     cancel: &AtomicBool,
     host: &dyn Host,
+    progress: &dyn crate::contract::FaultInjector,
 ) -> Result<(PackedArchive, Metrics), LauncherError> {
     let assembly_started = Instant::now();
     let target: Vec<_> = members(req.release).collect();
@@ -405,7 +409,8 @@ pub(super) fn build(
             "not enough staging space for the MPQ and its scratch files",
         ));
     }
-    let capacity = u32::try_from(target.len() + 2).map_err(|e| failure(e.to_string()))?;
+    // Reserve empty hash slots so misses for unmodified game assets stay cheap.
+    let capacity = u32::try_from(2 * (target.len() + 2)).map_err(|e| failure(e.to_string()))?;
     let unchanged = |n: &str, f: &ExpectedFile| {
         reusable_size.is_some()
             && old
@@ -447,7 +452,8 @@ pub(super) fn build(
     } else {
         Vec::new()
     };
-    for (n, file) in &target {
+    for (index, (n, file)) in target.iter().enumerate() {
+        progress.packing(index as u64, target.len() as u64, false);
         if editable && unchanged(n, file) {
             continue;
         }
@@ -459,6 +465,13 @@ pub(super) fn build(
         {
             copy_member(old, n, file.size, &scratch, &mut buffer, cancel)?;
             archive.add(&scratch, n)?;
+        } else if source.is_none()
+            && req.kind == crate::contract::OperationKind::Update
+            && !staged.exists()
+        {
+            // Inspection hashed this loose member. Verification checks what StormLib actually read.
+            let input = crate::install::journal::confined(&paths.root, &file.path)?;
+            archive.add(&input, n)?;
         } else {
             archive.add(&staged, n)?;
         }
@@ -470,7 +483,8 @@ pub(super) fn build(
     archive.close()?;
     let assembly = assembly_started.elapsed();
     let verification_started = Instant::now();
-    let receipt = verify(candidate, &target, cancel)?;
+    progress.packing(target.len() as u64, target.len() as u64, false);
+    let receipt = verify(candidate, &target, cancel, progress)?;
     Ok((
         receipt,
         Metrics {

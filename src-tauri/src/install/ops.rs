@@ -374,7 +374,14 @@ impl Steps for OpSteps<'_> {
                     ));
                 }
                 self.insp = fresh;
-                match packed::prepare(self.req, paths, &mut self.insp, cancel, self.env.host) {
+                match packed::prepare(
+                    self.req,
+                    paths,
+                    &mut self.insp,
+                    cancel,
+                    self.env.host,
+                    injector,
+                ) {
                     Ok(packed::Preparation::Packed(m)) => {
                         self.packed_prepared = true;
                         if let Ok(state) = lock(self.env.state) {
@@ -403,6 +410,13 @@ impl Steps for OpSteps<'_> {
             Boundary::LiveVerified => {
                 // What moved to `B` is what was inspected; else roll back, putting it back.
                 // A real I/O error surfaces as itself.
+                if self.packed_prepared && self.insp.loose_tree {
+                    packed::check_tree(
+                        &paths.backup,
+                        self.req.installed.expect("migration baseline"),
+                        Some(&self.insp.expect_backup),
+                    )?;
+                }
                 let mut backup = Files::default();
                 let expect_backup = &self.insp.expect_backup;
                 plan::verify_live(
@@ -522,7 +536,17 @@ pub fn run(env: &Env, req: &Request) -> Result<Report, LauncherError> {
     let op_lock = OperationLock::acquire(&guard)?;
     refuse_pending_journal(guard.root())?;
     TransactionPaths::of(&guard).refuse_links()?;
-    let trusted = plan::trusted_record(env.state, req)?.unwrap_or_default();
+    // Preview can use stamps. Migration itself must prove ownership from bytes.
+    let trusted = if req.kind == Update
+        && packed::supported(req.release)
+        && lock(env.state)?
+            .installed_release(&req.release.product_id)
+            .is_some_and(|r| r.packed_archive.is_none())
+    {
+        Stamps::new()
+    } else {
+        plan::trusted_record(env.state, req)?.unwrap_or_default()
+    };
     let insp = plan::inspect(env.state, req, guard.root(), trusted, &mut |_, _| {})?;
     refuse(&insp.conflicts)?;
     let preserved = insp.preserved.clone();

@@ -208,6 +208,7 @@ impl Tx<'_> {
         let mpq = super::packed::path();
         let swaps_mpq = plan.to_live.contains(&mpq)
             && plan.to_backup.contains(&mpq)
+            && p.root.join(mpq.as_str()).is_file()
             && matches!(&plan.record, RecordChange::Set(record)
                 if record.get("packed_archive").is_some_and(|v| !v.is_null()));
         match b {
@@ -217,7 +218,12 @@ impl Tx<'_> {
                         continue;
                     }
                     let from = confined(&p.root, x)?;
-                    if !std::fs::symlink_metadata(&from).is_ok_and(|m| m.is_file()) {
+                    let loose = x == &mpq
+                        && plan.to_live.contains(&mpq)
+                        && plan.kind == OperationKind::Update;
+                    if !std::fs::symlink_metadata(&from)
+                        .is_ok_and(|m| m.is_file() || (loose && super::journal::real_dir(&m)))
+                    {
                         return Err(LauncherError::new(
                             ErrorCode::InventoryMismatch,
                             format!("managed file {x} is not a regular file in the live root"),

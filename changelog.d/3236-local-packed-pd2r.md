@@ -1,3 +1,3 @@
 ### New
 
-- Experimental builds can assemble verified packed PD2R installs from the same download packs. (#318)
+- Update packs PD2R 0.8.0 locally and reuses verified files from your existing install. (#318)

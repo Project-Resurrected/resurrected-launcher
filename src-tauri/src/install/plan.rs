@@ -120,6 +120,7 @@ pub struct Inspection {
     pub(crate) expect_backup: Vec<(String, Want)>,
     /// Every release file read, with the size and modified time it had (#300).
     pub(crate) files: Stamps,
+    pub(crate) loose_tree: bool,
     pub(crate) packed_source: Option<packed::Source>,
 }
 
@@ -178,7 +179,12 @@ fn check_request(state: &StateStore, req: &Request) -> Result<(), LauncherError>
     let installed_id = record.map(|r| r.release_id.as_str());
     let ok = match req.kind {
         Install | Adopt => installed_id.is_none(),
-        Update => installed_id.is_some_and(|id| id != m.release_id),
+        Update => installed_id.is_some_and(|id| {
+            id != m.release_id
+                || (record.is_some_and(|r| {
+                    r.packed_archive.is_none() && r.manifest_sha256 == req.release_sha256
+                }) && packed::supported(m))
+        }),
         Repair | Uninstall => installed_id == Some(m.release_id.as_str()),
         CleanInstall => true,
     };
@@ -246,6 +252,16 @@ pub(crate) fn inspect(
             .installed_release(&new.product_id)
             .and_then(|r| r.packed_archive)
     };
+    let migrating = kind == Update && receipt.is_none() && packed::supported(new);
+    let loose_tree = migrating
+        && match std::fs::symlink_metadata(root.join(ARCHIVE)) {
+            Ok(_) => {
+                packed::check_tree(root, req.installed.expect("update requires baseline"), None)?;
+                true
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(io_error("checking loose mod", root, e)),
+        };
     let mut files = Files::trusting(trusted);
     let packed_source = if let Some(receipt) = receipt.filter(|_| kind != CleanInstall) {
         if matches!(kind, Update | Repair) && !packed::logical_manifest(new) {
@@ -328,6 +344,7 @@ pub(crate) fn inspect(
         expect_backup: Vec::new(),
         files: Stamps::new(),
         packed_source,
+        loose_tree,
     };
     let (plan, expect) = (&mut insp.plan, &mut insp.expect);
     let mut known: BTreeSet<String> = new
@@ -392,6 +409,27 @@ pub(crate) fn inspect(
                     baseline.map_or(Ownership::Unknown, |b| b.ownership_of(&o.path)),
                 )
             });
+            if migrating
+                && f.path.as_str().starts_with("d2rloader/config/")
+                && matches!(disk, OnDisk::File(d) if !is(&d, f) && !base.is_some_and(|(old, _)| is(&d, old)))
+                && new.ownership_of(&f.path) == Ownership::Managed
+            {
+                return Err(packed::failure(format!(
+                    "Back up the edited setting {} and restore the shipped file before updating",
+                    f.path
+                )));
+            }
+            if loose_tree && packed::entry(f.path.as_str()).is_some() {
+                if let OnDisk::File(d) = disk {
+                    if !base.is_some_and(|(old, _)| is(&d, old)) {
+                        return Err(packed::failure(format!(
+                            "Move the edited override {} outside the mod before updating",
+                            f.path
+                        )));
+                    }
+                    insp.expect_backup.push((f.path.to_string(), Want::File(d)));
+                }
+            }
             let want = Want::File((f.size, *f.sha256.as_bytes()));
             let mut fate = match kind {
                 // Adopt changes nothing; LiveVerified checks managed files match.
@@ -425,7 +463,9 @@ pub(crate) fn inspect(
                 Fate::Replace => {
                     let d = file_digest(disk)?;
                     plan.to_backup.push(f.path.clone());
-                    insp.expect_backup.push((f.path.to_string(), Want::File(d)));
+                    if !loose_tree || packed::entry(f.path.as_str()).is_none() {
+                        insp.expect_backup.push((f.path.to_string(), Want::File(d)));
+                    }
                     plan.to_live.push(f.path.clone());
                     expect.push((f.path.to_string(), want));
                 }
@@ -491,6 +531,12 @@ pub(crate) fn inspect(
                             insp.expect_backup.push((f.path.to_string(), Want::File(d)));
                             expect.push((f.path.to_string(), Want::Absent));
                         } else {
+                            if loose_tree && packed::entry(f.path.as_str()).is_some() {
+                                return Err(packed::failure(format!(
+                                    "Move the edited override {} outside the mod before updating",
+                                    f.path
+                                )));
+                            }
                             insp.preserved.push(f.path.clone());
                             expect.push((f.path.to_string(), Want::File(d)));
                         }
@@ -564,6 +610,24 @@ pub(crate) fn inspect(
                 };
             }
         }
+    }
+    if packed::requested(req, root, packed_source) {
+        let scratch = match packed_source.filter(|s| s.reusable).and_then(|s| s.digest) {
+            Some((size, _)) if size < 1 << 31 => size,
+            Some(_) => new
+                .inventory
+                .files()
+                .iter()
+                .map(|f| f.size)
+                .max()
+                .unwrap_or_default(),
+            None => 0,
+        };
+        plan.space.staging = plan
+            .space
+            .staging
+            .saturating_add(1 << 32)
+            .saturating_add(scratch);
     }
     if kind == CleanInstall {
         // The whole old root becomes the labelled backup; nothing moves file by file.

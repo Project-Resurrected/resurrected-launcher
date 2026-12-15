@@ -7,7 +7,7 @@ rust-version = "1.90"
 publish = false
 
 [features]
-# Experimental PD2R installer. Normal builds keep the loose install as their default.
+default = ["packed-mpq"]
 packed-mpq = []
 
 [lib]

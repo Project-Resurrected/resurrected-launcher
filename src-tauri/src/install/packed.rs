@@ -56,20 +56,93 @@ pub(super) fn logical_manifest(m: &ReleaseManifest) -> bool {
         && super::preserve::mandatory_settings(m).all(|s| entry(s.file.as_str()).is_none())
 }
 
+/// Older plugin builds expect loose tables. Keep them on their original path.
+pub(crate) fn supported(m: &ReleaseManifest) -> bool {
+    let version = m
+        .display_version
+        .split(['-', '+'])
+        .next()
+        .unwrap_or_default();
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(_)), None) if (major, minor) >= (0, 8))
+        && cfg!(all(windows, feature = "packed-mpq"))
+        && logical_manifest(m)
+}
+
 pub(super) fn requested(req: &Request, root: &Path, source: Option<Source>) -> bool {
-    if !logical_manifest(req.release) {
-        return false;
-    }
     match req.kind {
         OperationKind::Install => {
-            cfg!(all(windows, feature = "packed-mpq"))
-                && std::env::var("RESURRECTED_PD2R_PACKED").as_deref() == Ok("1")
+            supported(req.release)
                 && std::fs::symlink_metadata(root.join(ARCHIVE))
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         }
-        OperationKind::Update | OperationKind::Repair => source.is_some(),
+        OperationKind::Update => source.is_some() || supported(req.release),
+        OperationKind::Repair => source.is_some(),
         _ => false,
     }
+}
+
+// A directory rename moves even unlisted files. Reject links, unknown names and
+// non-Unicode entries (the normal preservation walk deliberately skips them).
+// Run again in rollback storage before anything in it may be discarded.
+pub(super) fn check_tree(
+    root: &Path,
+    installed: &ReleaseManifest,
+    backup: Option<&[(String, Want)]>,
+) -> Result<(), LauncherError> {
+    use std::{collections::HashSet, fs};
+    let mut names = HashSet::new();
+    let mut dirs = HashSet::new();
+    for file in installed.inventory.files() {
+        if let Some(name) = entry(file.path.as_str()) {
+            if installed.ownership_of(&file.path) != Ownership::Managed {
+                return Err(failure(
+                    "Player files inside the loose mod require a loose installation",
+                ));
+            }
+            for (i, _) in name.match_indices('/') {
+                dirs.insert(name[..i].to_ascii_lowercase());
+            }
+            names.insert(name.to_ascii_lowercase());
+        }
+    }
+    // A missing file may be supplied by a pack. A new file appearing in its
+    // place during assembly was never inspected and must force rollback.
+    if let Some(expected) = backup {
+        names = expected
+            .iter()
+            .filter_map(|(p, _)| entry(p).map(str::to_ascii_lowercase))
+            .collect();
+    }
+    let base = root.join(ARCHIVE);
+    let mut pending = vec![base.clone()];
+    while let Some(dir) = pending.pop() {
+        let io = |e| super::journal::io_error("checking loose content", &dir, e);
+        if !super::journal::real_dir(&fs::symlink_metadata(&dir).map_err(io)?) {
+            return Err(failure("Expected a regular loose content directory"));
+        }
+        for item in fs::read_dir(&dir).map_err(io)? {
+            let item = item.map_err(io)?;
+            let path = item.path();
+            let name = path
+                .strip_prefix(&base)
+                .unwrap()
+                .to_str()
+                .ok_or_else(|| failure("Unrecognized name in loose mod"))?
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            let meta = item.metadata().map_err(io)?;
+            if super::journal::real_dir(&meta) && dirs.remove(&name) {
+                pending.push(path);
+            } else if !meta.is_file() || !names.remove(&name) {
+                return Err(failure(format!(
+                    "Move the custom override {ARCHIVE}/{name} outside the mod before updating"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn path() -> RelativePath {
@@ -96,6 +169,7 @@ pub(super) fn prepare(
     inspection: &mut Inspection,
     cancel: &std::sync::atomic::AtomicBool,
     host: &dyn super::preflight::Host,
+    progress: &dyn crate::contract::FaultInjector,
 ) -> Result<Preparation, LauncherError> {
     if !requested(req, &paths.root, inspection.packed_source) {
         return Ok(Preparation::Unchanged);
@@ -111,13 +185,14 @@ pub(super) fn prepare(
         &candidate,
         cancel,
         host,
+        progress,
     );
     let (receipt, metrics) = match built {
         Ok(result) => result,
         Err(error) => {
             std::fs::remove_dir_all(&scratch)
                 .map_err(|e| super::journal::io_error("removing", &scratch, e))?;
-            return if inspection.packed_source.is_none() && error.code != ErrorCode::Cancelled {
+            return if req.kind == OperationKind::Install && error.code != ErrorCode::Cancelled {
                 Ok(Preparation::LooseFallback(error))
             } else {
                 Err(error)
@@ -157,7 +232,12 @@ pub(super) fn prepare(
     inspection
         .expect
         .push((ARCHIVE.into(), Want::File(digest(receipt))));
-    inspection.expect_backup.retain(|(p, _)| entry(p).is_none());
+    if inspection.loose_tree {
+        // One same-volume rename keeps the complete previous tree recoverable.
+        plan.to_backup.push(path());
+    } else {
+        inspection.expect_backup.retain(|(p, _)| entry(p).is_none());
+    }
     Ok(Preparation::Packed(metrics))
 }
 
@@ -179,6 +259,7 @@ fn build(
     _: &Path,
     _: &std::sync::atomic::AtomicBool,
     _: &dyn super::preflight::Host,
+    _: &dyn crate::contract::FaultInjector,
 ) -> Result<(PackedArchive, Metrics), LauncherError> {
     Err(failure(
         "this launcher build does not include local MPQ support",
