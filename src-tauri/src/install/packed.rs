@@ -68,6 +68,17 @@ pub(crate) fn supported(m: &ReleaseManifest) -> bool {
         (Some(Ok(major)), Some(Ok(minor)), Some(Ok(_)), None) if (major, minor) >= (0, 8))
         && cfg!(all(windows, feature = "packed-mpq"))
         && logical_manifest(m)
+        && m.inventory.files().iter().any(|file| {
+            file.path.as_str() == "d2rloader/packed-mpq-v1.txt"
+                && m.ownership_of(&file.path) == Ownership::Managed
+        })
+}
+
+pub(super) fn loose_compatible(m: &ReleaseManifest) -> bool {
+    m.inventory
+        .files()
+        .iter()
+        .all(|f| entry(f.path.as_str()).is_none() || m.ownership_of(&f.path) == Ownership::Managed)
 }
 
 pub(super) fn requested(req: &Request, root: &Path, source: Option<Source>) -> bool {
@@ -77,7 +88,10 @@ pub(super) fn requested(req: &Request, root: &Path, source: Option<Source>) -> b
                 && std::fs::symlink_metadata(root.join(ARCHIVE))
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         }
-        OperationKind::Update => source.is_some() || supported(req.release),
+        OperationKind::Update => {
+            source.is_some()
+                || (supported(req.release) && req.installed.is_some_and(loose_compatible))
+        }
         OperationKind::Repair => source.is_some(),
         _ => false,
     }

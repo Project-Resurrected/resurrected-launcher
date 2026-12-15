@@ -479,7 +479,7 @@ fn build_pack_chain_for(top: &str) -> Vec<FixtureRelease> {
     let mut published: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
     let mut out = Vec::new();
     for (n, id) in PACK_RELEASES.into_iter().enumerate() {
-        let payload: BTreeMap<_, _> = pack_payload(id)
+        let mut payload: BTreeMap<_, _> = pack_payload(id)
             .into_iter()
             .map(|(p, bytes)| {
                 let p = p
@@ -488,6 +488,9 @@ fn build_pack_chain_for(top: &str) -> Vec<FixtureRelease> {
                 (p, bytes)
             })
             .collect();
+        if top == "PD2Resurrected" {
+            payload.insert("d2rloader/packed-mpq-v1.txt".into(), b"supported".to_vec());
+        }
         let mut groups: BTreeMap<&str, BTreeMap<String, Vec<u8>>> = BTreeMap::new();
         for (path, bytes) in &payload {
             groups

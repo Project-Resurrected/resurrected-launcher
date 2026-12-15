@@ -252,7 +252,7 @@ pub(crate) fn inspect(
             .installed_release(&new.product_id)
             .and_then(|r| r.packed_archive)
     };
-    let migrating = kind == Update && receipt.is_none() && packed::supported(new);
+    let migrating = kind == Update && receipt.is_none() && packed::requested(req, root, None);
     let loose_tree = migrating
         && match std::fs::symlink_metadata(root.join(ARCHIVE)) {
             Ok(_) => {
@@ -409,16 +409,6 @@ pub(crate) fn inspect(
                     baseline.map_or(Ownership::Unknown, |b| b.ownership_of(&o.path)),
                 )
             });
-            if migrating
-                && f.path.as_str().starts_with("d2rloader/config/")
-                && matches!(disk, OnDisk::File(d) if !is(&d, f) && !base.is_some_and(|(old, _)| is(&d, old)))
-                && new.ownership_of(&f.path) == Ownership::Managed
-            {
-                return Err(packed::failure(format!(
-                    "Back up the edited setting {} and restore the shipped file before updating",
-                    f.path
-                )));
-            }
             if loose_tree && packed::entry(f.path.as_str()).is_some() {
                 if let OnDisk::File(d) = disk {
                     if !base.is_some_and(|(old, _)| is(&d, old)) {
@@ -439,6 +429,15 @@ pub(crate) fn inspect(
                 },
                 _ => fate(disk, f, new.ownership_of(&f.path), base),
             };
+            // Preserve edited companion settings even when older manifests
+            // labelled them as managed. An untouched default can still update.
+            if (migrating || packed_source.is_some())
+                && kind == Update
+                && f.path.as_str().starts_with("d2rloader/config/")
+                && matches!(disk, OnDisk::File(d) if !is(&d, f) && base.is_some_and(|(old, _)| !is(&d, old)))
+            {
+                fate = Fate::KeepEdited;
+            }
             // Clean install: an older release's untouched file is not carried
             // forward or listed; the new release's goes live (#134).
             if kind == CleanInstall && matches!(fate, Fate::KeepEdited | Fate::Conflict) {

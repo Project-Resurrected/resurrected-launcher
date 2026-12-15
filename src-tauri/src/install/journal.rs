@@ -309,7 +309,14 @@ impl Entry {
                     }
                     if !present(&backup) {
                         fs::create_dir_all(&paths.backup)?;
-                        fs::hard_link(&live, &backup)?;
+                        if fs::hard_link(&live, &backup).is_err() {
+                            // Volumes without hard links still get atomic replacement.
+                            // Until staging moves, recovery trusts live and discards
+                            // even a partial backup. Never truncate an existing path.
+                            let mut to = File::create_new(&backup)?;
+                            io::copy(&mut File::open(&live)?, &mut to)?;
+                            to.sync_all()?;
+                        }
                     }
                     durable_rename(&staged, &live, true)
                 };

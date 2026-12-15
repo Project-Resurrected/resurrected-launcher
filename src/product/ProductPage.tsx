@@ -705,7 +705,9 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
               offered &&
               line(
                 "new",
-                updateDownload
+                recommended?.release_id === installed?.release_id
+                  ? "Pack installed game files locally"
+                  : updateDownload
                   ? `${offered} available · ${formatBytes(updateDownload)} to download`
                   : `${offered} available`,
               )}
