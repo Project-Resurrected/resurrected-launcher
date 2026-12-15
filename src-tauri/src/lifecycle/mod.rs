@@ -38,12 +38,21 @@ pub const AUTOSTART_FLAG: &str = "--autostart";
 
 /// Application entry point.
 pub fn run() {
+    if let Err(e) = crate::portable::preflight() {
+        crate::portable::fatal(&format!(
+            "The launcher could not create portable-data next to itself:\n\n{e}\n\n\
+             Move the launcher to a folder you can write to, or remove portable.txt to use a normal install."
+        ));
+        std::process::exit(1);
+    }
     let autostart = std::env::args().skip(1).any(|a| a == AUTOSTART_FLAG);
     builder(tauri::Builder::default(), move |app| {
         let paths = app.path();
+        // portable.txt next to the exe redirects every write to portable-data\.
+        let portable = crate::portable::resolve(paths)?;
         let seven_zip = paths.resolve("resources/7zip/7za.exe", BaseDirectory::Resource)?;
         let launcher = Launcher::new(
-            StateStore::open(&paths.app_local_data_dir()?),
+            StateStore::open(&portable.state_dir),
             Box::new(CachedReleases::default()),
             Downloader::new(),
             SevenZip::bundled(&seven_zip)?,
@@ -51,13 +60,16 @@ pub fn run() {
             Box::new(SystemGameHost),
             Box::new(SystemDesktop(app.handle().clone())),
         );
+        let keep_running_in_tray = launcher.keep_running_in_tray();
         let launcher = Arc::new(launcher);
         app.manage(Arc::clone(&launcher));
-        // Downloads stay in app data, never under D2R. Checks start from the webview.
+        // Downloads stay in app data (or portable-data), never under D2R. Checks
+        // start from the webview.
         app.manage(Arc::new(SelfUpdater::new(
-            paths.app_local_data_dir()?.join(UPDATE_DIR),
+            portable.data_dir.join(UPDATE_DIR),
             app.package_info().version.to_string(),
             Box::new(SystemUpdateHost),
+            portable.portable,
         )));
         let handle = app.handle().clone();
         std::thread::spawn(move || launcher.start_up(&handle));
@@ -69,7 +81,13 @@ pub fn run() {
                 f64::from(m.work_area().size.height) / m.scale_factor(),
             )
         }));
-        let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+        let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default());
+        // Keep WebView2's profile with the rest of a portable install.
+        let window = match &portable.webview_dir {
+            Some(dir) => window.data_directory(dir.clone()),
+            None => window,
+        };
+        let window = window
             .title(UMBRELLA_DISPLAY_NAME)
             .decorations(false)
             .inner_size(width, height)
@@ -87,7 +105,7 @@ pub fn run() {
         position::restore(&window);
         #[cfg(all(windows, not(debug_assertions)))]
         disable_browser_accelerator_keys(app);
-        if !autostart {
+        if !autostart || !keep_running_in_tray {
             window.show()?;
         }
         tray::start(app.handle())?;
@@ -144,8 +162,14 @@ pub fn builder<R: Runtime>(
 ) -> Builder<R> {
     plugins(
         builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            // A second instance started by Windows at sign-in stays in the tray.
-            if !args.iter().any(|a| a == AUTOSTART_FLAG) {
+            // A second instance started by Windows at sign-in stays in the tray,
+            // but only when the setting says closing keeps the launcher alive.
+            let autostart = args.iter().any(|a| a == AUTOSTART_FLAG);
+            let stay_hidden = autostart
+                && app
+                    .try_state::<Arc<Launcher>>()
+                    .is_some_and(|launcher| launcher.keep_running_in_tray());
+            if !stay_hidden {
                 show_main(app)
             }
         })),
@@ -187,14 +211,28 @@ fn request<R: Runtime>(
     let _ = app.emit(TRAY_EVENT, Versioned::new(request));
 }
 
-/// Closing the main window hides it to the tray.
+/// Closing the main window hides it to the tray when the setting is on, and
+/// otherwise quits through the same gate as tray Quit (so a running operation
+/// still gets the Quit dialog and a ready update still installs).
 fn hide_on_close<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event {
-        if window.label() == "main" {
-            api.prevent_close();
-            position::save(window.app_handle());
+        if window.label() != "main" {
+            return;
+        }
+        api.prevent_close();
+        let app = window.app_handle();
+        // The real-window gate helper builds a window without a Launcher; it still
+        // expects close-to-hide. Production always manages the Launcher first.
+        let keep_running = match app.try_state::<Arc<Launcher>>() {
+            Some(launcher) => launcher.keep_running_in_tray(),
+            None => true,
+        };
+        position::save(app);
+        if keep_running {
             let _ = window.hide();
-            notice::on_close(window.app_handle());
+            notice::on_close(app);
+        } else if matches!(tray::quit(app), Quit::Exit) {
+            app.exit(0);
         }
     }
 }

@@ -63,11 +63,11 @@ pub fn attempt(dir: &Path, show: impl FnOnce() -> Result<(), String>) -> Outcome
 /// `%LOCALAPPDATA%` (#129).
 pub struct Dir(pub PathBuf);
 
-/// The notice's directory: the managed [`Dir`], else app-local data.
+/// The notice's directory: the managed [`Dir`], else portable data, else app-local data.
 pub fn dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     match app.try_state::<Dir>() {
         Some(dir) => Some(dir.0.clone()),
-        None => app.path().app_local_data_dir().ok(),
+        None => crate::portable::data_dir().or_else(|| app.path().app_local_data_dir().ok()),
     }
 }
 
@@ -77,6 +77,11 @@ static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 /// Called on every close of the main window; shows the notice on the first one.
 /// Runs off the event loop, since the toast call blocks briefly.
 pub fn on_close<R: Runtime>(app: &AppHandle<R>) {
+    // The WinRT toast registers an AppUserModelID; portable mode writes nothing
+    // outside its folder and does not need this one-time notice.
+    if crate::portable::data_root().is_some() {
+        return;
+    }
     let Some(dir) = dir(app) else {
         return;
     };

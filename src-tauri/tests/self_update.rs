@@ -275,6 +275,7 @@ impl Rig {
             dir.clone(),
             env!("CARGO_PKG_VERSION").into(),
             Box::new(host.clone()),
+            false,
         ));
 
         let mut context = tauri::generate_context!();
@@ -541,7 +542,12 @@ fn a_signed_update_downloads_into_app_data_and_installs_on_restart() {
     assert!(rig.launcher.begin_quit().is_err());
 
     // The next launcher, now version NEXT, reports Updated and drops the spent installer.
-    let after = SelfUpdater::new(rig.dir.clone(), NEXT.into(), Box::new(Recorder::default()));
+    let after = SelfUpdater::new(
+        rig.dir.clone(),
+        NEXT.into(),
+        Box::new(Recorder::default()),
+        false,
+    );
     assert_eq!(
         after.status(),
         SelfUpdateStatus::Updated {
@@ -561,7 +567,12 @@ fn a_restart_that_did_not_install_is_not_reported_as_updated() {
     let rig = Rig::new(&server, &key);
     rig.ready();
     rig.restart().unwrap();
-    let after = SelfUpdater::new(rig.dir.clone(), current(), Box::new(Recorder::default()));
+    let after = SelfUpdater::new(
+        rig.dir.clone(),
+        current(),
+        Box::new(Recorder::default()),
+        false,
+    );
     assert_eq!(
         after.status(),
         SelfUpdateStatus::UpToDate { current: current() }

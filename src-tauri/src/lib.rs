@@ -9,6 +9,7 @@
 //! | [`catalog`] | Product catalog, release feed and manifest reading/validation. |
 //! | [`install`] | Install, adopt, repair, update, uninstall, cancel and restart recovery. |
 //! | [`game`] | D2R detection, readiness, explicit product launch and process tracking. |
+//! | [`portable`] | `portable.txt` detection and every writable folder for a portable run. |
 //! | [`state`] | Preferences, cached metadata, installed-release records, local diagnostics. |
 //!
 //! [`contract`] holds the frozen types shared between them and the frontend.
@@ -19,6 +20,7 @@ pub mod contract;
 pub mod game;
 pub mod install;
 pub mod lifecycle;
+pub mod portable;
 pub mod state;
 
 pub use lifecycle::run;

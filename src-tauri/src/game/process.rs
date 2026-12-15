@@ -13,15 +13,20 @@ use crate::contract::{ErrorCode, LauncherError, RunningGame};
 /// under `C:\D2R`). Empty when nothing runs there. Also used after a launcher
 /// restart to rediscover a running game.
 ///
+/// The launcher itself is skipped: it may live under the selected D2R folder, and
+/// counting its own image would refuse that folder and show the game as running
+/// while only the launcher is open.
+///
 /// Errors: [`crate::contract::ErrorCode::Internal`] if enumeration fails.
 pub fn running_under(root: &Path, host: &dyn GameHost) -> Result<Vec<RunningGame>, LauncherError> {
     let root = fold(root);
+    let this_process = std::process::id();
     let all = host
         .processes()
         .map_err(|e| LauncherError::new(ErrorCode::Internal, format!("listing processes: {e}")))?;
     Ok(all
         .into_iter()
-        .filter(|p| fold(&p.image).starts_with(&root))
+        .filter(|p| p.pid != this_process && fold(&p.image).starts_with(&root))
         .collect())
 }
 
@@ -218,6 +223,58 @@ mod tests {
         let roundabout = sub.join("..").join("SUB").join("missing.exe");
         assert_eq!(fold(&roundabout), fold(&sub).join("MISSING.EXE"));
         assert!(fold(&roundabout).starts_with(fold(root.path())));
+    }
+
+    struct FakeProcesses(Vec<RunningGame>);
+
+    impl GameHost for FakeProcesses {
+        fn battle_net_install_locations(&self) -> Vec<PathBuf> {
+            Vec::new()
+        }
+
+        fn processes(&self) -> io::Result<Vec<RunningGame>> {
+            Ok(self.0.clone())
+        }
+
+        fn product_version(&self, _file: &Path) -> io::Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn spawn(&self, _exe: &Path, _args: &[String], _cwd: &Path) -> io::Result<u32> {
+            Err(io::Error::other("not used"))
+        }
+    }
+
+    fn process(pid: u32, image: PathBuf) -> RunningGame {
+        RunningGame {
+            pid,
+            image,
+            since: 0,
+        }
+    }
+
+    #[test]
+    fn the_launcher_itself_is_never_the_game() {
+        let root = tempfile::tempdir().unwrap();
+        let host = FakeProcesses(vec![
+            process(
+                std::process::id(),
+                root.path().join("resurrected-launcher.exe"),
+            ),
+            process(4242, root.path().join("D2R.exe")),
+        ]);
+        let found = running_under(root.path(), &host).unwrap();
+        assert_eq!(found, vec![process(4242, root.path().join("D2R.exe"))]);
+    }
+
+    #[test]
+    fn only_the_launcher_under_the_root_means_nothing_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let host = FakeProcesses(vec![process(
+            std::process::id(),
+            root.path().join("resurrected-launcher.exe"),
+        )]);
+        assert!(running_under(root.path(), &host).unwrap().is_empty());
     }
 
     #[test]

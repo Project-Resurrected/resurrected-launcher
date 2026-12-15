@@ -178,6 +178,7 @@ impl Launcher {
             dir.clone(),
             env!("CARGO_PKG_VERSION").into(),
             Box::new(Recorder::default()),
+            false,
         );
         Self {
             app,

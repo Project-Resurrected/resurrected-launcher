@@ -20,6 +20,7 @@ The architecture resolution records later choices that supersede earlier proposa
 - [Authoritative hosted inventory](../adr/0002-hosted-services-own-tradeable-inventory.md).
 - [Tauri and signed launcher updates](../adr/0003-tauri-with-signed-launcher-updates.md).
 - [Manual plugins and direct co-op](../adr/0004-manual-plugins-allowed-in-direct-coop.md).
+- [Portable data layout](../adr/0005-portable-data-layout.md).
 
 ## Handoff
 

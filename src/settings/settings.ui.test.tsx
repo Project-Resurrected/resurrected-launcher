@@ -201,13 +201,34 @@ describe("Game", () => {
 });
 
 describe("Launcher", () => {
+  it("Keep running in the tray is off by default and toggles with click and keyboard", async () => {
+    const { api, user } = await openSettings("ready");
+    await user.click(tab("Launcher"));
+    const sw = within(panel()).getByRole("switch", { name: "Keep running in the tray" });
+    await waitFor(() => expect(names(api)).toContain("getKeepRunningInTray"));
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    expect(within(panel()).getByText("Closing the window quits the launcher.")).toBeTruthy();
+    await user.click(sw);
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(within(panel()).getByText(/Use Quit in the tray menu to exit/)).toBeTruthy();
+    await user.keyboard(" ");
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    await user.keyboard("{Enter}");
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(api.calls.filter((c) => c.name === "setKeepRunningInTray").map((c) => c.args)).toEqual([
+      [true],
+      [false],
+      [true],
+    ]);
+  });
+
   it("Start with Windows is off by default and toggles with click and keyboard", async () => {
     const { api, user } = await openSettings("ready");
     await user.click(tab("Launcher"));
     const sw = within(panel()).getByRole("switch", { name: "Start with Windows" });
     await waitFor(() => expect(names(api)).toContain("getStartWithWindows"));
     expect(sw.getAttribute("aria-checked")).toBe("false");
-    expect(within(panel()).getByText(/Opens in the tray/)).toBeTruthy();
+    expect(within(panel()).getByText(/Opens the launcher window/)).toBeTruthy();
     await user.click(sw);
     expect(sw.getAttribute("aria-checked")).toBe("true");
     await user.keyboard(" ");
@@ -225,6 +246,28 @@ describe("Launcher", () => {
     const sw = within(panel()).getByRole("switch", { name: "Start with Windows" });
     await user.click(sw);
     expect((await screen.findByRole("alert")).textContent).toMatch(/Couldn't change Start with Windows/);
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("hides self-update and Start with Windows in portable mode", async () => {
+    const { user } = await openSettings("ready", (a) => {
+      a.getPortableMode = () => Promise.resolve(true);
+    });
+    await user.click(tab("Launcher"));
+    expect(await within(panel()).findByText("Portable build")).toBeTruthy();
+    expect(within(panel()).queryByText("Launcher version")).toBeNull();
+    const startup = within(panel()).getByRole("switch", { name: "Start with Windows" });
+    expect(startup.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("reverts the tray switch and shows an error toast when it can't be changed", async () => {
+    const { user } = await openSettings("ready", (a) => {
+      a.setKeepRunningInTray = reject("access_denied");
+    });
+    await user.click(tab("Launcher"));
+    const sw = within(panel()).getByRole("switch", { name: "Keep running in the tray" });
+    await user.click(sw);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Couldn't change the tray setting/);
     expect(sw.getAttribute("aria-checked")).toBe("false");
   });
 });

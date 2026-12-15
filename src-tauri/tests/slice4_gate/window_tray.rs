@@ -183,7 +183,7 @@ fn quit_while_applying_or_cancelling_asks_and_waits_for_the_safe_stop() {
 /// Recorded source check: the hidden start and the tray-only second instance
 /// are not observable on the mock runtime (manual check on Windows 11).
 #[test]
-fn autostart_starts_hidden_and_a_second_autostart_stays_in_the_tray() {
+fn autostart_starts_hidden_and_a_second_autostart_stays_in_the_tray_when_enabled() {
     assert_eq!(AUTOSTART_FLAG, "--autostart");
     let src =
         fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lifecycle/mod.rs")).unwrap();
@@ -193,12 +193,14 @@ fn autostart_starts_hidden_and_a_second_autostart_stays_in_the_tray() {
         "run() reads --autostart"
     );
     assert!(
-        flat.contains(".visible(false)") && flat.contains("if!autostart{window.show()?;}"),
-        "the window is built hidden and shown after the move unless autostart"
+        flat.contains(".visible(false)")
+            && flat.contains("if!autostart||!keep_running_in_tray{window.show()?;}"),
+        "the window is built hidden, and stays hidden at sign-in only when the tray setting is on"
     );
     assert!(
-        flat.contains("if!args.iter().any(|a|a==AUTOSTART_FLAG){show_main(app)}"),
-        "a second instance started with --autostart does not show the window"
+        flat.contains("letstay_hidden=autostart")
+            && flat.contains("if!stay_hidden{show_main(app)}"),
+        "a second --autostart instance stays hidden only when the tray setting is on"
     );
     // Start with Windows writes exactly `"<exe>" --autostart` (tests/app_commands.rs,
     // start_with_windows_is_only_the_run_value).

@@ -691,6 +691,15 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
       return Promise.resolve(false);
     },
     setStartWithWindows: (enabled) => done("setStartWithWindows", enabled),
+    getKeepRunningInTray() {
+      record("getKeepRunningInTray");
+      return Promise.resolve(false);
+    },
+    setKeepRunningInTray: (enabled) => done("setKeepRunningInTray", enabled),
+    getPortableMode() {
+      record("getPortableMode");
+      return Promise.resolve(false);
+    },
 
     minimizeWindow: () => done("minimizeWindow"),
     closeWindow: () => done("closeWindow"),

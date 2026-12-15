@@ -304,6 +304,9 @@ pub struct Launcher {
     pub(super) catalog: Mutex<CatalogState>,
     /// Set once startup recovery finished; Play is refused before.
     pub(super) recovered: AtomicBool,
+    /// Cached `Preferences::keep_running_in_tray`, read on the close event so
+    /// closing does not take the state lock on the event loop.
+    keep_running_in_tray: AtomicBool,
     /// Exit watchers running now. The game watcher announces a game only while
     /// none runs, so a Play (which starts its own) is not announced twice.
     pub(super) exit_watches: AtomicUsize,
@@ -464,6 +467,7 @@ impl Launcher {
         game: Box<dyn GameHost>,
         desktop: Box<dyn Desktop>,
     ) -> Self {
+        let keep_running_in_tray = state.preferences().keep_running_in_tray;
         Self {
             state: Mutex::new(state),
             releases,
@@ -479,6 +483,7 @@ impl Launcher {
             hashes: BuildHashCache::default(),
             catalog: Mutex::new(CatalogState::NotRefreshed),
             recovered: AtomicBool::new(false),
+            keep_running_in_tray: AtomicBool::new(keep_running_in_tray),
             exit_watches: AtomicUsize::new(0),
             detected: Mutex::default(),
             startup: Mutex::default(),
@@ -487,6 +492,16 @@ impl Launcher {
             recent_errors: Mutex::default(),
             exported: Mutex::default(),
         }
+    }
+
+    /// Whether closing the main window keeps the launcher in the tray.
+    pub fn keep_running_in_tray(&self) -> bool {
+        self.keep_running_in_tray.load(Ordering::Relaxed)
+    }
+
+    /// Updates the close-time cache after the preference has been persisted.
+    pub(super) fn set_keep_running_in_tray_cache(&self, enabled: bool) {
+        self.keep_running_in_tray.store(enabled, Ordering::Relaxed);
     }
 
     fn note_error(&self, error: &LauncherError) {

@@ -18,10 +18,13 @@ Resurrected Launcher installs, updates and starts Diablo II: Resurrected mods. I
 - Rolls back a failed or cancelled update.
 - Repair restores missing or damaged mod files.
 - Shows Patch Notes for each release, including the installed release offline.
+- Closing the window quits by default. Turn on **Settings → Launcher → Keep running in the tray** to keep downloads and update checks running after close.
 
 ## Download
 
 Download `Project-Resurrected_<version>_x64-setup.exe` from the [Releases page](https://github.com/synpoox/resurrected-launcher/releases/latest) and run it.
+
+Prefer no installer? `Project Resurrected_<version>_x64-portable.zip` extracts to any folder and writes only inside its own `portable-data\` folder. Portable copies update manually: download a new zip and replace the files. Delete `portable.txt` to switch that copy to the normal per-user data folder.
 
 - The installer installs for your user only. It needs no administrator rights.
 - The installer needs an internet connection only if Microsoft WebView2 is missing from your PC.
@@ -36,7 +39,8 @@ Download `Project-Resurrected_<version>_x64-setup.exe` from the [Releases page](
 
 ## Updates
 
-- The launcher updates itself.
+- The launcher updates itself in the folder it is running from.
+- If you moved the launcher folder before this fix, install the new setup once by hand. Later updates follow the folder you run.
 - Back up your saves before you update. Use Settings → Folders and plugins → Open folder.
 - A new game version can still reject or change saves. Going back to an older version does not restore them.
 

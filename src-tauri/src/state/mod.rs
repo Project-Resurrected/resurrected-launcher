@@ -44,6 +44,10 @@ pub struct Preferences {
     pub d2r_location: Option<PathBuf>,
     /// Off by default (launcher-ui.md, Settings → Launcher).
     pub start_with_windows: bool,
+    /// Off by default: closing the main window quits. On: closing hides it to
+    /// the tray and operations keep running.
+    #[serde(default)]
+    pub keep_running_in_tray: bool,
     /// On by default (#28).
     pub download_launcher_updates_automatically: bool,
     /// The window opens on this product, or PD2R when unset.
@@ -55,6 +59,7 @@ impl Default for Preferences {
         Self {
             d2r_location: None,
             start_with_windows: false,
+            keep_running_in_tray: false,
             download_launcher_updates_automatically: true,
             last_product: None,
         }
@@ -602,6 +607,7 @@ mod tests {
         let prefs = Preferences {
             d2r_location: Some(absolute("Diablo II Resurrected")),
             start_with_windows: true,
+            keep_running_in_tray: false,
             download_launcher_updates_automatically: false,
             last_product: Some(pd2r()),
         };

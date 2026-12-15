@@ -114,12 +114,22 @@ export function LauncherPanel() {
   const api = useApi();
   const toast = useToast();
   const [startup, setStartup] = useState<boolean | null>(null);
+  const [keepInTray, setKeepInTray] = useState<boolean | null>(null);
+  const [portable, setPortable] = useState(false);
 
   useEffect(() => {
     let live = true;
     api.getStartWithWindows().then(
       (on) => live && setStartup(on),
       () => live && setStartup(false),
+    );
+    api.getPortableMode().then(
+      (on) => live && setPortable(on),
+      () => {},
+    );
+    api.getKeepRunningInTray().then(
+      (on) => live && setKeepInTray(on),
+      () => live && setKeepInTray(false),
     );
     return () => {
       live = false;
@@ -136,16 +146,60 @@ export function LauncherPanel() {
     }
   };
 
+  const changeKeepInTray = async (on: boolean) => {
+    setKeepInTray(on);
+    try {
+      await api.setKeepRunningInTray(on);
+    } catch {
+      setKeepInTray(!on);
+      toast.show({ tone: "error", text: "Couldn't change the tray setting. Try again." });
+    }
+  };
+
   return (
     <>
       <Section title="Launcher">
         <Row
-          label="Start with Windows"
-          hint="Opens in the tray when you sign in to Windows, with no window. Closing the window always keeps the launcher in the tray; use Quit in the tray menu to exit."
+          label="Keep running in the tray"
+          hint={
+            keepInTray
+              ? "Closing the window keeps downloads and update checks running. Use Quit in the tray menu to exit."
+              : "Closing the window quits the launcher."
+          }
         >
-          <Switch label="Start with Windows" checked={startup ?? false} onChange={(on) => void change(on)} />
+          <Switch
+            label="Keep running in the tray"
+            checked={keepInTray ?? false}
+            onChange={(on) => void changeKeepInTray(on)}
+          />
         </Row>
-        <SelfUpdateRows />
+        <Row
+          label="Start with Windows"
+          hint={
+            portable
+              ? "Not available in portable mode."
+              : keepInTray
+                ? "Opens in the tray when you sign in to Windows, with no window."
+                : "Opens the launcher window when you sign in to Windows."
+          }
+        >
+          <Switch
+            label="Start with Windows"
+            checked={startup ?? false}
+            onChange={(on) => void change(on)}
+            disabledReason={portable ? "Not available in portable mode." : undefined}
+          />
+        </Row>
+        {portable ? (
+          <Row
+            label="Portable build"
+            hint="Updates are manual in portable mode: replace this folder with a newer portable.zip. The launcher never writes to AppData."
+          >
+            <span>Portable</span>
+          </Row>
+        ) : (
+          <SelfUpdateRows />
+        )}
       </Section>
     </>
   );

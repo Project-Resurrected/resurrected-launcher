@@ -398,11 +398,23 @@ export async function setStartWithWindows(enabled: boolean): Promise<void> {
   await invoke("set_start_with_windows", { enabled });
 }
 
+export async function getKeepRunningInTray(): Promise<boolean> {
+  return current(await invoke<Versioned<boolean>>("get_keep_running_in_tray"));
+}
+
+export async function setKeepRunningInTray(enabled: boolean): Promise<void> {
+  await invoke("set_keep_running_in_tray", { enabled });
+}
+
+export async function getPortableMode(): Promise<boolean> {
+  return current(await invoke<Versioned<boolean>>("get_portable_mode"));
+}
+
 export async function minimizeWindow(): Promise<void> {
   await invoke("minimize_window");
 }
 
-/** A normal close, which hides the launcher to the tray. */
+/** A normal close: hides to the tray when that setting is on, otherwise quits. */
 export async function closeWindow(): Promise<void> {
   await invoke("close_window");
 }

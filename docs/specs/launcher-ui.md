@@ -51,7 +51,7 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 - Frameless with a **seamless title bar**: content runs to the top edge, and the minimise and close controls float top-right over it. There is no title-bar mark or name.
 - A fixed size, not resizable (#203): **1600×900**, or **1280×720** when the primary monitor's work area is smaller than that. Like the Riot Client, there is no maximise: no Maximise button, double-clicking the title bar does nothing and Windows maximise (Win+↑, snap to top) is off (#135). Every layout below is checked at both sizes.
 - Scrolling pages (Patch Notes, the Settings panel) start below the 32px title bar, so their scrollbar never sits under the window controls (#135).
-- Closing the window keeps the launcher in the tray, and Quit lives in the tray menu (see [Tray](#tray)).
+- With **Keep running in the tray** on, closing the window hides it; with it off (the default), closing quits through the same gate as Quit. Quit also lives in the tray menu (see [Tray](#tray)).
 
 ## Layout
 
@@ -94,7 +94,8 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
   - The D2R location with its store and build, and "Change…", which opens the location dialog. Choosing a location moves nothing.
   - Browsing to a folder without `D2R.exe` shows an inline error, and a notice reports the recheck result.
   - While the game runs, the control is disabled with "Quit the game to change this"; while an operation runs, with "Wait for the update to finish" ([#272](https://github.com/synpoox/resurrected-launcher/issues/272)).
-- **Launcher**: **Start with Windows** switch, off by default, which opens to the tray.
+- **Launcher**: **Keep running in the tray** switch, off by default. Hint when on: "Closing the window keeps downloads and update checks running. Use Quit in the tray menu to exit." Hint when off: "Closing the window quits the launcher."
+- **Start with Windows** switch, off by default. With the tray setting on it opens hidden in the tray; with it off it opens the window. Not available in portable mode.
 - **Launcher → Launcher version** (#28): the version and its update status, with **Check for updates**. When an update is ready or has failed, the control becomes Restart to update or Try again (see [Launcher self-update](#launcher-self-update)).
 - **Launcher → Download launcher updates automatically** (#28): switch, on by default. Hint when on: "Updates download in the background and install when you restart or Quit." Hint when off: "You'll be told when an update is available. Nothing downloads until you choose Download."
 - **Folders and plugins**:
@@ -105,7 +106,7 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 - **Troubleshooting**:
   - "Export diagnostics" on a product page opens Settings on this tab ([#272](https://github.com/synpoox/resurrected-launcher/issues/272)).
   - "Export diagnostics…" opens a review dialog: the full report text, a never-included list, the Windows user name replaced by `<you>`, and an optional launcher-log checkbox.
-  - The launcher log is `launcher.log` in app-local data (`%LOCALAPPDATA%\com.projectd2r.launcher`), written in release builds too: a line at every start, state file problems, and failures that have no other trace (startup recovery, catalog refresh, launcher update download or install, the first-close notice). It is rotated to `launcher.log.1` at 1 MiB. The report includes its last 64 KiB, redacted ([#125](https://github.com/synpoox/resurrected-launcher/issues/125)).
+  - The launcher log is `launcher.log` in app-local data (`%LOCALAPPDATA%\com.projectd2r.launcher`), or in `portable-data\state` in portable mode, written in release builds too: a line at every start, state file problems, and failures that have no other trace (startup recovery, catalog refresh, launcher update download or install, the first-close notice). It is rotated to `launcher.log.1` at 1 MiB. The report includes its last 64 KiB, redacted ([#125](https://github.com/synpoox/resurrected-launcher/issues/125)).
   - "Save as file…" shows a toast with "Show in folder". Nothing is sent.
   - A pointer says Repair is in the product's `⋯` menu.
 
@@ -139,8 +140,8 @@ Variant A (plain menu), approved in [#27](https://github.com/synpoox/resurrected
   5. **Quit**
 - Products without a release (Forever and 09 today) don't appear in the menu.
 - Tray actions don't open the window, except Show what happened, and Update when the release is save-breaking: that opens the window on the save-breaking dialog (ADR 0001). Save-breaking was not simulated in the prototype.
-- **Closing the window** hides it to the tray. The first close ever shows one Windows notification: "Still running in the tray. Downloads and update checks carry on here. To exit, right-click the icon and choose Quit." There are no other tray notifications in v1.
-- **Start with Windows** starts in the tray only: no window and no notification.
+- **Closing the window** hides it to the tray when **Keep running in the tray** is on; otherwise it quits. The first close that hides it shows one Windows notification: "Still running in the tray. Downloads and update checks carry on here. To exit, right-click the icon and choose Quit." There are no other tray notifications in v1.
+- **Start with Windows** starts in the tray only when **Keep running in the tray** is on: no window and no notification. With it off, sign-in opens the window.
 - **Quit**:
   - Idle, update available or error: exits at once.
   - Game running: the launcher exits and the game keeps running.
@@ -150,6 +151,8 @@ Variant A (plain menu), approved in [#27](https://github.com/synpoox/resurrected
 ## Launcher self-update
 
 Variant C (toast, then a dot on Settings), approved in [#28](https://github.com/synpoox/resurrected-launcher/issues/28). Variants A (sidebar block) and B (titlebar chip) are kept on the prototype branch for the record only. Updates are signed Tauri updates ([ADR 0003](../adr/0003-tauri-with-signed-launcher-updates.md)). The notice never enters a product's hero, notice or action row.
+
+The installer receives the running launcher's folder as `/D`, so a launcher that was moved updates in the folder it now runs from. A copy that moved before this behavior existed needs one manual `setup.exe` install; later updates follow it.
 
 - **Download** happens in the background with no notice. Settings → Launcher shows "Downloading 1.3.0 · 38%".
 - **Automatic downloads off**: the launcher still checks for updates. When one exists, an information toast, "Launcher 1.3.0 is available", offers **Download**, **What's new** and **Later**, and Settings → Launcher shows **Download** in place of Check for updates. After Download, the flow is the same as above.
@@ -162,6 +165,18 @@ Variant C (toast, then a dot on Settings), approved in [#28](https://github.com/
   - Download failed: "Couldn't download the launcher update", with **Try again**.
   - Signature check failed: "Launcher update rejected", saying the update was deleted and nothing was installed, with **Export diagnostics**.
 - **Tray**: no self-update item or notification in v1.
+
+## Portable mode
+
+`portable.txt` next to the executable switches every launcher-owned write to `portable-data\` in that folder: `state\` (preferences, installed-release records, logs), `data\` (notice marker and window position), `webview\` (WebView2 profile) and `temp\` (`TEMP`/`TMP` for downloads and extraction). The launcher never falls back to Local or Roaming: if `portable-data` cannot be created, a native error names the folder and the launcher exits.
+
+Portable mode also:
+
+- disables **Start with Windows** and explains why, and the backend refuses it;
+- replaces the launcher self-update rows with a **Portable build** row saying updates are manual (replace the folder with a newer `Project Resurrected_<version>_x64-portable.zip`);
+- skips the first-close Windows notification (it registers an AppUserModelID). Closing with **Keep running in the tray** on still hides to the tray.
+
+The portable zip includes `portable.txt`, `README.txt`, the executable, the bundled `resources\` tree and the `native\` helper sources; deleting `portable.txt` returns the copy to normal per-user data.
 
 ## Journey states
 

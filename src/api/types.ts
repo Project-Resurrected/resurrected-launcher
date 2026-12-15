@@ -80,6 +80,10 @@ export interface LauncherApi {
   openLogsFolder(): Promise<void>;
   getStartWithWindows(): Promise<boolean>;
   setStartWithWindows(enabled: boolean): Promise<void>;
+  getKeepRunningInTray(): Promise<boolean>;
+  setKeepRunningInTray(enabled: boolean): Promise<void>;
+  /** True when portable.txt is next to the launcher: self-update is manual. */
+  getPortableMode(): Promise<boolean>;
 
   // Window (#74)
   minimizeWindow(): Promise<void>;

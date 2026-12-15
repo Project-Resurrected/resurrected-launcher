@@ -27,6 +27,9 @@ export function createLiveApi() {
     openLogsFolder: ipc.openLogsFolder,
     getStartWithWindows: ipc.getStartWithWindows,
     setStartWithWindows: ipc.setStartWithWindows,
+    getKeepRunningInTray: ipc.getKeepRunningInTray,
+    setKeepRunningInTray: ipc.setKeepRunningInTray,
+    getPortableMode: ipc.getPortableMode,
 
     minimizeWindow: ipc.minimizeWindow,
     closeWindow: ipc.closeWindow,

@@ -131,6 +131,36 @@ jobs:
             npx tauri build --ci
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # A portable build is the same executable with portable.txt beside it, so
+      # every write goes to portable-data\ and self-update stays manual. WebView2
+      # must already be present on the machine (Windows 10/11 normally has it).
+      - name: Build portable zip
+        run: |
+          $release = 'src-tauri/target/release'
+          $exe = Join-Path $release 'resurrected-launcher.exe'
+          if (-not (Test-Path $exe)) { Write-Output "::error::Missing $exe."; exit 1 }
+          $setup = @(Get-ChildItem (Join-Path $release 'bundle/nsis') -Filter '*_x64-setup.exe')
+          if ($setup.Count -ne 1) {
+            Write-Output "::error::Expected one installer, found $($setup.Count)."
+            exit 1
+          }
+          $portableName = ($setup[0].BaseName -replace '-setup$', '-portable') + '.zip'
+          $stage = Join-Path $release 'portable'
+          if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item -LiteralPath $exe -Destination $stage
+          Copy-Item -LiteralPath 'src-tauri/resources' -Destination $stage -Recurse
+          Copy-Item -LiteralPath 'src-tauri/native' -Destination $stage -Recurse
+          Set-Content -LiteralPath (Join-Path $stage 'portable.txt') -Value 'Portable mode: see README.txt. Delete this file to use the normal per-user data folders.' -Encoding ascii
+          if (Test-Path 'docs/portable-readme.txt') {
+            Copy-Item -LiteralPath 'docs/portable-readme.txt' -Destination (Join-Path $stage 'README.txt')
+          }
+          $zip = Join-Path $release "bundle/nsis/$portableName"
+          if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+          if (-not (Test-Path $zip)) { Write-Output "::error::$portableName was not created."; exit 1 }
+          Get-FileHash $zip -Algorithm SHA256 | Format-Table -AutoSize Hash, Path
+
       - name: Write latest.json
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -148,6 +178,14 @@ jobs:
             Move-Item -LiteralPath $sig -Destination "$dir/$name.sig"
             Move-Item -LiteralPath $setup[0].FullName -Destination "$dir/$name"
             $sig = "$dir/$name.sig"
+          }
+          # The portable zip follows the setup name: spaces become hyphens for
+          # GitHub release assets, and "-setup.exe" becomes "-portable.zip".
+          $portable = @(Get-ChildItem $dir -Filter '*-portable.zip')
+          if ($portable.Count -ne 1) { Write-Output "::error::Expected one portable zip in $dir, found $($portable.Count)."; exit 1 }
+          $portableName = $name -replace '-setup\.exe$', '-portable.zip'
+          if ($portable[0].Name -ne $portableName) {
+            Move-Item -LiteralPath $portable[0].FullName -Destination "$dir/$portableName"
           }
           $tag = "launcher-v$env:VERSION"
           $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$name"
@@ -179,6 +217,7 @@ jobs:
             src-tauri/target/release/bundle/nsis/*-setup.exe
             src-tauri/target/release/bundle/nsis/*-setup.exe.sig
             src-tauri/target/release/bundle/nsis/latest.json
+            src-tauri/target/release/bundle/nsis/*-portable.zip
           if-no-files-found: error
           retention-days: 14
 
@@ -224,11 +263,12 @@ jobs:
           notes="docs/release/notes/$VERSION.md"
           [ -f "$notes" ] || { echo "::error::Missing release notes $notes."; exit 1; }
           setup="release-assets/Project-Resurrected_${VERSION}_x64-setup.exe"
-          for f in "$setup" "$setup.sig" release-assets/latest.json; do
+          portable="release-assets/Project-Resurrected_${VERSION}_x64-portable.zip"
+          for f in "$setup" "$setup.sig" release-assets/latest.json "$portable"; do
             [ -f "$f" ] || { echo "::error::Missing release asset $f."; exit 1; }
           done
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "Project Resurrected launcher $VERSION" \
             --notes-file "$notes" \
-            "$setup" "$setup.sig" release-assets/latest.json
+            "$setup" "$setup.sig" release-assets/latest.json "$portable"
           echo "::notice::Draft release created for $TAG. Open it, check it, then click Publish."

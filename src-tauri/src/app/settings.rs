@@ -186,6 +186,16 @@ impl Launcher {
             .map_err(|e| access_denied("reading Start with Windows", e))?;
         Ok(value == Some(Self::run_command()?))
     }
+
+    fn set_keep_running_in_tray(&self, enabled: bool) -> Result<(), LauncherError> {
+        let mut state = locked(&self.state)?;
+        let mut preferences = state.preferences().clone();
+        preferences.keep_running_in_tray = enabled;
+        state.set_preferences(preferences)?;
+        drop(state);
+        self.set_keep_running_in_tray_cache(enabled);
+        Ok(())
+    }
 }
 
 /// `get_release_notes`: newest first, the recommended release when it is not the
@@ -334,11 +344,24 @@ pub async fn open_logs_folder(launcher: State<'_, Arc<Launcher>>) -> Result<(), 
         .map_err(|e| access_denied(&format!("opening {}", dir.display()), e))
 }
 
+/// `get_portable_mode`: true when this run reads `portable.txt` and keeps its
+/// writable files next to the executable. The frontend hides self-update rows.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_portable_mode(
+    updater: State<'_, Arc<super::SelfUpdater>>,
+) -> Result<Versioned<bool>, LauncherError> {
+    Ok(Versioned::new(updater.is_portable()))
+}
+
 /// `get_start_with_windows`: whether the per-user Run value starts this launcher.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn get_start_with_windows(
     launcher: State<'_, Arc<Launcher>>,
 ) -> Result<Versioned<bool>, LauncherError> {
+    // A portable launcher must not depend on (or add) a per-user Run value.
+    if crate::portable::data_root().is_some() {
+        return Ok(Versioned::new(false));
+    }
     launcher.start_with_windows().map(Versioned::new)
 }
 
@@ -349,9 +372,32 @@ pub async fn set_start_with_windows(
     launcher: State<'_, Arc<Launcher>>,
     enabled: bool,
 ) -> Result<(), LauncherError> {
+    if crate::portable::data_root().is_some() {
+        return Err(LauncherError::new(
+            ErrorCode::InvalidRequest,
+            "Start with Windows is not available in portable mode",
+        ));
+    }
     let command = Launcher::run_command()?;
     launcher
         .desktop
         .set_run_value(enabled.then_some(command.as_str()))
         .map_err(|e| access_denied("changing Start with Windows", e))
+}
+
+/// `get_keep_running_in_tray`: whether closing the window hides it instead of quitting.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_keep_running_in_tray(
+    launcher: State<'_, Arc<Launcher>>,
+) -> Result<Versioned<bool>, LauncherError> {
+    Ok(Versioned::new(launcher.keep_running_in_tray()))
+}
+
+/// `set_keep_running_in_tray`: persists the close behaviour in preferences.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn set_keep_running_in_tray(
+    launcher: State<'_, Arc<Launcher>>,
+    enabled: bool,
+) -> Result<(), LauncherError> {
+    launcher.set_keep_running_in_tray(enabled)
 }

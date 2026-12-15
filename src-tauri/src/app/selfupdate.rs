@@ -25,6 +25,7 @@
 //! release builds turn it on, #157), nothing calls these commands and the launcher
 //! never checks.
 
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -142,6 +143,21 @@ pub trait UpdateHost: Send + Sync {
     fn open_page(&self, url: &str) -> io::Result<()>;
 }
 
+/// The NSIS install directory argument for a launcher at `exe`, or `None` when the
+/// path has no parent.
+///
+/// NSIS only honours `/D` as the final parameter, and it must not be quoted: the
+/// plugin appends builder installer arguments after `/ARGS`, so this is the last
+/// value on the command line. Without it, the installer restores the previous
+/// install folder from the registry, so an updated launcher moved after install
+/// would be replaced at its old location instead of its current one.
+fn installer_dir_arg_for(exe: &Path) -> Option<OsString> {
+    let dir = exe.parent()?;
+    let mut arg = OsString::from("/D=");
+    arg.push(dir.as_os_str());
+    Some(arg)
+}
+
 /// The real host: the plugin's NSIS install (per user, no elevation; it re-verifies
 /// the bytes, starts the installer and exits) and Explorer for the release page.
 pub struct SystemUpdateHost;
@@ -153,6 +169,8 @@ impl UpdateHost for SystemUpdateHost {
         bytes: &[u8],
         restart: bool,
     ) -> Result<(), tauri_plugin_updater::Error> {
+        // Installer arguments (the current folder as `/D=`) were added to the
+        // updater builder in `check`; the plugin appends them after `/ARGS`.
         // Without `/R`, the NSIS installer does not start the launcher afterwards.
         update.clone().restart_after_install(restart).install(bytes)
     }
@@ -205,14 +223,17 @@ pub struct SelfUpdater {
     dir: PathBuf,
     current: String,
     host: Box<dyn UpdateHost>,
+    /// Portable builds cannot be replaced by the NSIS installer while running.
+    portable: bool,
     inner: Mutex<Inner>,
 }
 
 impl SelfUpdater {
-    /// `dir` is `<app local data>\launcher-updates`; `current` the running version.
-    /// A marker left by the last Restart to update turns into
-    /// [`SelfUpdateStatus::Updated`] when this launcher is the version it installed.
-    pub fn new(dir: PathBuf, current: String, host: Box<dyn UpdateHost>) -> Self {
+    /// `dir` is `<app local data>\launcher-updates` (or the portable data folder);
+    /// `current` the running version. A marker left by the last Restart to update
+    /// turns into [`SelfUpdateStatus::Updated`] when this launcher is the version
+    /// it installed. `portable` disables checking and installing entirely.
+    pub fn new(dir: PathBuf, current: String, host: Box<dyn UpdateHost>, portable: bool) -> Self {
         let marker = dir.join(INSTALLING_MARKER);
         let installed = std::fs::read(&marker)
             .ok()
@@ -235,11 +256,17 @@ impl SelfUpdater {
             dir,
             current,
             host,
+            portable,
             inner: Mutex::new(Inner {
                 status,
                 found: None,
             }),
         }
+    }
+
+    /// True when this launcher runs from a `portable.txt` folder.
+    pub fn is_portable(&self) -> bool {
+        self.portable
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -287,6 +314,9 @@ impl SelfUpdater {
         app: &AppHandle<R>,
         auto: bool,
     ) -> Result<bool, LauncherError> {
+        if self.portable {
+            return Ok(false);
+        }
         if matches!(
             self.status(),
             SelfUpdateStatus::Downloading { .. }
@@ -296,8 +326,19 @@ impl SelfUpdater {
         ) {
             return Ok(false);
         }
+        let exe = std::env::current_exe()
+            .map_err(|e| failed(ErrorCode::Internal, "locating the launcher", e))?;
+        let install_dir = installer_dir_arg_for(&exe).ok_or_else(|| {
+            failed(
+                ErrorCode::Internal,
+                "installing the update",
+                "no install folder",
+            )
+        })?;
         let updater = app
-            .updater()
+            .updater_builder()
+            .installer_arg(install_dir)
+            .build()
             .map_err(|e| failed(ErrorCode::Internal, "starting the updater", e))?;
         let found = updater
             .check()
@@ -349,6 +390,12 @@ impl SelfUpdater {
     /// Downloads the update the last check found and verifies its signature. A
     /// verified installer already kept for that version is checked again and reused.
     pub async fn download<R: Runtime>(&self, app: &AppHandle<R>) -> Result<(), LauncherError> {
+        if self.portable {
+            return Err(LauncherError::new(
+                ErrorCode::InvalidRequest,
+                "the launcher cannot update itself in portable mode",
+            ));
+        }
         let (current, update) = (self.current.clone(), {
             // Checked and claimed under one lock, so two calls never download at once.
             let mut inner = self.inner();
@@ -471,6 +518,12 @@ impl SelfUpdater {
         app: &AppHandle<R>,
         launcher: &Launcher,
     ) -> Result<(), LauncherError> {
+        if self.portable {
+            return Err(LauncherError::new(
+                ErrorCode::InvalidRequest,
+                "the launcher cannot update itself in portable mode",
+            ));
+        }
         let ready = self.ready()?;
         launcher.begin_self_update_install()?;
         // The installer relaunches the launcher: keep the window's spot (#188).
@@ -489,6 +542,9 @@ impl SelfUpdater {
         app: &AppHandle<R>,
         launcher: &Launcher,
     ) -> Result<bool, LauncherError> {
+        if self.portable {
+            return Ok(false);
+        }
         let Ok(ready) = self.ready() else {
             return Ok(false);
         };
@@ -814,7 +870,7 @@ mod tests {
             }
         }
         let dir = tempfile::tempdir().unwrap();
-        let updater = SelfUpdater::new(dir.path().into(), "1.0.0".into(), Box::new(NoHost));
+        let updater = SelfUpdater::new(dir.path().into(), "1.0.0".into(), Box::new(NoHost), false);
         for version in ["1.1.0", "..\\..\\evil", "1.1.0/../../x", "C:\\x"] {
             let path = updater.download_path(version);
             assert_eq!(path.parent(), Some(dir.path()), "{version}");
@@ -822,5 +878,17 @@ mod tests {
         assert!(updater
             .download_path("1.1.0-beta.1")
             .ends_with("launcher-1.1.0-beta.1-setup.exe"));
+    }
+
+    #[test]
+    fn installer_arg_is_the_current_unquoted_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("RL Ä Moved");
+        let arg = installer_dir_arg_for(&dir.join("resurrected-launcher.exe")).unwrap();
+        let mut expected = OsString::from("/D=");
+        expected.push(dir.as_os_str());
+        assert_eq!(arg, expected);
+        assert!(!arg.to_string_lossy().contains('"'));
+        assert!(arg.to_string_lossy().ends_with("RL Ä Moved"));
     }
 }

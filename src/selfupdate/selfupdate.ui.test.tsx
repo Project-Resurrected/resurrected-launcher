@@ -90,7 +90,10 @@ describe("self-update flag", () => {
     expect(within(notifications()).queryByText(/launcher/i)).toBeNull();
     expect(settingsItem().textContent).toBe("Settings");
     const panel = await openLauncherSettings(user);
-    expect(within(panel).getAllByRole("switch").map((s) => s.getAttribute("aria-label"))).toEqual(["Start with Windows"]);
+    expect(within(panel).getAllByRole("switch").map((s) => s.getAttribute("aria-label"))).toEqual([
+      "Keep running in the tray",
+      "Start with Windows",
+    ]);
     expect(within(panel).queryByText("Launcher version")).toBeNull();
     expect(within(panel).queryByText(/launcher updates/i)).toBeNull();
     expect(screen.queryByText("Fixture: ready · launcher ready · ← →")).toBeNull();
@@ -452,13 +455,29 @@ describe("toasts", () => {
 });
 
 describe("Settings → Launcher", () => {
-  it("lists Start with Windows, Launcher version and automatic downloads, in that order", async () => {
+  it("lists tray, startup, Launcher version and automatic downloads, in that order", async () => {
     const { user } = mount("up-to-date");
     const panel = await openLauncherSettings(user);
     const labels = [...panel.querySelectorAll(".srow-text b")].map((b) => b.textContent);
-    expect(labels.slice(0, 3)).toEqual(["Start with Windows", "Launcher version", "Download launcher updates automatically"]);
+    expect(labels.slice(0, 4)).toEqual([
+      "Keep running in the tray",
+      "Start with Windows",
+      "Launcher version",
+      "Download launcher updates automatically",
+    ]);
     expect(await within(panel).findByText("Launcher 1.2.0 · Up to date")).toBeTruthy();
     expect(within(panel).getByText(AUTO_DOWNLOAD_ON_HINT)).toBeTruthy();
+  });
+
+  it("portable mode replaces self-update with a manual-update row and disables startup", async () => {
+    const { user } = mount("up-to-date", "ready", 20, (fixture) => {
+      fixture.getPortableMode = () => Promise.resolve(true);
+    });
+    const panel = await openLauncherSettings(user);
+    expect(await within(panel).findByText("Portable build")).toBeTruthy();
+    expect(within(panel).queryByText("Launcher version")).toBeNull();
+    expect(within(panel).queryByText("Download launcher updates automatically")).toBeNull();
+    expect((within(panel).getByRole("switch", { name: "Start with Windows" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("Check for updates shows Checking…, then downloads in the background", async () => {
