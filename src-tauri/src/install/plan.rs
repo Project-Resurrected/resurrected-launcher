@@ -612,7 +612,6 @@ pub(crate) fn inspect(
     }
     if packed::requested(req, root, packed_source) {
         let scratch = match packed_source.filter(|s| s.reusable).and_then(|s| s.digest) {
-            Some((size, _)) if size < 1 << 31 => size,
             Some(_) => new
                 .inventory
                 .files()

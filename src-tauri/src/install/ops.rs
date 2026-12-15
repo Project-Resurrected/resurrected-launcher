@@ -288,6 +288,7 @@ impl Steps for OpSteps<'_> {
                         .map_err(|e| super::journal::io_error("creating", tx.packs(), e))?;
                 }
                 let mut done = 0;
+                let started = std::time::Instant::now();
                 let mut downloaded = 0;
                 for &i in packs {
                     let a = &m.packs[i].archive;
@@ -312,8 +313,8 @@ impl Steps for OpSteps<'_> {
                 if packed::requested(self.req, &paths.root, self.insp.packed_source) {
                     if let Ok(state) = lock(self.env.state) {
                         state.log(&format!(
-                            "Packed MPQ source packs: {downloaded} bytes downloaded, {} bytes reused",
-                            done - downloaded
+                            "Packed MPQ source packs: {downloaded} bytes downloaded, {} bytes reused in {:.3}s",
+                            done - downloaded, started.elapsed().as_secs_f64()
                         ));
                     }
                 }
@@ -417,24 +418,26 @@ impl Steps for OpSteps<'_> {
                         Some(&self.insp.expect_backup),
                     )?;
                 }
-                let mut backup = Files::default();
                 let expect_backup = &self.insp.expect_backup;
-                plan::verify_live(
-                    &paths.backup,
-                    expect_backup,
-                    &mut backup,
-                    cancel,
-                    &mut |_, _| {},
-                )
-                .map_err(|e| {
-                    if e.code != ErrorCode::InventoryMismatch {
-                        return e;
-                    }
-                    LauncherError::new(
-                        ErrorCode::InventoryMismatch,
-                        "the product folder changed during the operation",
+                let verify_backup = || {
+                    let mut backup = Files::default();
+                    plan::verify_live(
+                        &paths.backup,
+                        expect_backup,
+                        &mut backup,
+                        cancel,
+                        &mut |_, _| {},
                     )
-                })?;
+                    .map_err(|e| {
+                        if e.code != ErrorCode::InventoryMismatch {
+                            return e;
+                        }
+                        LauncherError::new(
+                            ErrorCode::InventoryMismatch,
+                            "the product folder changed during the operation",
+                        )
+                    })
+                };
                 // A file the plan left in place that kept its size and time is not
                 // reread (#300). Repair rereads all; clean install swapped the root.
                 let kind = self.req.kind;
@@ -449,7 +452,35 @@ impl Steps for OpSteps<'_> {
                 let expect = &self.insp.expect;
                 // Cancel still rolls back here: nothing is committed before this step.
                 let mut progress = |d, t| injector.files(d, t);
-                plan::verify_live(&paths.root, expect, &mut files, cancel, &mut progress)?;
+                let mut verify_root =
+                    || plan::verify_live(&paths.root, expect, &mut files, cancel, &mut progress);
+                if self.packed_prepared && self.insp.packed_source.is_some() {
+                    // Both full physical hashes are mandatory before commit.
+                    // The backup and the newly activated file are independent.
+                    let hook = super::download::hash_hook();
+                    std::thread::scope(|scope| {
+                        let backup = std::thread::Builder::new()
+                            .spawn_scoped(scope, move || {
+                                super::download::on_hash_in_this_thread(hook);
+                                verify_backup()
+                            })
+                            .map_err(|e| {
+                                super::journal::io_error(
+                                    "starting backup verification",
+                                    &paths.backup,
+                                    e,
+                                )
+                            })?;
+                        let live = verify_root();
+                        backup.join().map_err(|_| {
+                            LauncherError::new(ErrorCode::Internal, "backup verification failed")
+                        })??;
+                        live
+                    })?;
+                } else {
+                    verify_backup()?;
+                    verify_root()?;
+                }
                 self.live = files.seen;
 
                 Ok(())

@@ -24,9 +24,9 @@ const CREATE_LISTFILE_AND_ATTRIBUTES: u32 = 0x0030_0000;
 const READ_ONLY: u32 = 0x100;
 const COMPRESS: u32 = 0x200;
 const ZLIB: u32 = 2;
-// StormLib opens v1 archives with the high bit set on either table offset as
-// read-only. They are valid D2R mod archives up to the separate 4 GiB limit.
-const STORM_EDIT_LIMIT: u64 = 1 << 31;
+// Look up manifest names directly. We explicitly read both internal files
+// because StormLib skips attributes on v1 archives with high table offsets.
+const SKIP_INTERNAL_FILES: u32 = 0x0003_0000;
 
 extern "system" {
     fn SFileCreateArchive(path: *const u16, flags: u32, count: u32, out: *mut Handle) -> bool;
@@ -40,10 +40,15 @@ extern "system" {
         first: u32,
         rest: u32,
     ) -> bool;
-    fn SFileRemoveFile(archive: Handle, name: *const c_char, scope: u32) -> bool;
-    fn SFileCompactArchive(archive: Handle, list: *const u16, reserved: bool) -> bool;
-    fn SFileGetMaxFileCount(archive: Handle) -> u32;
-    fn SFileSetMaxFileCount(archive: Handle, count: u32) -> bool;
+    fn LoadPackedAttributes(src: Handle) -> bool;
+    fn CopyPackedMember(
+        src: Handle,
+        dst: Handle,
+        name: *const c_char,
+        size: u64,
+        buffer: *mut u8,
+        capacity: u32,
+    ) -> i32;
     fn SFileOpenFileEx(archive: Handle, name: *const c_char, scope: u32, out: *mut Handle) -> bool;
     fn SFileGetFileSize(file: Handle, high: *mut u32) -> u32;
     fn SFileReadFile(
@@ -96,9 +101,9 @@ impl Archive {
         Ok(Self(archive))
     }
 
-    fn open(path: &Path, read_only: bool) -> Result<Self, LauncherError> {
+    fn open(path: &Path) -> Result<Self, LauncherError> {
         let mut archive = ptr::null_mut();
-        let flags = if read_only { READ_ONLY } else { 0 };
+        let flags = READ_ONLY | SKIP_INTERNAL_FILES;
         // SAFETY: the NUL-terminated path and the handle out-pointer live through the call.
         ok(
             unsafe { SFileOpenArchive(wide(path).as_ptr(), 0, flags, &mut archive) },
@@ -132,31 +137,35 @@ impl Archive {
         )
     }
 
-    fn remove(&self, member: &str) -> Result<(), LauncherError> {
-        // SAFETY: the archive handle and terminated member name live through the call.
-        ok(
-            unsafe { SFileRemoveFile(self.0, name(member).as_ptr(), 0) },
-            || format!("removing {member} from the MPQ"),
-        )
+    fn load_attributes(&self) -> bool {
+        // SAFETY: this read-only handle is exclusively owned here. Loading
+        // attributes updates only its in-memory file table.
+        unsafe { LoadPackedAttributes(self.0) }
     }
 
-    fn compact(&self, count: u32) -> Result<(), LauncherError> {
-        // SAFETY: this archive is writable and has no open member handles.
-        unsafe {
-            if SFileGetMaxFileCount(self.0) < count {
-                ok(SFileSetMaxFileCount(self.0, count), || {
-                    "resizing the MPQ table".into()
-                })?;
-            }
-            ok(SFileCompactArchive(self.0, ptr::null(), false), || {
-                "compacting the MPQ".into()
-            })
+    fn reuse(
+        &self,
+        old: &Archive,
+        member: &str,
+        size: u64,
+        buffer: &mut [u8],
+    ) -> Result<bool, LauncherError> {
+        // SAFETY: distinct live handles, a terminated name and a writable
+        // scratch buffer. The bridge retains no pointers after the copy.
+        match unsafe {
+            CopyPackedMember(
+                old.0,
+                self.0,
+                name(member).as_ptr(),
+                size,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+            )
+        } {
+            1 => Ok(true),
+            0 => Ok(false),
+            _ => Err(failure(format!("copying compressed MPQ entry {member}"))),
         }
-    }
-
-    fn capacity(&self) -> u32 {
-        // SAFETY: this archive owns the handle.
-        unsafe { SFileGetMaxFileCount(self.0) }
     }
 
     fn member(&self, member: &str) -> Result<Member<'_>, LauncherError> {
@@ -274,7 +283,7 @@ fn verify(
             "MPQ header is not v1 or disagrees with the physical size",
         ));
     }
-    let archive = Archive::open(candidate, true)?;
+    let archive = Archive::open(candidate)?;
     let list = archive.member("(listfile)")?;
     let list_size = list.size()?;
     let max_list_size: usize = files.iter().map(|(p, _)| p.len() + 2).sum();
@@ -294,40 +303,52 @@ fn verify(
     if recorded != expected || recorded.len() != text.lines().count() {
         return Err(failure("MPQ listfile differs from its manifest inventory"));
     }
-    let attributes = archive.member("(attributes)")?;
-    if attributes.size()? < 8 {
-        return Err(failure("missing MPQ file attributes"));
+    drop(list);
+    if !archive.load_attributes() {
+        return Err(failure("invalid MPQ file attributes"));
     }
-    drop((list, attributes));
-    let mut buffer = vec![0; 1024 * 1024];
-    for (index, (name, expected)) in files.iter().enumerate() {
-        progress.packing(index as u64, files.len() as u64, true);
-        check_cancel(cancel)?;
-        let member = archive.member(name)?;
-        let mut remaining = member.size()?;
-        if remaining != expected.size {
-            return Err(failure(format!(
-                "MPQ entry {name} differs in size from the manifest"
-            )));
+    // StormLib streams have a mutable seek position. Each reader owns its
+    // handle and buffer. Keep progress ordered even for uneven member sizes.
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(16)
+        .min(files.len().div_ceil(64));
+    let pending = std::sync::Mutex::new(files.iter().enumerate());
+    let (size, digest) = std::thread::scope(|scope| {
+        let mut readers = Vec::new();
+        for _ in 0..workers {
+            readers.push(
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || {
+                        let reader = Archive::open(candidate)?;
+                        let mut buffer = vec![0; 1024 * 1024];
+                        loop {
+                            check_cancel(cancel)?;
+                            let (name, expected) = {
+                                let mut queue = pending.lock().unwrap();
+                                let Some((index, &file)) = queue.next() else {
+                                    break;
+                                };
+                                progress.packing(index as u64, files.len() as u64, true);
+                                file
+                            };
+                            verify_member(&reader, name, expected, &mut buffer, cancel)?;
+                        }
+                        reader.close()
+                    })
+                    .map_err(|e| failure(format!("starting MPQ verification: {e}")))?,
+            );
         }
-        let mut hash = Sha256::new();
-        while remaining != 0 {
-            check_cancel(cancel)?;
-            let n = remaining.min(buffer.len() as u64) as usize;
-            member.read_exact(&mut buffer[..n])?;
-            hash.update(&buffer[..n]);
-            remaining -= n as u64;
+        let digest = hash_file(candidate, cancel)?;
+        for reader in readers {
+            reader
+                .join()
+                .map_err(|_| failure("MPQ verification worker failed"))??;
         }
-        let actual: [u8; 32] = hash.finalize().into();
-        if &actual != expected.sha256.as_bytes() {
-            return Err(failure(format!(
-                "MPQ entry {name} differs in SHA-256 from the manifest"
-            )));
-        }
-    }
+        Ok::<_, LauncherError>(digest)
+    })?;
     progress.packing(files.len() as u64, files.len() as u64, true);
     archive.close()?;
-    let (size, digest) = hash_file(candidate, cancel)?;
     File::options()
         .write(true)
         .open(candidate)
@@ -338,6 +359,37 @@ fn verify(
     Ok(PackedArchive { size, sha256 })
 }
 
+fn verify_member(
+    archive: &Archive,
+    name: &str,
+    expected: &ExpectedFile,
+    buffer: &mut [u8],
+    cancel: &AtomicBool,
+) -> Result<(), LauncherError> {
+    let member = archive.member(name)?;
+    let mut remaining = member.size()?;
+    if remaining != expected.size {
+        return Err(failure(format!(
+            "MPQ entry {name} differs in size from the manifest"
+        )));
+    }
+    let mut hash = Sha256::new();
+    while remaining != 0 {
+        check_cancel(cancel)?;
+        let n = remaining.min(buffer.len() as u64) as usize;
+        member.read_exact(&mut buffer[..n])?;
+        hash.update(&buffer[..n]);
+        remaining -= n as u64;
+    }
+    let actual: [u8; 32] = hash.finalize().into();
+    if &actual != expected.sha256.as_bytes() {
+        return Err(failure(format!(
+            "MPQ entry {name} differs in SHA-256 from the manifest"
+        )));
+    }
+    Ok(())
+}
+
 fn members(m: &crate::catalog::ReleaseManifest) -> impl Iterator<Item = (&str, &ExpectedFile)> {
     m.inventory
         .files()
@@ -345,7 +397,7 @@ fn members(m: &crate::catalog::ReleaseManifest) -> impl Iterator<Item = (&str, &
         .filter_map(|f| entry(f.path.as_str()).map(|n| (n, f)))
 }
 
-fn copy_member(
+fn stream_member(
     old: &Archive,
     name: &str,
     size: u64,
@@ -385,23 +437,18 @@ pub(super) fn build(
         .installed
         .into_iter()
         .flat_map(members)
-        .map(|(n, f)| (n.to_ascii_lowercase(), (n, f)))
+        .map(|(n, f)| (n.to_ascii_lowercase(), f))
         .collect();
-    let reusable_size = source
-        .filter(|s| s.reusable)
-        .and_then(|s| s.digest)
-        .map(|d| d.0);
-    let editable = reusable_size.is_some_and(|size| size < STORM_EDIT_LIMIT);
+    let reusable = source.is_some_and(|s| s.reusable && s.digest.is_some());
     let live = paths.root.join(ARCHIVE);
     let freespace = host
         .free_space(&paths.staging)
         .map_err(|e| io_error("measuring free space", &paths.staging, e))?;
-    // Compaction uses a second copy of the compressed archive. Rebuilding a
-    // read-only v1 archive needs scratch for only one reused member at a time.
-    let scratch = match reusable_size {
-        Some(size) if editable => size,
-        Some(_) => target.iter().map(|(_, f)| f.size).max().unwrap_or_default(),
-        None => 0,
+    // Allow the streaming fallback one uncompressed member of scratch.
+    let scratch = if reusable {
+        target.iter().map(|(_, f)| f.size).max().unwrap_or_default()
+    } else {
+        0
     };
     if freespace < V1_LIMIT.saturating_add(scratch) {
         return Err(LauncherError::new(
@@ -412,40 +459,14 @@ pub(super) fn build(
     // Reserve empty hash slots so misses for unmodified game assets stay cheap.
     let capacity = u32::try_from(2 * (target.len() + 2)).map_err(|e| failure(e.to_string()))?;
     let unchanged = |n: &str, f: &ExpectedFile| {
-        reusable_size.is_some()
-            && old
-                .get(&n.to_ascii_lowercase())
-                .is_some_and(|(_, o)| o.size == f.size && o.sha256 == f.sha256)
+        old.get(&n.to_ascii_lowercase())
+            .is_some_and(|o| o.size == f.size && o.sha256 == f.sha256)
     };
     check_cancel(cancel)?;
-    let archive = if editable {
-        fs::copy(&live, candidate).map_err(|e| io_error("copying the installed MPQ", &live, e))?;
-        let archive = Archive::open(candidate, false)?;
-        let next: HashMap<_, _> = target
-            .iter()
-            .map(|(n, f)| (n.to_ascii_lowercase(), *f))
-            .collect();
-        let mut removed = false;
-        for (key, (n, _)) in &old {
-            if !next.get(key).is_some_and(|f| unchanged(n, f)) {
-                check_cancel(cancel)?;
-                archive.remove(n)?;
-                removed = true;
-            }
-        }
-        if removed || archive.capacity() < capacity {
-            check_cancel(cancel)?;
-            archive.compact(capacity)?;
-        }
-        archive
-    } else {
-        Archive::create(candidate, capacity)?
-    };
-    let original = if reusable_size.is_some() && !editable {
-        Some(Archive::open(&live, true)?)
-    } else {
-        None
-    };
+    let archive = Archive::create(candidate, capacity)?;
+    let original = reusable.then(|| Archive::open(&live)).transpose()?;
+    // Unknown attribute layouts must use the regular decompression/add path.
+    let can_copy = original.as_ref().is_some_and(Archive::load_attributes);
     let scratch = candidate.with_extension("member");
     let mut buffer = if original.is_some() {
         vec![0; 1024 * 1024]
@@ -454,18 +475,17 @@ pub(super) fn build(
     };
     for (index, (n, file)) in target.iter().enumerate() {
         progress.packing(index as u64, target.len() as u64, false);
-        if editable && unchanged(n, file) {
+        check_cancel(cancel)?;
+        if let Some(old) = original.as_ref().filter(|_| unchanged(n, file)) {
+            if !can_copy || !archive.reuse(old, n, file.size, &mut buffer)? {
+                stream_member(old, n, file.size, &scratch, &mut buffer, cancel)?;
+                archive.add(&scratch, n)?;
+                bytes(candidate)?;
+            }
             continue;
         }
-        check_cancel(cancel)?;
         let staged = under(&paths.staging, &file.path);
-        if let Some(old) = original
-            .as_ref()
-            .filter(|_| !staged.is_file() && unchanged(n, file))
-        {
-            copy_member(old, n, file.size, &scratch, &mut buffer, cancel)?;
-            archive.add(&scratch, n)?;
-        } else if source.is_none()
+        if source.is_none()
             && req.kind == crate::contract::OperationKind::Update
             && !staged.exists()
         {
@@ -513,26 +533,73 @@ mod tests {
     }
 
     #[test]
-    fn rebuild_streams_an_unchanged_member_from_a_read_only_mpq() {
-        let scratch = tempfile::tempdir().unwrap();
-        let source = scratch.path().join("source");
-        let old = scratch.path().join("old.mpq");
-        let restored = scratch.path().join("restored");
-        let payload = b"the unchanged MPQ member";
-        fs::write(&source, payload).unwrap();
-        let archive = Archive::create(&old, 4).unwrap();
-        archive.add(&source, "data/input.txt").unwrap();
+    fn copies_compressed_sectors_and_streams_unsupported_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input");
+        let source = dir.path().join("source.mpq");
+        let candidate = dir.path().join("candidate.mpq");
+        let payload = b"multi-sector payload".repeat(4096);
+        let size = payload.len() as u64;
+        fs::write(&input, &payload).unwrap();
+        let archive = Archive::create(&source, 8).unwrap();
+        archive.add(&input, "data/keep").unwrap();
+        // SAFETY: create a stored (uncompressed) entry in this test archive.
+        assert!(unsafe {
+            SFileAddFileEx(
+                archive.0,
+                wide(&input).as_ptr(),
+                name("data/stored").as_ptr(),
+                0,
+                0,
+                0,
+            )
+        });
+        archive.add(&input, "data/retired").unwrap();
         archive.close().unwrap();
-        let archive = Archive::open(&old, true).unwrap();
-        copy_member(
-            &archive,
-            "data/input.txt",
-            payload.len() as u64,
-            &restored,
-            &mut [0; 7],
-            &AtomicBool::new(false),
-        )
-        .unwrap();
-        assert_eq!(fs::read(&restored).unwrap(), payload);
+        let before = fs::read(&source).unwrap();
+        let old = Archive::open(&source).unwrap();
+        assert!(old.load_attributes());
+        let archive = Archive::create(&candidate, 8).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut buf = [0; 137];
+        assert!(archive
+            .reuse(&old, "data/keep", size + 1, &mut buf)
+            .is_err());
+        assert!(archive.reuse(&old, "data/keep", size, &mut buf).unwrap());
+        assert!(!archive.reuse(&old, "data/stored", size, &mut buf).unwrap());
+        let scratch = dir.path().join("scratch");
+        stream_member(&old, "data/stored", size, &scratch, &mut buf, &cancel).unwrap();
+        archive.add(&scratch, "data/stored").unwrap();
+        archive.close().unwrap();
+        old.close().unwrap();
+        assert_eq!(fs::read(&source).unwrap(), before);
+
+        // The first sector table ends with the compressed member's full length.
+        let last = 32 + payload.len().div_ceil(4096) * 4;
+        let len = u32::from_le_bytes(before[last..last + 4].try_into().unwrap()) as usize;
+        assert!(len > buf.len() && len < payload.len());
+        assert_eq!(
+            &before[32..32 + len],
+            &fs::read(&candidate).unwrap()[32..32 + len]
+        );
+        let mut file = ExpectedFile {
+            path: crate::contract::RelativePath::new("data/keep").unwrap(),
+            size,
+            sha256: Sha256Digest::from_bytes(Sha256::digest(&payload).into()).unwrap(),
+        };
+        let check = |f: &ExpectedFile| {
+            verify(
+                &candidate,
+                &[("data/keep", f), ("data/stored", f)],
+                &cancel,
+                &crate::contract::NoFaults,
+            )
+        };
+        check(&file).unwrap();
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(check(&file).unwrap_err().code, ErrorCode::Cancelled);
+        cancel.store(false, Ordering::Relaxed);
+        file.sha256 = Sha256Digest::from_bytes([1; 32]).unwrap();
+        assert!(check(&file).unwrap_err().message.contains("SHA-256"));
     }
 }

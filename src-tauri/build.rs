@@ -92,6 +92,7 @@ fn build_stormlib() {
         "4",
     ]));
     println!("cargo:rerun-if-changed=native/CMakeLists.txt");
+    println!("cargo:rerun-if-changed=native/copy_member.cpp");
     println!(
         "cargo:rustc-link-search=native={}/_deps/stormlib-build/Release",
         build.display()
