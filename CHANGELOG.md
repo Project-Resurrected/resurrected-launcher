@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.4
+
+Packed installs for Project Diablo 2: Resurrected 0.8.0.
+
+### New
+
+- Update packs PD2R 0.8.0 locally and reuses verified files from your existing install. (#318)
+- Small updates to packed PD2R installs now copy unchanged files without recompressing them. (#318)
+
 ## 0.2.3
 
 Get D2RLoader now opens the right D2RLoader version.
