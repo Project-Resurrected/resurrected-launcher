@@ -1,0 +1,5 @@
+# Alpha League loads only release-approved extensions
+
+The Alpha League profile (`mods/PD2RLeague`, [#326](https://github.com/synpoox/resurrected-launcher/issues/326)) is a narrow exception to [ADR 0004](0004-manual-plugins-allowed-in-direct-coop.md): even in offline and direct TCP/IP play, Alpha starts only when every D2RLoader plugin and patch that would load is a managed file of the Alpha release with its published bytes, and the loader's debug tools are off. Global plugins and patches load with every mod, so any of them refuses Alpha unless the player has turned them off in the loader's own settings; the launcher never edits the loader's global configuration or moves player files to make Alpha start. Standard (`mods/PD2Resurrected`) keeps ADR 0004 unchanged, and Alpha keeps its own save folder. The checks are launcher preflight, not authoritative enforcement: they keep honest players' Alpha characters clean and do not stop a determined player.
+
+See [docs/specs/alpha-profile.md](../specs/alpha-profile.md) for the checks and the loader behaviour they rely on.

@@ -10,9 +10,11 @@
 //! | [`install`] | Install, adopt, repair, update, uninstall, cancel and restart recovery. |
 //! | [`game`] | D2R detection, readiness, explicit product launch and process tracking. |
 //! | [`state`] | Preferences, cached metadata, installed-release records, local diagnostics. |
+//! | [`alpha`] | Alpha League profile: release checks and read-only launch preflight (#326). |
 //!
 //! [`contract`] holds the frozen types shared between them and the frontend.
 
+pub mod alpha;
 pub mod app;
 pub mod catalog;
 pub mod contract;

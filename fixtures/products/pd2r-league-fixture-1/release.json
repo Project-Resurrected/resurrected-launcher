@@ -1,0 +1,26 @@
+{
+  "release_id": "pd2r-league-fixture-1",
+  "display_version": "league fixture 1",
+  "install_root": "mods/PD2RLeague",
+  "shipped_defaults": ["d2rloader/config/d2rloader.toml"],
+  "empty_dirs": [],
+  "compatibility": {
+    "game_builds": [
+      {
+        "build": "fixture-build-1",
+        "platform": "windows_x64",
+        "executable": "D2R.exe",
+        "size": 41943040,
+        "sha256": "9095bdb859308b62acf04036ffd4adfe366d7f737d276eb6c46ae434f3816c9b"
+      }
+    ],
+    "loader_series": ["1.4"],
+    "required_settings": []
+  },
+  "saves": {
+    "folder": "PD2RLeague",
+    "save_breaking": false,
+    "incompatibility_notice": null,
+    "loader_save_format": null
+  }
+}
