@@ -1,2 +1,5 @@
-[d2rcore.save_format]
-mode = "extended"
+[d2rcore.items]
+item_stat_ranges = true
+
+[d2rloader.advanced]
+entity_pool_mb = 2040

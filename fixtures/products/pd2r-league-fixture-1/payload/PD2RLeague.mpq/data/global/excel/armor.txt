@@ -1,2 +1,1 @@
-name	code
-League Cap	lcp
+fake armor.txt

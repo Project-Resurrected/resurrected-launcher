@@ -2,36 +2,56 @@
 
 Status: native interface implemented ([#326](https://github.com/synpoox/resurrected-launcher/issues/326), `src-tauri/src/alpha/`); Play integration is [#328](https://github.com/synpoox/resurrected-launcher/issues/328) and [#329](https://github.com/synpoox/resurrected-launcher/issues/329). Decision: [ADR 0005](../adr/0005-alpha-league-loads-only-release-extensions.md).
 
-Alpha League runs from its own mod folder, `mods/PD2RLeague`, on the same D2R installation as Standard's `mods/PD2Resurrected`. Nothing here adds a second installation, edits the loader's global configuration, or starts a process.
+Alpha League runs from its own mod folder, `mods/PD2RLeague`, on the same D2R installation as Standard's `mods/PD2Resurrected`. Nothing here adds a second installation, reads or writes anything outside the game folder, edits the loader's global configuration, or starts a process. Every check fails closed: a file or setting that is missing where required, unreadable, malformed or ambiguous refuses Alpha. Standard's readiness and Play are unchanged.
 
 ## Interface
 
-- `alpha::check_release(alpha, standard)`: run before staging. The trusted Alpha release manifest must install to `mods/PD2RLeague`, declare the save folder `PD2RLeague` (never Standard's), list `PD2RLeague.mpq/modinfo.json`, and ship every plugin and patch (`d2rloader/plugins/…`, `d2rloader/patches/…`) as `managed`, so none can become a player-edited file.
+- `alpha::check_release(alpha, standard)`: run before staging, with the installed Standard release's manifest. The trusted Alpha release manifest must install to `mods/PD2RLeague`, declare the save folder `PD2RLeague` (never Standard's), ship `PD2RLeague.mpq/modinfo.json` and its own `d2rloader/config/d2rloader.toml` as `managed`, ship every plugin and patch (`d2rloader/plugins/…`, `d2rloader/patches/…`) as `managed`, and be the same PD2R build as Standard (below).
 - Staging is the ordinary install transaction with that manifest. It writes only under `mods/PD2RLeague` and keeps every `WriteGuard` rule; Standard's folder, records and saves are untouched.
-- `alpha::preflight(d2r, alpha, standard, loader_version)`: read-only, immediately before an Alpha launch. On success it returns `AlphaProfile { root, save_folder, args }`, with `args` exactly `["-mod", "PD2RLeague"]`; otherwise a `Refusal` naming the reason. Standard play is never affected by a refusal.
+- `alpha::preflight(d2r, alpha, standard, readiness)`: read-only, immediately before an Alpha launch. `readiness` is the Alpha product's result from `game::readiness::assess`. On success it returns `AlphaProfile { root, save_folder, args }`, with `args` exactly `["-mod", "PD2RLeague"]`; otherwise a `Refusal` naming the reason.
+
+## Same PD2R build
+
+Alpha is the Standard release's build under a separate product: the same `display_version` and `game_builds`, and the same files with the same sizes and SHA-256, compared across the two `.mpq` folder names. Only each release's `<folder>.mpq/modinfo.json` and `d2rloader/config/d2rloader.toml` may differ. Alpha keeps its own product id, release id, install root, save folder, installed-release record and journal.
 
 ## Preflight checks
 
 1. `check_release` again.
-2. The loader is in the 1.4 series (`ALPHA_LOADER_SERIES`), where the rules below were verified, and the release allows it.
-3. The global `<game>/d2rloader/config/d2rloader.toml` (loader defaults when absent): `[d2rloader.developer] enable_console` is not `true` and `[d2rloader] launch_arguments` has no `-debug_mode` (debug off); `[d2rloader.advanced] allow_mod_extensions` is not `false` (the release's plugins must load) and `trusted_mods` does not name `PD2RLeague` (the loader must keep checking its files). A `trusted_mods` array split over several lines is refused as unreadable.
-4. No `*.dll` directly in `<game>/d2rloader/plugins` and no `*.json` directly in `<game>/d2rloader/patches`, unless `allow_global_extensions = false`.
-5. `mods/PD2RLeague` is a real folder (not a link or junction). The `*.dll` files directly in its `d2rloader/plugins` and the `*.json` files directly in its `d2rloader/patches` are exactly the release's, each with its published size and SHA-256.
-6. `PD2RLeague.mpq/modinfo.json` has the release's bytes and `savepath` `PD2RLeague`, so saves go to `Saved Games\Diablo II Resurrected\mods\PD2RLeague`.
-7. Nothing in `PD2RLeague.mpq` is missing from the release inventory; links and junctions there are refused.
+2. `readiness` is `ready` or `update_available`: the existing readiness boundary verified the game build, the loader's ProductVersion against the Alpha release, and the installed release. `repair_needed` and every refusal refuse Alpha.
+3. Loader identity: the release allows exactly `loader_versions = ["1.4.0-beta"]` (no `loader_series`), pins `D2RLoader.exe`, and every `loader_builds` pin is a file of `ALPHA_LOADER`. The installed `D2RLoader.exe` (22834520 bytes) and `D2RCore.dll` (23290712 bytes) must have exactly the SHA-256 in `ALPHA_LOADER`, whatever their version resource says. Any other build, 1.4 patches included, refuses Alpha.
+4. The global `<game>/d2rloader/config/d2rloader.toml`, parsed as TOML (any spelling: dotted keys, inline tables, literal and multi-line strings, multi-line arrays):
+   - Missing, a link, not valid TOML, a duplicate key, two keys differing only in letter case, a setting of the wrong type, or another `d2rloader.toml` in the game folder: refused as invalid. Keys compare ignoring letter case.
+   - `[d2rloader.developer] enable_console = true`, or any `[d2rloader] launch_arguments` token containing `debug` (text or a list of text): refused as debug. A `-mod` token is refused as ambiguous.
+   - `[d2rloader.advanced] allow_mod_extensions = false` or `ask_before_mod_extensions = false`: refused, as the loader would not load or not check Alpha's files.
+   - `trusted_mods` naming `PD2RLeague` (ignoring case and trailing dots and spaces) or holding `*` or `?`: refused.
+   - Absent keys take the 1.4.0-beta defaults, which are safe: console off, mod extensions loaded and checked, `trusted_mods = []`.
+5. No `*.dll` directly in `<game>/d2rloader/plugins` and no `*.json` directly in `<game>/d2rloader/patches`, whatever `allow_global_extensions` or a mod's `suppress_global_extensions` says.
+6. `mods/PD2RLeague` is a real folder (not a link or junction). The `*.dll` files directly in its `d2rloader/plugins` and the `*.json` files directly in its `d2rloader/patches` are exactly the release's, each with its published size and SHA-256.
+7. Its `d2rloader/config/d2rloader.toml` has the release's bytes and sets only `[d2rcore.*]` tables and, in `[d2rloader.advanced]`, `entity_pool_mb` (integer) and `suppress_global_extensions` (boolean). Any other key, such as `trusted_mods`, `developer` or `launch_arguments`, refuses Alpha. It is never player-editable, so no override can skip these checks.
+8. `PD2RLeague.mpq/modinfo.json` has the release's bytes and `savepath` `PD2RLeague`, so saves go to `Saved Games\Diablo II Resurrected\mods\PD2RLeague`.
+9. Nothing in `PD2RLeague.mpq` is missing from the release inventory; links and junctions there are refused.
+
+## Staging from the PD2R release
+
+To stage Alpha from the same PD2R release, the toolkit's `release/stage.py` and `package_release.py` run on one staged tree with two release configurations (the Alpha one is not written yet):
+
+- Standard (`release.toml`): unchanged. `d2rloader/config/d2rloader.toml` stays in `[package] preserve` (`shipped_default`) with its `required_settings`.
+- Alpha: the same staged tree and version, with `[mod] folder` and `save_folder` `PD2RLeague`, its own `modinfo.json` (`savepath` `PD2RLeague/`), `[catalog] product_id` of its own, `d2rloader/config/d2rloader.toml` left out of `preserve` (so it is `managed`) and `required_settings = []` (a required setting must name a `shipped_default` file). `loader_versions = ["1.4.0-beta"]` with `loader_from_game` pins the official `D2RLoader.exe`; the toolkit does not pin `D2RCore.dll` yet, which `ALPHA_LOADER` covers.
+
+The companions' `loader_settings` write only `[d2rcore.*]` and `[d2rloader.advanced] entity_pool_mb` today, which preflight allows.
 
 ## Loader behaviour relied on
 
-From the PluginSDK README (pinned in the toolkit as a submodule) and the default `d2rloader.toml` that D2RLoader 1.4 writes:
+From the PluginSDK README (pinned in the toolkit as a submodule), the default `d2rloader.toml` that D2RLoader 1.4.0-beta writes, and PD2R's loader 1.4.0 binary research (file sizes and hashes, trust strings):
 
-- Global plugins (`<game>/d2rloader/plugins`) and patches (`<game>/d2rloader/patches`) load with every mod and never prompt; `allow_global_extensions = false` stops them.
-- A mod loads only the `.dll` files directly in its `d2rloader/plugins` and the `.json` files directly in its `d2rloader/patches`; files in subfolders are not loaded. Before loading, D2RCore hashes them against the set the player allowed and loads none if they changed. A mod in `trusted_mods` skips that check; `allow_mod_extensions = false` loads none.
-- A mod's own `d2rloader.toml` overrides only `[d2rcore.*]` and the plugin load order, so the switches above come from the global file.
+- Global plugins (`<game>/d2rloader/plugins`) and patches (`<game>/d2rloader/patches`) load with every mod and never prompt.
+- A mod loads only the `.dll` files directly in its `d2rloader/plugins` and the `.json` files directly in its `d2rloader/patches`. With `ask_before_mod_extensions = true` D2RCore hashes them against the set the player allowed and loads none if they changed. A mod in `trusted_mods` skips that check; `allow_mod_extensions = false` loads none.
+- A mod's own `d2rloader.toml` overrides `[d2rcore.*]`, the plugin load order and some `[d2rloader.advanced]` keys (`entity_pool_mb`, `suppress_global_extensions`).
 - Debug tools need `enable_console = true` or `-debug_mode`.
 
 ## Residual gates
 
+- Not runtime proof. None of this was run against a real game. On a disposable D2R copy with loader 1.4.0-beta, still to confirm: that the global configuration alone decides debug tools and extension trust (debug off in a real game), that `suppress_global_extensions` or `allow_global_extensions = false` keeps a global plugin out (until then any global plugin or patch refuses Alpha), and that saves land in the `PD2RLeague` folder.
+- `ALPHA_LOADER`'s hashes come from PD2R's research copy of the official 1.4.0-beta files; the toolkit should also pin `D2RCore.dll` in the release.
 - Preflight is not enforcement. A player can still change files after it runs; hosted standings must not trust it.
 - A plugin may load further DLLs at run time (`LoadLibrary`); the loader's check and this preflight cover only the files the loader loads at start.
-- Not yet checked in a real game: a disposable D2R copy with loader 1.4 should confirm that `allow_global_extensions = false` keeps a global plugin out and that saves land in the `PD2RLeague` folder.
-- A loader series other than 1.4 refuses Alpha until its rules are verified and `ALPHA_LOADER_SERIES` is widened.

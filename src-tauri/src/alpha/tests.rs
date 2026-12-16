@@ -4,15 +4,41 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 
 use super::*;
 
 const MODINFO: &str = r#"{"name": "PD2RLeague", "savepath": "PD2RLeague/"}"#;
-const LOADER: &str = "1.4.0-beta";
+/// The managed mod configuration a PD2R build ships (companion `loader_settings`).
+const MOD_CONFIG: &str = "[d2rcore.stash]\nadd_shared_tabs = 19\n\n[d2rloader.advanced]\n\
+                          entity_pool_mb = 2040\nsuppress_global_extensions = true\n";
+const SAFE_GLOBAL: &str =
+    "[d2rloader]\ndefault_mod = \"PD2Resurrected\"\nlaunch_arguments = \"-w\"\n";
+const EXE: &[u8] = b"fixture loader exe";
+const CORE: &[u8] = b"fixture loader core";
 
-fn fixture() -> Value {
+fn hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The fixture loader build: [`EXE`] and [`CORE`] as 1.4.0-beta.
+fn trusted() -> TrustedLoader {
+    let pin = |file, bytes: &[u8]| LoaderFile {
+        file,
+        size: bytes.len() as u64,
+        sha256: Box::leak(hex(bytes).into_boxed_str()),
+    };
+    TrustedLoader {
+        version: ALPHA_LOADER.version,
+        files: [pin("D2RLoader.exe", EXE), pin("D2RCore.dll", CORE)],
+    }
+}
+
+fn fixture() -> Json {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../fixtures/catalog/valid/release-manifest.json");
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
@@ -24,51 +50,94 @@ fn write(root: &Path, rel: &str, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
 }
 
-fn file(rel: &str, bytes: &[u8], ownership: &str) -> Value {
-    let sha: String = Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    json!({"path": rel, "size": bytes.len(), "sha256": sha, "ownership": ownership})
-}
+type Files = Vec<(&'static str, Vec<u8>, &'static str)>;
 
-/// A manifest for `folder` listing `files` (path, bytes, ownership).
-fn manifest(folder: &str, saves: &str, files: &[(&str, &[u8], &str)]) -> ReleaseManifest {
+/// A manifest for `folder` listing `files` (path, bytes, ownership), pinning the
+/// fixture loader build; `edit` changes the JSON before it is parsed.
+fn manifest_with(
+    folder: &str,
+    saves: &str,
+    files: &Files,
+    edit: impl FnOnce(&mut Json),
+) -> ReleaseManifest {
     let mut m = fixture();
     m["install_root"] = json!(format!("mods/{folder}"));
-    m["files"] = files.iter().map(|(p, b, o)| file(p, b, o)).collect();
+    m["files"] = files
+        .iter()
+        .map(|(p, b, o)| json!({"path": p, "size": b.len(), "sha256": hex(b), "ownership": o}))
+        .collect();
     m["empty_dirs"] = json!([]);
     m["archive"]["file_count"] = json!(files.len());
     m["archive"]["total_size"] = json!(files.iter().map(|f| f.1.len()).sum::<usize>());
-    let c = m["compatibility"].as_object_mut().unwrap();
-    c.remove("loader_versions");
-    c.remove("loader_builds");
-    c.insert("loader_series".into(), json!(["1.4"]));
-    c.insert("required_settings".into(), json!([]));
+    let t = trusted();
+    m["compatibility"]["loader_versions"] = json!([t.version]);
+    m["compatibility"]["loader_builds"] = t
+        .files
+        .iter()
+        .map(|f| json!({"version": t.version, "file": f.file, "size": f.size, "sha256": f.sha256}))
+        .collect();
+    m["compatibility"]["required_settings"] = json!([]);
     m["saves"]["folder"] = json!(saves);
-    m["saves"]["loader_save_format"] = Value::Null;
+    m["saves"]["loader_save_format"] = Json::Null;
+    edit(&mut m);
     ReleaseManifest::parse(&serde_json::to_vec(&m).unwrap()).unwrap()
 }
 
-fn alpha_files(modinfo: &'static str) -> Vec<(&'static str, &'static [u8], &'static str)> {
+fn manifest(folder: &str, saves: &str, files: &Files) -> ReleaseManifest {
+    manifest_with(folder, saves, files, |_| {})
+}
+
+fn alpha_files(modinfo: &str, mod_config: &str) -> Files {
     vec![
-        ("PD2RLeague.mpq/modinfo.json", modinfo.as_bytes(), "managed"),
+        ("PD2RLeague.mpq/modinfo.json", modinfo.into(), "managed"),
         (
             "PD2RLeague.mpq/data/global/excel/armor.txt",
-            b"armor",
+            b"armor".into(),
             "managed",
         ),
-        ("d2rloader/plugins/pd2r-core.dll", b"core plugin", "managed"),
-        ("d2rloader/patches/fix.json", b"{}", "managed"),
+        (
+            "d2rloader/plugins/pd2r-core.dll",
+            b"core plugin".into(),
+            "managed",
+        ),
+        ("d2rloader/patches/fix.json", b"{}".into(), "managed"),
         (
             "d2rloader/config/d2rloader.toml",
-            b"[d2rcore.stash]\n",
+            mod_config.into(),
+            "managed",
+        ),
+    ]
+}
+
+/// The same PD2R build as [`alpha_files`], as Standard ships it.
+fn standard_files() -> Files {
+    vec![
+        (
+            "PD2Resurrected.mpq/modinfo.json",
+            br#"{"savepath": "PD2Resurrected/"}"#.into(),
+            "managed",
+        ),
+        (
+            "PD2Resurrected.mpq/data/global/excel/armor.txt",
+            b"armor".into(),
+            "managed",
+        ),
+        (
+            "d2rloader/plugins/pd2r-core.dll",
+            b"core plugin".into(),
+            "managed",
+        ),
+        ("d2rloader/patches/fix.json", b"{}".into(), "managed"),
+        (
+            "d2rloader/config/d2rloader.toml",
+            b"[d2rcore.save_format]\nmode = \"extended\"\n".into(),
             "shipped_default",
         ),
     ]
 }
 
-/// A disposable D2R root holding Alpha and an untouched Standard with a player plugin.
+/// A disposable D2R root with the fixture loader, a safe global configuration, Alpha
+/// and an untouched Standard holding a player plugin.
 struct Install {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -76,25 +145,14 @@ struct Install {
     standard: ReleaseManifest,
 }
 
-fn install_with(modinfo: &'static str) -> Install {
+fn install_with(modinfo: &str, mod_config: &str) -> Install {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
-    let files = alpha_files(modinfo);
+    let files = alpha_files(modinfo, mod_config);
     for (rel, bytes, _) in &files {
         write(&root, &format!("mods/{ALPHA_FOLDER}/{rel}"), bytes);
     }
-    let std_files: Vec<(&str, &[u8], &str)> = vec![
-        (
-            "PD2Resurrected.mpq/modinfo.json",
-            br#"{"savepath": "PD2Resurrected/"}"#,
-            "managed",
-        ),
-        (
-            "d2rloader/plugins/pd2r-core.dll",
-            b"standard plugin",
-            "managed",
-        ),
-    ];
+    let std_files = standard_files();
     for (rel, bytes, _) in &std_files {
         write(&root, &format!("mods/{STANDARD_FOLDER}/{rel}"), bytes);
     }
@@ -104,6 +162,9 @@ fn install_with(modinfo: &'static str) -> Install {
         "mods/PD2Resurrected/d2rloader/plugins/player.dll",
         b"optional",
     );
+    write(&root, "D2RLoader.exe", EXE);
+    write(&root, "D2RCore.dll", CORE);
+    write(&root, CONFIG, SAFE_GLOBAL.as_bytes());
     Install {
         alpha: manifest(ALPHA_FOLDER, ALPHA_FOLDER, &files),
         standard: manifest(STANDARD_FOLDER, STANDARD_FOLDER, &std_files),
@@ -113,19 +174,27 @@ fn install_with(modinfo: &'static str) -> Install {
 }
 
 fn install() -> Install {
-    install_with(MODINFO)
+    install_with(MODINFO, MOD_CONFIG)
 }
 
 impl Install {
     fn preflight(&self) -> Result<AlphaProfile, Refusal> {
-        preflight(&self.root, &self.alpha, Some(&self.standard), LOADER)
+        self.preflight_with(&self.alpha, &Readiness::Ready)
+    }
+    fn preflight_with(
+        &self,
+        alpha: &ReleaseManifest,
+        r: &Readiness,
+    ) -> Result<AlphaProfile, Refusal> {
+        preflight_against(&self.root, alpha, &self.standard, r, &trusted())
     }
     fn config(&self, text: &str) {
-        write(
-            &self.root,
-            "d2rloader/config/d2rloader.toml",
-            text.as_bytes(),
-        );
+        write(&self.root, CONFIG, text.as_bytes());
+    }
+    /// The preflight result with `text` as the global configuration.
+    fn with_config(&self, text: &str) -> Result<AlphaProfile, Refusal> {
+        self.config(text);
+        self.preflight()
     }
 }
 
@@ -148,35 +217,35 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 #[test]
 fn ready_alpha_launches_only_its_own_mod_folder_and_writes_nothing() {
     let i = install();
-    i.config("[d2rloader]\ndefault_mod = \"PD2Resurrected\"\nlaunch_arguments = \"-w\"\n");
     let before = snapshot(&i.root);
     let p = i.preflight().unwrap();
     assert_eq!(p.args, ["-mod", "PD2RLeague"]);
     assert_eq!(p.save_folder, "PD2RLeague");
     assert_eq!(p.root, i.root.join("mods").join("PD2RLeague"));
     assert_eq!(snapshot(&i.root), before, "preflight is read-only");
+    i.preflight_with(&i.alpha, &Readiness::UpdateAvailable)
+        .unwrap();
 }
 
 #[test]
-fn missing_global_config_means_loader_defaults() {
-    install().preflight().unwrap();
-}
-
-#[test]
-fn global_plugins_or_patches_refuse_alpha() {
+fn global_extensions_refuse_alpha_whatever_the_settings_say() {
     let i = install();
     write(&i.root, "d2rloader/plugins/overlay.DLL", b"x");
     write(&i.root, "d2rloader/patches/tweak.json", b"{}");
+    let refused = Err(Refusal::GlobalExtensions(vec![
+        "d2rloader/plugins/overlay.DLL".into(),
+        "d2rloader/patches/tweak.json".into(),
+    ]));
+    assert_eq!(i.preflight(), refused);
+    // Neither switch is verified on the real loader, so neither admits them; the
+    // fixture mod configuration already sets suppress_global_extensions = true.
     assert_eq!(
-        i.preflight(),
-        Err(Refusal::GlobalExtensions(vec![
-            "d2rloader/plugins/overlay.DLL".into(),
-            "d2rloader/patches/tweak.json".into()
-        ]))
+        i.with_config("[d2rloader.advanced]\nallow_global_extensions = false\n"),
+        refused
     );
-    // The loader's own switch keeps them out.
-    i.config("[d2rloader.advanced]\nallow_global_extensions = false\n");
-    i.preflight().unwrap();
+    let before = snapshot(&i.root);
+    let _ = i.preflight();
+    assert_eq!(snapshot(&i.root), before, "global files are never touched");
 }
 
 #[test]
@@ -194,35 +263,257 @@ fn files_the_loader_never_loads_do_not_refuse_alpha() {
 }
 
 #[test]
-fn debug_tools_refuse_alpha() {
+fn missing_malformed_or_ambiguous_global_config_refuses_alpha() {
     let i = install();
-    i.config("[d2rloader.developer]\nenable_console = true\n");
-    assert_eq!(
-        i.preflight(),
-        Err(Refusal::DebugEnabled("enable_console".into()))
-    );
-    i.config("[d2rloader]\nlaunch_arguments = \"-w -DEBUG_MODE\"\n");
-    assert_eq!(
-        i.preflight(),
-        Err(Refusal::DebugEnabled("launch_arguments".into()))
-    );
-    i.config("[d2rloader.developer]\nenable_console = false # off\n");
-    i.preflight().unwrap();
+    let invalid = |r: Result<AlphaProfile, Refusal>| {
+        assert!(matches!(r, Err(Refusal::ConfigInvalid(_))), "{r:?}")
+    };
+    fs::remove_file(at(&i.root, CONFIG)).unwrap();
+    invalid(i.preflight());
+    for text in [
+        "[d2rloader\n",
+        "[d2rloader.advanced]\ntrusted_mods = []\ntrusted_mods = []\n",
+        "[d2rloader.advanced]\ntrusted_mods = []\nTrusted_Mods = []\n",
+        "[d2rloader.developer]\nenable_console = \"true\"\n",
+        "[d2rloader.developer]\nenable_console = 1\n",
+        "[d2rloader.advanced]\nask_before_mod_extensions = \"no\"\n",
+        "[d2rloader.advanced]\ntrusted_mods = \"PD2RLeague\"\n",
+        "[d2rloader.advanced]\ntrusted_mods = [1]\n",
+        "d2rloader = 1\n",
+        "[d2rloader]\nlaunch_arguments = 7\n",
+        "[d2rloader]\nlaunch_arguments = \"-mod PD2Resurrected\"\n",
+    ] {
+        invalid(i.with_config(text));
+    }
+    i.config(SAFE_GLOBAL);
+    write(&i.root, "d2rloader.toml", b"");
+    invalid(i.preflight());
 }
 
 #[test]
-fn unchecked_mod_extensions_refuse_alpha() {
+fn debug_tools_refuse_alpha_in_every_toml_spelling() {
+    let i = install();
+    let debug = |k: &str| Err(Refusal::DebugEnabled(k.into()));
+    for text in [
+        "[d2rloader.developer]\nenable_console = true\n",
+        "[d2rloader]\ndeveloper = { enable_console = true }\n",
+        "d2rloader.developer.enable_console = true\n",
+        "[D2RLoader.Developer]\nEnable_Console = true\n",
+    ] {
+        assert_eq!(i.with_config(text), debug("enable_console"), "{text}");
+    }
+    for text in [
+        "[d2rloader]\nlaunch_arguments = \"-w -DEBUG_MODE\"\n",
+        "[d2rloader]\nlaunch_arguments = '-debug_mode'\n",
+        "[d2rloader]\nlaunch_arguments = \"\"\"\n-w\n-debug_mode\n\"\"\"\n",
+        "[d2rloader]\nlaunch_arguments = '''\n-w\n  -debug_mode\n'''\n",
+        "[d2rloader]\nlaunch_arguments = [\"-w\", \"-debug_mode\"]\n",
+    ] {
+        assert_eq!(i.with_config(text), debug("launch_arguments"), "{text}");
+    }
+    i.with_config("[d2rloader.developer]\nenable_console = false # off\n")
+        .unwrap();
+}
+
+#[test]
+fn unchecked_mod_extensions_refuse_alpha_in_every_toml_spelling() {
     let i = install();
     let unchecked = |k: &str| Err(Refusal::ModExtensionsUnchecked(k.into()));
-    i.config("[d2rloader.advanced]\ntrusted_mods = [\"PD2Resurrected\", \"pd2rleague\"]\n");
-    assert_eq!(i.preflight(), unchecked("trusted_mods"));
-    i.config("[d2rloader.advanced]\ntrusted_mods = [\n  \"PD2Resurrected\",\n]\n");
-    assert_eq!(i.preflight(), unchecked("trusted_mods"));
-    i.config("[d2rloader.advanced]\nallow_mod_extensions = false\n");
-    assert_eq!(i.preflight(), unchecked("allow_mod_extensions"));
+    for text in [
+        "[d2rloader.advanced]\ntrusted_mods = [\"PD2Resurrected\", \"pd2rleague\"]\n",
+        "[d2rloader.advanced]\ntrusted_mods = ['PD2RLeague']\n",
+        "[d2rloader.advanced]\ntrusted_mods = [\n  \"PD2Resurrected\",\n  \"PD2RLeague\",\n]\n",
+        "[d2rloader]\nadvanced = { trusted_mods = [\"PD2RLeague\"] }\n",
+        "[d2rloader.advanced]\ntrusted_mods = [\"PD2RLeague. \"]\n",
+        "[d2rloader.advanced]\ntrusted_mods = [\"*\"]\n",
+    ] {
+        assert_eq!(i.with_config(text), unchecked("trusted_mods"), "{text}");
+    }
+    for key in ["allow_mod_extensions", "ask_before_mod_extensions"] {
+        let text = format!("[d2rloader.advanced]\n{key} = false\n");
+        assert_eq!(i.with_config(&text), unchecked(key));
+    }
     // Trusting Standard is Standard's business.
-    i.config("[d2rloader.advanced]\ntrusted_mods = [\"PD2Resurrected\"]\n");
-    i.preflight().unwrap();
+    i.with_config("[d2rloader.advanced]\ntrusted_mods = [\n  'PD2Resurrected',\n]\n")
+        .unwrap();
+}
+
+#[test]
+fn only_the_trusted_loader_build_runs_alpha() {
+    let i = install();
+    let unsupported = |r: Result<AlphaProfile, Refusal>| {
+        assert!(matches!(r, Err(Refusal::LoaderUnsupported(_))), "{r:?}")
+    };
+    let files = alpha_files(MODINFO, MOD_CONFIG);
+    let alpha = |edit: fn(&mut Json)| manifest_with(ALPHA_FOLDER, ALPHA_FOLDER, &files, edit);
+
+    // Broad series trust, an extra version, an unpinned or a wrongly pinned loader.
+    unsupported(i.preflight_with(
+        &alpha(|m| {
+            let c = m["compatibility"].as_object_mut().unwrap();
+            c.remove("loader_versions");
+            c.remove("loader_builds");
+            c.insert("loader_series".into(), json!(["1.4"]));
+        }),
+        &Readiness::Ready,
+    ));
+    unsupported(i.preflight_with(
+        &alpha(|m| {
+            let c = &mut m["compatibility"];
+            c["loader_versions"] = json!(["1.4.0-beta", "1.4.1"]);
+            let mut later = c["loader_builds"][0].clone();
+            later["version"] = json!("1.4.1");
+            c["loader_builds"].as_array_mut().unwrap().push(later);
+        }),
+        &Readiness::Ready,
+    ));
+    unsupported(i.preflight_with(
+        &alpha(|m| m["compatibility"]["loader_builds"] = json!([])),
+        &Readiness::Ready,
+    ));
+    unsupported(i.preflight_with(
+        &alpha(|m| m["compatibility"]["loader_builds"][1]["size"] = json!(1)),
+        &Readiness::Ready,
+    ));
+    // The release's pins of the fixture build are not the official 1.4.0-beta files.
+    unsupported(preflight(&i.root, &i.alpha, &i.standard, &Readiness::Ready));
+
+    // Installed bytes that are not the trusted build, whatever their version says.
+    write(&i.root, "D2RCore.dll", b"fixture loader cor3");
+    unsupported(i.preflight());
+    fs::remove_file(at(&i.root, "D2RCore.dll")).unwrap();
+    unsupported(i.preflight());
+    write(&i.root, "D2RCore.dll", CORE);
+    write(&i.root, "D2RLoader.exe", b"patched");
+    unsupported(i.preflight());
+}
+
+#[test]
+fn alpha_needs_the_existing_readiness_boundary() {
+    let i = install();
+    for r in [
+        Readiness::D2rMissing,
+        Readiness::LoaderMissing,
+        Readiness::LoaderModified {
+            file: "D2RLoader.exe".into(),
+            version: "1.4.0-beta".into(),
+            update_fixes: false,
+        },
+        Readiness::NotInstalled,
+        Readiness::RepairNeeded,
+    ] {
+        let got = i.preflight_with(&i.alpha, &r);
+        assert!(matches!(got, Err(Refusal::NotReady(_))), "{r:?}: {got:?}");
+    }
+}
+
+#[test]
+fn mod_config_is_managed_verified_and_limited_to_safe_keys() {
+    let i = install();
+    write(
+        &i.root,
+        "mods/PD2RLeague/d2rloader/config/d2rloader.toml",
+        b"[d2rcore.stash]\n",
+    );
+    assert_eq!(i.preflight(), Err(Refusal::MissingFile(CONFIG.into())));
+
+    for (text, key) in [
+        (
+            "[d2rloader.developer]\nenable_console = true\n",
+            "d2rloader.developer",
+        ),
+        (
+            "[d2rloader]\nlaunch_arguments = \"-w\"\n",
+            "d2rloader.launch_arguments",
+        ),
+        (
+            "[d2rloader.advanced]\ntrusted_mods = []\n",
+            "d2rloader.advanced.trusted_mods",
+        ),
+        (
+            "[d2rloader.advanced]\nTrusted_Mods = ['PD2RLeague']\n",
+            "d2rloader.advanced.Trusted_Mods",
+        ),
+        (
+            "[d2rloader.advanced]\nask_before_mod_extensions = true\n",
+            "d2rloader.advanced.ask_before_mod_extensions",
+        ),
+        (
+            "[d2rloader.advanced]\nentity_pool_mb = \"2040\"\n",
+            "d2rloader.advanced.entity_pool_mb",
+        ),
+        (
+            "[d2rloader.advanced]\nsuppress_global_extensions = 1\n",
+            "d2rloader.advanced.suppress_global_extensions",
+        ),
+        ("default_mod = \"PD2RLeague\"\n", "default_mod"),
+        ("d2rcore = 1\n", "d2rcore"),
+        ("[d2rcore\n", "not valid TOML"),
+    ] {
+        let i = install_with(MODINFO, text);
+        assert_eq!(
+            i.preflight(),
+            Err(Refusal::ModConfigUnsafe(key.into())),
+            "{text}"
+        );
+    }
+
+    let not_alpha =
+        |r: Result<(), Refusal>| assert!(matches!(r, Err(Refusal::NotAlphaRelease(_))), "{r:?}");
+    let mut editable = alpha_files(MODINFO, MOD_CONFIG);
+    editable[4].2 = "shipped_default";
+    not_alpha(check_release(
+        &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &editable),
+        &i.standard,
+    ));
+    let without = alpha_files(MODINFO, MOD_CONFIG)[..4].to_vec();
+    not_alpha(check_release(
+        &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &without),
+        &i.standard,
+    ));
+}
+
+#[test]
+fn alpha_must_be_the_same_pd2r_build_as_standard() {
+    let i = install();
+    let other =
+        |r: Result<(), Refusal>| assert!(matches!(r, Err(Refusal::NotSameBuild(_))), "{r:?}");
+    let files = alpha_files(MODINFO, MOD_CONFIG);
+    let alpha = |files: &Files| manifest(ALPHA_FOLDER, ALPHA_FOLDER, files);
+
+    other(check_release(
+        &manifest_with(ALPHA_FOLDER, ALPHA_FOLDER, &files, |m| {
+            m["display_version"] = json!("0.4.1")
+        }),
+        &i.standard,
+    ));
+    other(check_release(
+        &manifest_with(ALPHA_FOLDER, ALPHA_FOLDER, &files, |m| {
+            m["compatibility"]["game_builds"][0]["build"] = json!("other")
+        }),
+        &i.standard,
+    ));
+    let mut changed = files.clone();
+    changed[2].1 = b"league-only plugin".to_vec();
+    other(check_release(&alpha(&changed), &i.standard));
+    let mut extra = files.clone();
+    extra.push((
+        "PD2RLeague.mpq/data/global/excel/runes.txt",
+        b"x".to_vec(),
+        "managed",
+    ));
+    other(check_release(&alpha(&extra), &i.standard));
+    let missing: Files = files
+        .iter()
+        .filter(|f| f.0 != "d2rloader/patches/fix.json")
+        .cloned()
+        .collect();
+    other(check_release(&alpha(&missing), &i.standard));
+    // The preflight runs the same check.
+    assert!(matches!(
+        i.preflight_with(&alpha(&changed), &Readiness::Ready),
+        Err(Refusal::NotSameBuild(_))
+    ));
 }
 
 #[test]
@@ -279,7 +570,10 @@ fn unlisted_data_files_refuse_alpha() {
 
 #[test]
 fn modinfo_must_keep_saves_in_the_alpha_folder() {
-    let i = install_with(r#"{"name": "PD2RLeague", "savepath": "PD2Resurrected/"}"#);
+    let i = install_with(
+        r#"{"name": "PD2RLeague", "savepath": "PD2Resurrected/"}"#,
+        MOD_CONFIG,
+    );
     assert!(matches!(i.preflight(), Err(Refusal::NotAlphaRelease(_))));
     let i = install();
     write(
@@ -294,41 +588,39 @@ fn modinfo_must_keep_saves_in_the_alpha_folder() {
 }
 
 #[test]
-fn loader_outside_the_verified_series_refuses_alpha() {
-    let i = install();
-    for v in ["1.3.1-beta", "1.5.0", "1.40.0", "1.4"] {
-        assert_eq!(
-            preflight(&i.root, &i.alpha, Some(&i.standard), v),
-            Err(Refusal::LoaderUnsupported(v.into())),
-            "{v}"
-        );
-    }
-    preflight(&i.root, &i.alpha, Some(&i.standard), "1.4.12").unwrap();
-}
-
-#[test]
 fn release_must_be_an_isolated_alpha_release() {
-    let files = alpha_files(MODINFO);
+    let files = alpha_files(MODINFO, MOD_CONFIG);
     let i = install();
     let not_alpha =
         |r: Result<(), Refusal>| assert!(matches!(r, Err(Refusal::NotAlphaRelease(_))), "{r:?}");
 
-    let standard_folder = manifest(STANDARD_FOLDER, ALPHA_FOLDER, &files);
-    not_alpha(check_release(&standard_folder, None));
-    let shared_saves = manifest(ALPHA_FOLDER, STANDARD_FOLDER, &files);
-    not_alpha(check_release(&shared_saves, None));
-    let standard_in_alpha_saves = manifest(STANDARD_FOLDER, "pd2rleague", &files);
-    not_alpha(check_release(&i.alpha, Some(&standard_in_alpha_saves)));
+    not_alpha(check_release(
+        &manifest(STANDARD_FOLDER, ALPHA_FOLDER, &files),
+        &i.standard,
+    ));
+    not_alpha(check_release(
+        &manifest(ALPHA_FOLDER, STANDARD_FOLDER, &files),
+        &i.standard,
+    ));
+    let standard_in_alpha_saves = manifest(STANDARD_FOLDER, "pd2rleague", &standard_files());
+    not_alpha(check_release(&i.alpha, &standard_in_alpha_saves));
 
     let mut editable = files.clone();
     editable[2].2 = "shipped_default";
     not_alpha(check_release(
         &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &editable),
-        None,
+        &i.standard,
     ));
-    let no_modinfo = manifest(ALPHA_FOLDER, ALPHA_FOLDER, &files[1..]);
-    not_alpha(check_release(&no_modinfo, None));
+    let mut modinfo_editable = files.clone();
+    modinfo_editable[0].2 = "shipped_default";
+    not_alpha(check_release(
+        &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &modinfo_editable),
+        &i.standard,
+    ));
+    not_alpha(check_release(
+        &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &files[1..].to_vec()),
+        &i.standard,
+    ));
 
-    check_release(&i.alpha, Some(&i.standard)).unwrap();
-    check_release(&i.alpha, None).unwrap();
+    check_release(&i.alpha, &i.standard).unwrap();
 }

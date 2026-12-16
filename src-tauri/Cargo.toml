@@ -27,6 +27,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2.5.5"
 # Signed launcher self-updates (#88, ADR 0003). No zip: the NSIS installer is served as is.
 tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls"] }
+# Parses the loader configuration the Alpha profile checks (#326).
+toml = "1.2"
 # HTTPS archive download (#35); ring keeps the Windows build free of cmake/nasm.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
