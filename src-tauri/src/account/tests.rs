@@ -262,6 +262,9 @@ fn identity(
             }
         }
         "/v1/auth/refresh" => {
+            if slow_exchange.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
             let cur = n.load(Ordering::SeqCst);
             if refresh_ok.load(Ordering::SeqCst)
                 && hit.body["refresh_token"] == format!("refresh-{cur}")
@@ -810,7 +813,7 @@ fn sign_out_retries_logout_through_outages_429_and_lost_answers() {
     *w.logout.lock().unwrap() = 0; // the service may have ended it, but the answer is lost
     w.account.revocations.pass(t + 14);
     assert_eq!(w.logouts().len(), 3);
-    *w.logout.lock().unwrap() = 401; // the session is already gone
+    *w.logout.lock().unwrap() = 204;
     w.account.revocations.pass(t + 14 + 119);
     assert_eq!(w.logouts().len(), 3, "third failure backs off 120 s");
     w.account.revocations.pass(t + 14 + 120);
@@ -933,4 +936,149 @@ fn the_background_worker_sends_a_new_sign_out_at_once() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(w.logouts(), ["refresh-1"]);
+}
+
+/// #334: only 204 confirms. The service answers 204 even for an unknown token, so
+/// any other answer is no proof and the entry survives, also across a restart.
+#[test]
+fn only_204_confirms_a_sign_out() {
+    for status in [200, 202, 400, 401, 403] {
+        let w = signed_in();
+        *w.logout.lock().unwrap() = status;
+        w.account.sign_out().unwrap();
+        let t = revoke::now();
+        w.account.revocations.pass(t);
+        assert_eq!(w.logouts().len(), 1, "{status}");
+        assert!(w.revoked.0.lock().unwrap().is_some(), "{status} kept");
+        let again = w.device(&w.store, &w.revoked);
+        assert_eq!(again.status(), AccountStatus::SignedOut);
+        *w.logout.lock().unwrap() = 204;
+        again.revocations.pass(t + revoke::MAX_RETRY);
+        assert_eq!(w.logouts(), ["refresh-1"; 2], "{status}");
+        assert!(w.revoked.0.lock().unwrap().is_none(), "{status} confirmed");
+    }
+}
+
+/// #334: past the cap nothing is evicted; new sign-ins wait instead.
+#[test]
+fn a_full_queue_holds_new_sign_ins_and_evicts_nothing() {
+    let w = signed_in(); // refresh-1
+    for i in 0..revoke::MAX_PENDING {
+        w.account.revocations.add(format!("old-{i}")).unwrap();
+    }
+    *w.logout.lock().unwrap() = 503;
+    w.account.sign_out().unwrap();
+    let saved: Vec<Value> =
+        serde_json::from_slice(w.revoked.0.lock().unwrap().as_ref().unwrap()).unwrap();
+    assert_eq!(
+        saved.len(),
+        revoke::MAX_PENDING + 1,
+        "no live entry evicted"
+    );
+    let e = w.account.sign_in().unwrap_err();
+    assert_eq!(e.code, ErrorCode::AccountUnavailable);
+    assert_eq!(
+        w.mock.hits("/v1/auth/start").len(),
+        1,
+        "no new session started"
+    );
+    let again = w.device(&w.store, &w.revoked);
+    assert_eq!(
+        again.revocations.len(),
+        revoke::MAX_PENDING + 1,
+        "all reload"
+    );
+    *w.logout.lock().unwrap() = 204;
+    again.revocations.pass(revoke::now());
+    assert_eq!(w.logouts().len(), revoke::MAX_PENDING + 1);
+    assert!(w.revoked.0.lock().unwrap().is_none());
+    again.sign_in().unwrap();
+}
+
+/// #334: a clock set back, also across a restart, cannot postpone a retry past
+/// the cap, and the worker never sleeps longer than it.
+#[test]
+fn a_clock_set_back_cannot_postpone_a_retry() {
+    let w = signed_in();
+    *w.logout.lock().unwrap() = 503;
+    w.account.sign_out().unwrap();
+    let t = revoke::now();
+    // Failures far in the "future" push the stored due time days ahead.
+    for day in 1..=5 {
+        w.account.revocations.pass(t + day * 86_400);
+    }
+    assert_eq!(w.logouts().len(), 5);
+    let again = w.device(&w.store, &w.revoked);
+    assert!(again.revocations.next_wait(t) <= revoke::MAX_RETRY);
+    again.revocations.pass(t); // clamps the due time to t + MAX_RETRY
+    assert_eq!(w.logouts().len(), 5);
+    *w.logout.lock().unwrap() = 204;
+    again.revocations.pass(t + revoke::MAX_RETRY);
+    assert_eq!(w.logouts().len(), 6);
+    assert!(w.revoked.0.lock().unwrap().is_none());
+}
+
+/// #334: a pending file that cannot be written still signs out at once; the entry
+/// stays in memory, is retried, and the worker writes the file again soon.
+#[test]
+fn a_failed_queue_write_still_signs_out_and_retries() {
+    let w = signed_in();
+    w.revoked.1.store(true, Ordering::SeqCst);
+    *w.logout.lock().unwrap() = 503;
+    assert_eq!(w.account.sign_out().unwrap(), AccountStatus::SignedOut);
+    assert!(w.store.stored().is_none(), "cleared locally");
+    assert!(w.revoked.0.lock().unwrap().is_none());
+    let t = revoke::now();
+    w.account.revocations.pass(t);
+    assert_eq!(w.logouts().len(), 1, "retried from memory");
+    assert!(
+        w.account.revocations.next_wait(t) <= 30,
+        "the write is retried soon"
+    );
+    w.revoked.1.store(false, Ordering::SeqCst);
+    w.account.revocations.pass(t + 1); // not due: only the write
+    assert_eq!(w.logouts().len(), 1);
+    assert!(
+        w.revoked.0.lock().unwrap().is_some(),
+        "written once possible"
+    );
+    *w.logout.lock().unwrap() = 204;
+    w.account.revocations.pass(t + 7);
+    assert_eq!(w.logouts().len(), 2);
+    assert!(w.revoked.0.lock().unwrap().is_none());
+}
+
+/// #334: sign-out never waits for a renewal in flight; the rotated token is never
+/// kept and both the old and the new one are queued for `logout`.
+#[test]
+fn sign_out_during_a_renewal_is_immediate_and_never_reactivates() {
+    let w = Arc::new(signed_in());
+    w.account.session().as_mut().unwrap().access = None;
+    w.slow_exchange.store(true, Ordering::SeqCst); // refresh answers after 1 s
+    let a = w.clone();
+    let renewal = std::thread::spawn(move || a.account.alpha_access());
+    while w.mock.hits("/v1/auth/refresh").is_empty() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let started = Instant::now();
+    assert_eq!(w.account.sign_out().unwrap(), AccountStatus::SignedOut);
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "did not wait"
+    );
+    assert!(w.store.stored().is_none());
+    assert_eq!(renewal.join().unwrap(), AlphaAccess::SignedOut);
+    assert_eq!(w.account.status(), AccountStatus::SignedOut);
+    assert!(
+        w.store.stored().is_none(),
+        "the rotated token is not stored"
+    );
+    w.account.revocations.pass(revoke::now());
+    let mut sent = w.logouts();
+    sent.sort_by_key(|v| v.to_string());
+    assert_eq!(sent, ["refresh-1", "refresh-2"]);
+    assert!(w.revoked.0.lock().unwrap().is_none());
+    w.slow_exchange.store(false, Ordering::SeqCst);
+    w.account.sign_in().unwrap();
+    assert!(matches!(w.account.status(), AccountStatus::SignedIn { .. }));
 }

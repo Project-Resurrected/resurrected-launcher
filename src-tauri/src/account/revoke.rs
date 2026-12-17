@@ -7,6 +7,7 @@
 //! or authorize anything: the only request made with them is `logout`.
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -22,8 +23,9 @@ pub(super) const MAX_RETRY: u64 = 60 * 60;
 /// shortcut: a fixed client-side cap, since the service does not report refresh lifetimes;
 /// use the service's lifetime once its contract states one.
 pub(super) const GIVE_UP: u64 = 30 * 24 * 60 * 60;
-/// Bounds the file: the oldest pending sign-outs go first.
-const MAX_PENDING: usize = 32;
+/// Past this many pending sign-outs new sign-ins wait (see [`Revocations::full`]);
+/// none is ever evicted, so the file stays near this size.
+pub(super) const MAX_PENDING: usize = 32;
 
 /// One sign-out still to confirm. No `Debug`, so the token cannot be formatted.
 #[derive(Serialize, Deserialize)]
@@ -58,6 +60,8 @@ pub(super) struct Revocations {
     wake: Condvar,
     /// One pass at a time; never held by sign-in, sign-out or the session.
     sending: Mutex<()>,
+    /// The last write of the queue failed: the worker writes it again soon.
+    unsaved: AtomicBool,
 }
 
 impl Revocations {
@@ -77,6 +81,7 @@ impl Revocations {
             queue: Mutex::new(queue),
             wake: Condvar::new(),
             sending: Mutex::new(()),
+            unsaved: AtomicBool::new(false),
         }
     }
 
@@ -85,11 +90,19 @@ impl Revocations {
     }
 
     fn save(&self, queue: &[Pending]) -> io::Result<()> {
-        if queue.is_empty() {
-            return self.store.clear();
-        }
-        self.store
-            .save(&serde_json::to_vec(queue).expect("plain fields serialize"))
+        let saved = if queue.is_empty() {
+            self.store.clear()
+        } else {
+            self.store
+                .save(&serde_json::to_vec(queue).expect("plain fields serialize"))
+        };
+        self.unsaved.store(saved.is_err(), Ordering::SeqCst);
+        saved
+    }
+
+    /// Whether so many sign-outs are unconfirmed that no new session should start.
+    pub fn full(&self) -> bool {
+        self.queue().len() >= MAX_PENDING
     }
 
     /// Whether `refresh_token` was signed out on this device.
@@ -100,7 +113,8 @@ impl Revocations {
     }
 
     /// Queues a sign-out, due now, and wakes the worker. Sealed before it returns,
-    /// so a crash right after still sends it on the next launch.
+    /// so a crash right after still sends it on the next launch. Never evicts: on a
+    /// failed write it stays queued in memory and the worker retries the write.
     pub fn add(&self, refresh_token: String) -> io::Result<()> {
         let now = now();
         let mut queue = self.queue();
@@ -112,26 +126,31 @@ impl Revocations {
                 attempts: 0,
             });
         }
-        let extra = queue.len().saturating_sub(MAX_PENDING);
-        queue.drain(..extra);
         let saved = self.save(&queue);
         drop(queue);
         self.wake.notify_all();
         saved
     }
 
-    /// Sends every sign-out due at `now` once. Done on 2xx, or when the service
-    /// no longer knows the session (400/401/403); anything else is retried later.
+    /// Sends every sign-out due at `now` once. Only 204, the service's answer for
+    /// an ended (or unknown) session, confirms it; anything else is retried later.
     /// No lock other than its own is held during the requests.
     pub fn pass(&self, now: u64) {
         let Some(service) = &self.service else { return };
         let _one = self.sending.lock().unwrap_or_else(|e| e.into_inner());
-        let due: Vec<String> = self
-            .queue()
-            .iter()
-            .filter(|p| p.due <= now && p.expires > now)
-            .map(|p| p.refresh_token.clone())
-            .collect();
+        let due: Vec<String> = {
+            let mut queue = self.queue();
+            // A clock set back cannot postpone a retry or an expiry past its cap.
+            for p in queue.iter_mut() {
+                p.due = p.due.min(now + MAX_RETRY);
+                p.expires = p.expires.min(now + GIVE_UP);
+            }
+            queue
+                .iter()
+                .filter(|p| p.due <= now && p.expires > now)
+                .map(|p| p.refresh_token.clone())
+                .collect()
+        };
         let mut outcomes = Vec::with_capacity(due.len());
         for token in due {
             let reply = service.call(
@@ -141,7 +160,7 @@ impl Revocations {
                 Some(&json!({ "refresh_token": token })),
                 REPLY_LIMIT,
             );
-            let done = matches!(&reply, Ok(r) if matches!(r.status, 200..=299 | 400 | 401 | 403));
+            let done = matches!(&reply, Ok(r) if r.status == 204);
             outcomes.push((token, done, reply.ok().and_then(|r| r.retry_after)));
         }
         let mut queue = self.queue();
@@ -154,8 +173,35 @@ impl Revocations {
             }
         }
         queue.retain(|p| p.expires > now);
-        // A failed write keeps the queue in memory; the old file only re-sends.
+        // A failed write keeps the queue in memory and is retried by `run`; the old
+        // file only re-sends a confirmed sign-out, never loses one.
         let _ = self.save(&queue);
+    }
+
+    /// Seconds until the next pass: never over [`MAX_RETRY`] even if the clock was
+    /// set back, and soon while the queue still has to be written.
+    fn wait(&self, queue: &[Pending], now: u64) -> u64 {
+        let cap = if self.unsaved.load(Ordering::SeqCst) {
+            FIRST_RETRY
+        } else {
+            MAX_RETRY
+        };
+        queue
+            .iter()
+            .map(|p| p.due.min(p.expires).saturating_sub(now))
+            .min()
+            .unwrap_or(MAX_RETRY)
+            .min(cap)
+    }
+
+    #[cfg(test)]
+    pub fn next_wait(&self, now: u64) -> u64 {
+        self.wait(&self.queue(), now)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.queue().len()
     }
 
     /// Retries until the launcher exits; sleeps until the next one is due or a new
@@ -164,12 +210,7 @@ impl Revocations {
         loop {
             self.pass(now());
             let queue = self.queue();
-            let now = now();
-            let wait = queue
-                .iter()
-                .map(|p| p.due.min(p.expires).saturating_sub(now))
-                .min()
-                .unwrap_or(MAX_RETRY);
+            let wait = self.wait(&queue, now());
             if wait > 0 {
                 let _ = self.wake.wait_timeout(queue, Duration::from_secs(wait));
             }
