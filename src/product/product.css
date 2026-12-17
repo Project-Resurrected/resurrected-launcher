@@ -258,24 +258,17 @@
   transform-origin: bottom left;
 }
 
-/* At the top of Patch Notes Play is narrow and the banner sits below it: the selector goes to Play's
-   left, in reading order, and its menu opens downwards. */
-.topact .act:has(> .play-stack) {
-  padding-top: 0;
+/* At the top of Patch Notes, keep the selector above Play and open the menu down into the page. */
+.topact .act .play-stack > .btn.primary {
+  width: 164px;
 }
 
-.topact .play-stack {
-  gap: 8px;
+.topact:has(.play-stack) ~ .notes {
+  padding-top: calc(156px - var(--titlebar-height));
 }
 
-.topact .play-stack > .menu-wrap {
-  position: relative;
-  bottom: auto;
-}
-
-.topact .play-stack .mode-select {
-  width: 150px;
-  min-height: 48px;
+.topact:has(.play-stack) ~ .fade {
+  height: 156px;
 }
 
 .topact .play-stack .mode-menu {

@@ -108,6 +108,17 @@ describe("the Play mode", () => {
     expect(css).toMatch(/\.mode-select > span \{[^}]*white-space: nowrap;/);
   });
 
+  it("keeps the compact mode selector above Play on Patch Notes", async () => {
+    const { api, user } = mount({ account: "signed_out", league: "none" });
+    await user.click(await screen.findByRole("tab", { name: "Patch Notes" }));
+    const stack = (await toggle()).closest(".topact .play-stack")!;
+    expect(stack.querySelector(".mode-select")?.textContent).toContain("Standard");
+    expect(stack.querySelector(".primary")).toBe(await play());
+    await choose(user, "Alpha League");
+    expect((await toggle()).textContent).toContain("Alpha League");
+    expect(accountCalls(api)).toEqual([]);
+  });
+
   it("Standard plays account-free, whatever the account says", async () => {
     const { api, user } = mount({ account: "signed_out", access: "unavailable", league: "pending" });
     await choose(user, "Alpha League");
