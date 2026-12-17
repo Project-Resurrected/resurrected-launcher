@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { arrowKeys } from "./focus";
 import { useExitGhost } from "./motion";
 
@@ -14,6 +14,8 @@ export interface MenuItem {
    * this text under its label, and choosing it does nothing.
    */
   disabledReason?: string;
+  /** A choice of one (#328): the item is a `menuitemradio`, checked or not. */
+  checked?: boolean;
 }
 
 export interface MenuProps {
@@ -25,10 +27,17 @@ export interface MenuProps {
   className?: string;
   /** Another action is running (issue 138): the trigger is `aria-disabled` and the menu won't open. */
   blocked?: boolean;
+  /** The trigger's look and content: the ghost `⋯` by default. */
+  tone?: "ghost" | "primary";
+  glyph?: ReactNode;
+  /** Extra class names for the menu list, e.g. to open it elsewhere. */
+  menuClassName?: string;
 }
 
+const ITEM = "[role=menuitem], [role=menuitemradio]";
+
 /** The square `⋯` menu. Arrow keys move, Esc closes, focus returns to `⋯`. */
-export function Menu({ label, items, defaultOpen = false, className = "", blocked = false }: MenuProps) {
+export function Menu({ label, items, defaultOpen = false, className = "", blocked = false, tone = "ghost", glyph = "⋯", menuClassName = "" }: MenuProps) {
   const [wantOpen, setOpen] = useState(defaultOpen);
   // A menu open when an action starts closes; it doesn't reopen by itself afterwards.
   const open = wantOpen && !blocked;
@@ -43,7 +52,7 @@ export function Menu({ label, items, defaultOpen = false, className = "", blocke
   useExitGhost(list, open);
 
   useEffect(() => {
-    if (open) list.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+    if (open) (list.current?.querySelector<HTMLElement>("[aria-checked=true]") ?? list.current?.querySelector<HTMLElement>(ITEM))?.focus();
   }, [open]);
 
   useEffect(() => {
@@ -66,7 +75,7 @@ export function Menu({ label, items, defaultOpen = false, className = "", blocke
       <button
         ref={trigger}
         type="button"
-        className={`btn ghost square ${className}`}
+        className={`btn ${tone} square ${className}`}
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -80,13 +89,13 @@ export function Menu({ label, items, defaultOpen = false, className = "", blocke
           }
         }}
       >
-        <span aria-hidden="true">⋯</span>
+        <span aria-hidden="true">{glyph}</span>
       </button>
       {open && (
         <div
           ref={list}
           id={id}
-          className="menu"
+          className={`menu ${menuClassName}`}
           role="menu"
           aria-label={label}
           onKeyDown={(e) => {
@@ -94,7 +103,7 @@ export function Menu({ label, items, defaultOpen = false, className = "", blocke
               e.stopPropagation();
               close(true);
             } else if (e.key === "Tab") close(false);
-            else arrowKeys("[role=menuitem]", "vertical")(e);
+            else arrowKeys(ITEM, "vertical")(e);
           }}
         >
           {items.map((item, i) => (
@@ -102,7 +111,8 @@ export function Menu({ label, items, defaultOpen = false, className = "", blocke
               {item.divider && <hr />}
               <button
                 type="button"
-                role="menuitem"
+                role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+                aria-checked={item.checked}
                 tabIndex={-1}
                 className={item.tone ?? undefined}
                 aria-disabled={item.disabledReason ? true : undefined}

@@ -32,6 +32,8 @@ import { Progress } from "./Progress";
 import { rememberSaveBreakingAck, saveBreakingAcked } from "./saveAck";
 import { progressStats } from "./stats";
 import { PLAY_CHECK_MS, refreshCatalogWithin, type ProductData } from "./store";
+import { useAccount } from "../account/account";
+import { alphaLine, keepsLocal, MODE_NAME, Standings, useAlphaLeague, useAlphaPlay, useCountdown, type PlayMode } from "./AlphaPlay";
 
 export type Tab = "overview" | "notes";
 
@@ -251,7 +253,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   const uninstallAttempt = useRef(0);
   const opened = useRef(false);
   const focused = useRef(0);
-  const ids = { overview: useId(), notes: useId(), notice: useId(), line: useId(), why: useId() };
+  const ids = { overview: useId(), notes: useId(), notice: useId(), line: useId(), why: useId(), alpha: useId() };
 
   const samples = data?.samples ?? [];
   const shownBackups = data?.backups;
@@ -264,6 +266,20 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   const stats = progressStats(samples);
 
   const fail = useCallback((e: unknown) => toast.show({ tone: "error", text: operationFailureText(e, product.short) }), [toast, product.short]);
+
+  // #328: PD2R's Play offers Standard (the default, account-free) or Alpha League once this build
+  // has the account service; without one the page is exactly as before. The mode is local state.
+  const account = useAccount();
+  const alphaOffered = product.id === "pd2r" && !!account.status && account.status.state !== "unavailable";
+  const [mode, setMode] = useState<PlayMode>("standard");
+  const alphaMode = alphaOffered && mode === "alpha" && (journey === "ready" || journey === "offline");
+  const league = useAlphaLeague(alphaOffered);
+  const alpha = useAlphaPlay(league, refresh, fail);
+  const signedIn = account.status?.state === "signed_in";
+  // A sign-in prompt is stale once the player has signed in.
+  const alphaBlock = alpha.block?.kind === "sign_in" && signedIn ? null : alpha.block;
+  const retryIn = useCountdown(alphaBlock?.kind === "outage" ? alphaBlock.secs : 0, alphaBlock);
+  const alphaClosed = !league || league.state === "unavailable" || retryIn > 0;
 
   const loadNotes = useCallback(() => {
     api.getReleaseNotes(product.id).then(setReleases, () => setReleases([]));
@@ -679,11 +695,44 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
       case "offline": {
         const ver = installed ? label(installed.release_id, installed.display_version) : "";
         const latest = installed && recommended?.release_id === installed.release_id;
+        const aLine = alphaLine(league, signedIn);
         return (
           <>
-            {busy("primary", "Play", "play", play)}
+            {alphaOffered ? (
+              <span className="play-split">
+                <BusyButton
+                  className="primary"
+                  busy={pending.key === "play"}
+                  blocked={pending.key !== null || (alphaMode && alphaClosed)}
+                  aria-describedby={alphaMode && alphaClosed && !compact ? ids.alpha : undefined}
+                  onClick={() => void pending.run("play", alphaMode ? alpha.play : play)}
+                >
+                  Play
+                </BusyButton>
+                <Menu
+                  label={`Play mode: ${MODE_NAME[alphaMode ? "alpha" : "standard"]}`}
+                  tone="primary"
+                  glyph="▾"
+                  className="mode-toggle"
+                  menuClassName="mode-menu"
+                  blocked={pending.key !== null}
+                  items={(["standard", "alpha"] as const).map((m) => ({
+                    label: MODE_NAME[m],
+                    checked: (alphaMode ? "alpha" : "standard") === m,
+                    onSelect: () => {
+                      setMode(m);
+                      alpha.clear();
+                    },
+                  }))}
+                />
+              </span>
+            ) : (
+              busy("primary", "Play", "play", play)
+            )}
             {!compact && manage}
+            {!compact && alphaMode && line(aLine.dot, aLine.text)}
             {!compact &&
+              !alphaMode &&
               (journey === "offline"
                 ? line(
                     "idle",
@@ -779,6 +828,52 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
           </>
         );
     }
+  };
+
+  /** Why Alpha League can't start, and what happens to progress (#328). Standard is never mentioned as a fallback. */
+  const alphaNotice = (): ReactNode => {
+    const kept = keepsLocal(league) ? " Your Alpha progress on this PC is kept and uploads once you can play again." : "";
+    const body = (() => {
+      if (!league || league.state === "unavailable" || alphaBlock?.kind === "unavailable")
+        return <>Alpha League play isn't available in this launcher build yet. Standard play is unaffected.</>;
+      switch (alphaBlock?.kind) {
+        case "sign_in":
+          return (
+            <>
+              <b>Alpha League needs a Project account.</b>{" "}
+              <button type="button" className="link" onClick={() => void account.signIn()}>
+                Sign in
+              </button>{" "}
+              with Discord, then choose Play.
+            </>
+          );
+        case "not_eligible":
+          return (
+            <>
+              <b>This account doesn't have Alpha League access.</b> Alpha League is invite only.{kept}
+            </>
+          );
+        case "outage":
+          return (
+            <>
+              <b>The Project account service can't be reached.</b>{" "}
+              {retryIn > 0 ? `Try again in ${retryIn} s.` : "Choose Play to try again."}
+              {kept}
+            </>
+          );
+        default:
+          if (league.sync.state === "kept_local")
+            return <>Your Alpha progress differs from the league's copy. Both are kept, and nothing on this PC is overwritten.</>;
+          return null;
+      }
+    })();
+    return (
+      body && (
+        <div id={ids.alpha}>
+          <Notice tone={alphaBlock && alphaBlock.kind !== "sign_in" ? "error" : "info"}>{body}</Notice>
+        </div>
+      )
+    );
   };
 
   const startupNotice = (): ReactNode => {
@@ -951,9 +1046,14 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                 </Notice>
               )}
               {notice()}
+              {alphaMode && alphaNotice()}
               <div className={`act${journey === "startup-failed" ? " act-failed" : ""}${lifts ? " lifts" : ""}`}>{actions(false)}</div>
             </div>
-            <NewsFeed news={feed.news} onOpen={feed.open} onRetry={feed.retry} retrying={feed.retrying} failedAt={feed.failedAt} />
+            {alphaMode && league?.state === "available" ? (
+              <Standings standings={league.standings} />
+            ) : (
+              <NewsFeed news={feed.news} onOpen={feed.open} onRetry={feed.retry} retrying={feed.retrying} failedAt={feed.failedAt} />
+            )}
           </div>
         </Ghosted>
       )}

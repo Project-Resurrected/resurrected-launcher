@@ -187,6 +187,139 @@
   min-width: 200px;
 }
 
+/* #328: PD2R's Play with its mode toggle is one red control, as wide as Play alone. */
+.play-split {
+  display: inline-flex;
+  gap: 1px;
+}
+
+.act .play-split > .btn.primary {
+  min-width: 200px;
+}
+
+.act .play-split .mode-toggle {
+  min-width: 60px;
+  font-size: 16px;
+}
+
+/* The mode menu opens up from the left edge of the toggle, clear of the news feed. */
+.play-split .mode-menu {
+  right: auto;
+  left: 0;
+  transform-origin: bottom left;
+}
+
+/* At the top of Patch Notes it opens downwards. */
+.topact .play-split .mode-menu {
+  top: 56px;
+  bottom: auto;
+  transform-origin: top left;
+}
+
+.topact .play-split .mode-toggle {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+/* Provisional standings (#328) take the news feed's place and size while Alpha League is chosen. */
+.standings {
+  display: grid;
+  gap: 10px;
+  padding: 18px 20px;
+  background: var(--scrim);
+  border: 1px solid var(--line);
+}
+
+.standings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.standings-head h2 {
+  font-size: 14px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.standings-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.standings-tabs [role="tab"] {
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.standings-tabs [role="tab"][aria-selected="true"] {
+  color: var(--text);
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+/* Five rows tall whatever the ladder holds, so switching ladders never moves the page. */
+.standings-body {
+  min-height: 170px;
+}
+
+.standings-list {
+  list-style: none;
+  display: grid;
+  gap: 2px;
+}
+
+.standing {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 14px;
+}
+
+.standing-rank {
+  font-family: Consolas, monospace;
+  color: var(--muted);
+}
+
+.standing-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.standing.mine .standing-name {
+  color: var(--accent);
+}
+
+.standing-meta {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.standing.fallen .standing-name {
+  color: var(--muted);
+}
+
+.standing-tag {
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  background: var(--line);
+}
+
+.standings-empty,
+.standings-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
 /* Startup failed only (blocked and repair-needed keep full-size buttons): one row at every size, with compact buttons. */
 .act.act-failed {
   flex-wrap: nowrap;

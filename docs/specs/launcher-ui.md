@@ -59,6 +59,7 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 - Umbrella branding at the top: `/` glyph in accent at 44px, plus **Project Resurrected** in uppercase, 16px, weight 900. The label is provisional and lives in one swappable place.
 - A text-only product list in this order: Project Diablo 2: Resurrected, Diablo II: Resurrected Forever, Diablo II: Resurrected 09. The active product is white with a 2px accent inset, and the others are muted. Items are 16px apart vertically (16px padding each side of the name; #135).
 - Settings sits at the bottom with a cog icon, 34px from the bottom edge.
+- An optional **Sign in** row sits directly above Settings on every product, one 50px row in every state (Sign in, waiting for the browser with Cancel, Signed in with Sign out, Signing out). A build without the account service shows none ([alpha-play-ui.md](alpha-play-ui.md), #328).
 - There is no Home entry; the launcher opens on a product. D2R Tools does not appear.
 
 **Sidebar badges**: a small square after the product name shows progress %, `↑` (update), `●` (running) or `!` (error, on `--button`).

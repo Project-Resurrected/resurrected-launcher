@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApi } from "../api/context";
+import { AccountProvider } from "../account/account";
 import { subscribe } from "../api/subscribe";
 import type { SceneOpen } from "../api/fixtures";
 import { DEFAULT_PRODUCT_ID, PRODUCTS, productById } from "../products";
@@ -34,7 +35,16 @@ export interface ShellProps {
 }
 
 /** The window: seamless title bar, sidebar, and the product page or Settings in the main area. */
-export function Shell({ product, open, tab }: ShellProps) {
+/** The one Project account (#328) is shared by the sidebar and every product page. */
+export function Shell(props: ShellProps) {
+  return (
+    <AccountProvider>
+      <Window {...props} />
+    </AccountProvider>
+  );
+}
+
+function Window({ product, open, tab }: ShellProps) {
   const api = useApi();
   const { products, refresh, dismissBackups } = useProducts(api);
   const [view, setView] = useState<View>(() => ({ kind: "product", id: initialProduct(product) }));

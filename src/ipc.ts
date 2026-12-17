@@ -534,7 +534,7 @@ export async function openCommunityPage(): Promise<void> {
   await invoke("open_community_page");
 }
 
-// ---- Project account (#327). Mirror `account`; no UI yet (#328). ----
+// ---- Project account (#327). Mirror `account`; UI in `src/account` (#328). ----
 
 /** Mirrors `account::AccountStatus`. Never carries a token. "unavailable": this build has no account service. */
 export type AccountStatus =
@@ -574,3 +574,36 @@ export async function signOut(): Promise<AccountStatus> {
 export async function getAlphaAccess(): Promise<AlphaAccess> {
   return current(await invoke<Versioned<AlphaAccess>>("get_alpha_access"));
 }
+
+// ---- Alpha League play (#329). Frontend contract only: no native command exists yet, so the live
+// adapter answers "unavailable" without calling native code. Spec: docs/specs/alpha-play-ui.md. ----
+
+/** Alpha progress on this device against the league service. "committed" only after a matching server receipt. */
+export type AlphaSync =
+  | { state: "none" }
+  | { state: "pending"; retry_after: number | null }
+  | { state: "committed"; at: number }
+  | { state: "kept_local" };
+
+/** One provisional standings row. `fallen`: a Hardcore character that died; it stays listed. */
+export interface AlphaStanding {
+  rank: number;
+  character: string;
+  class: string;
+  level: number;
+  fallen: boolean;
+  /** One of this account's characters. */
+  mine: boolean;
+}
+
+/** The last standings native received, never computed locally. `fetched_at` is unix seconds. */
+export interface AlphaStandings {
+  fetched_at: number;
+  softcore: AlphaStanding[];
+  hardcore: AlphaStanding[];
+}
+
+/** `get_alpha_league_status` (#329): local only, no network, no access check. */
+export type AlphaLeagueStatus =
+  | { state: "unavailable" }
+  | { state: "available"; sync: AlphaSync; standings: AlphaStandings | null };

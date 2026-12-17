@@ -34,7 +34,7 @@ npm ci
 npm run tauri dev
 ```
 
-`npm run tauri dev` runs the UI against the native commands, so it uses your real launcher state and detects your real D2R. To work on the UI with fixture data instead, run `npm run dev` and open <http://localhost:1420> in a browser. In dev builds, `?fixture=<key>` picks a journey state (even under Tauri), and ← / → cycle through them. Add `&slow=<ms>` to delay the calls a click waits on (inspect, start, cancel, play, catalog, open folder, open the D2RLoader download page; not startup recovery), so busy states stay visible (#138).
+`npm run tauri dev` runs the UI against the native commands, so it uses your real launcher state and detects your real D2R. To work on the UI with fixture data instead, run `npm run dev` and open <http://localhost:1420> in a browser. In dev builds, `?fixture=<key>` picks a journey state (even under Tauri), and ← / → cycle through them. Add `&slow=<ms>` to delay the calls a click waits on (inspect, start, cancel, play, catalog, open folder, open the D2RLoader download page; not startup recovery), so busy states stay visible (#138). Add `&account=unavailable|signed_out|signed_in`, `&access=eligible|not_eligible|unavailable` and `&league=unavailable|none|pending|committed|kept_local` to pick the Project account and Alpha League side (#328); a fixture sign-in finishes after 1.5 s unless cancelled. These exist only in fixtures, never in a release build.
 
 To make a release build, run:
 
