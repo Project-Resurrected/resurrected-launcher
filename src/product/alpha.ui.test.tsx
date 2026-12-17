@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiContext } from "../api/context";
-import { createFixtureApi, type AccountFixture, type FixtureApi } from "../api/fixtures";
+import { createFixtureApi, FIXTURE_SEASON, type AccountFixture, type FixtureApi } from "../api/fixtures";
 import { Shell } from "../shell/Shell";
 import { violations } from "../gate/gate";
 import { ToastProvider } from "../ui/Toast";
@@ -31,7 +31,10 @@ const play = () => screen.findByRole("button", { name: "Play" });
 const toggle = () => screen.findByRole("button", { name: /^Play mode/ });
 const blocked = (b: HTMLElement) => b.getAttribute("aria-disabled") === "true";
 const sidebar = () => screen.getByRole("navigation", { name: "Launcher" });
-const standings = () => screen.queryByRole("region", { name: "Provisional standings" });
+/** The active league panel: always there on PD2R with the account service. */
+const panel = () => screen.getByRole("region", { name: /^Alpha League/ });
+/** Its rows, which only the confirmed eligible owner sees. */
+const standings = () => within(panel()).queryByRole("list", { name: "Standings" });
 
 async function choose(user: ReturnType<typeof userEvent.setup>, mode: "Standard" | "Alpha League") {
   await user.click(await toggle());
@@ -52,6 +55,7 @@ describe("a build without the account service (shipped builds today)", () => {
     await user.click(await play());
     expect(screen.queryByRole("button", { name: /^Play mode/ })).toBeNull();
     expect(within(sidebar()).queryByRole("button", { name: "Sign in" })).toBeNull();
+    expect(screen.queryByRole("region", { name: /^Alpha League/ })).toBeNull();
     await waitFor(() => expect(accountCalls(api)).toEqual(["playProduct"]));
   });
 });
@@ -108,6 +112,31 @@ describe("the Play mode", () => {
     expect(css).toMatch(/\.mode-select > span \{[^}]*white-space: nowrap;/);
   });
 
+  it("a pointer choice refocuses the selector without a ring; the keyboard keeps a subdued one", async () => {
+    const { user } = mount({ account: "signed_out", league: "none" });
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    const ringFor = () => focus.mock.calls.at(-1)?.[0];
+    await choose(user, "Alpha League");
+    expect(document.activeElement).toBe(await toggle());
+    expect(ringFor()).toEqual({ focusVisible: false });
+    await user.keyboard("{Enter}{ArrowUp}{Enter}");
+    expect(document.activeElement).toBe(await toggle());
+    expect(ringFor()).toEqual({ focusVisible: true });
+    await user.keyboard("{Enter}{Escape}");
+    expect(ringFor()).toEqual({ focusVisible: true });
+    focus.mockRestore();
+    // 2px and muted, not the 3px white ring, and only on :focus-visible.
+    const css = readFileSync("src/product/product.css", "utf8");
+    expect(css).toMatch(/\.btn\.mode-select:focus-visible,\s*\.mode-menu \[role="menuitemradio"\]:focus-visible \{\s*outline: 2px solid var\(--muted\);/);
+    expect(css).not.toMatch(/\.mode-select:focus[^-]/);
+  });
+
+  it("the news column scrolls instead of growing under the tabs at 1024x640", () => {
+    const css = readFileSync("src/product/product.css", "utf8");
+    expect(css).toMatch(/\.side \{[^}]*max-height: calc\(100vh - 130px\);\s*overflow-y: auto;/);
+    expect(css).toMatch(/@media \(max-height: 760px\) \{[^@]*\.side \.feed-summary \{\s*display: none;/);
+  });
+
   it("keeps the compact mode selector above Play on Patch Notes", async () => {
     const { api, user } = mount({ account: "signed_out", league: "none" });
     await user.click(await screen.findByRole("tab", { name: "Patch Notes" }));
@@ -136,8 +165,9 @@ describe("the Play mode", () => {
     expect(why.textContent).toMatch(/isn't available in this launcher build yet/);
     await user.click(p);
     expect(accountCalls(api)).toEqual([]);
-    // The news feed stays: there are no standings to show.
-    expect(screen.queryByRole("region", { name: "Provisional standings" })).toBeNull();
+    // The league panel stays, with a placeholder and no rows.
+    expect(standings()).toBeNull();
+    expect(within(panel()).getByText(/isn't available in this launcher build yet/)).toBeTruthy();
   });
 });
 
@@ -161,7 +191,7 @@ describe("Alpha League Play", () => {
     const { api, user } = mount({ account: "signed_in", league: "committed" });
     await choose(user, "Alpha League");
     expect(screen.getByText(/Alpha League · progress uploaded/)).toBeTruthy();
-    const standings = screen.getByRole("region", { name: "Provisional standings" });
+    const standings = panel();
     expect(within(standings).getByText(/Provisional · not official/)).toBeTruthy();
     expect(within(standings).queryByText("Fallen")).toBeNull();
     within(standings).getByRole("tab", { name: "Softcore" }).focus();
@@ -266,11 +296,50 @@ describe("who sees Alpha League data", () => {
     expect(accountCalls(api)).toEqual(["getAlphaAccess"]);
   });
 
-  it("switching back to Standard shows the news feed, not the standings", async () => {
-    const { user } = mount({ account: "signed_in", league: "committed" });
+  it("standings show in Standard too, below the news, without choosing a mode or calling the account", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed" });
+    await waitFor(() => expect(standings()).toBeTruthy());
+    expect((await toggle()).getAttribute("aria-label")).toBe("Play mode: Standard");
+    expect(within(panel()).getByRole("heading").textContent).toBe(`Alpha League · ${FIXTURE_SEASON}`);
+    const side = panel().closest(".side")!;
+    const news = await waitFor(() => side.querySelector<HTMLElement>(".feed-item")!);
+    // News first, then the league.
+    expect(news.compareDocumentPosition(panel()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await choose(user, "Alpha League");
     expect(standings()).toBeTruthy();
     await choose(user, "Standard");
+    expect(standings()).toBeTruthy();
+    expect(accountCalls(api)).toEqual([]);
+  });
+
+  it("everyone else sees one placeholder line in the panel, never rows, tabs or account details", async () => {
+    const cases: [AccountFixture, RegExp][] = [
+      [{ account: "signed_out", league: "committed" }, /Sign in to see the Alpha League standings/],
+      [{ account: "signed_in", league: "committed", cache: "expired" }, /once your Alpha League invite is confirmed/],
+      [{ account: "signed_in", league: "committed", cache: "other" }, /once your Alpha League invite is confirmed/],
+      [{ account: "signed_in", league: "unavailable" }, /isn't available in this launcher build yet/],
+      [{ account: "signed_in", league: "none", board: "none" }, /appear after your first Alpha League upload/],
+      [{ account: "signed_in", league: "committed", board: "empty" }, /No characters yet/],
+    ];
+    for (const [fixture, text] of cases) {
+      const { api } = mount(fixture);
+      expect(await within(await screen.findByRole("region", { name: /^Alpha League/ })).findByText(text)).toBeTruthy();
+      expect(standings()).toBeNull();
+      if (fixture.board !== "empty") expect(within(panel()).queryByRole("tab")).toBeNull();
+      expect(panel().textContent).not.toMatch(/fixture-account|Quietbolt|Thornreach/);
+      expect(accountCalls(api)).toEqual([]);
+      cleanup();
+      api.dispose();
+    }
+  });
+
+  it("a refused role check turns the panel's rows into the invite-only line", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed" });
+    await choose(user, "Alpha League");
+    expect(standings()).toBeTruthy();
+    api.setAccess("not_eligible");
+    await user.click(await play());
+    expect(await within(panel()).findByText(/This account doesn't have access/)).toBeTruthy();
     expect(standings()).toBeNull();
   });
 });
@@ -283,6 +352,8 @@ describe("the global Sign in", () => {
     expect(items.indexOf("Sign in")).toBe(items.indexOf("Settings") - 1);
     await user.click(screen.getByRole("button", { name: "Diablo II: Resurrected 09" }));
     expect(within(sidebar()).getByRole("button", { name: "Sign in" })).toBeTruthy();
+    // The league panel is PD2R's only.
+    expect(screen.queryByRole("region", { name: /^Alpha League/ })).toBeNull();
     const css = readFileSync("src/shell/shell.css", "utf8");
     expect(css).toMatch(/\.sidebar \.account \{\s*margin-top: auto;\s*min-height: 50px;/);
   });

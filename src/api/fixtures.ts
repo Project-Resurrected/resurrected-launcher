@@ -485,13 +485,18 @@ export interface AccountFixture {
   league?: "unavailable" | AlphaSync["state"];
   /** Whose Alpha data this PC holds and whether its eligibility is current: "own" (default), "other" account, or "expired". */
   cache?: "own" | "other" | "expired";
+  /** The standings native last received: "rows" (default), "empty" ladders, or "none" yet. */
+  board?: "rows" | "empty" | "none";
 }
 
 export const ACCOUNT_STATES = ["unavailable", "signed_out", "signed_in"] as const;
 export const ACCESS_STATES = ["eligible", "not_eligible", "unavailable"] as const;
 export const LEAGUE_STATES = ["unavailable", "none", "pending", "committed", "kept_local"] as const;
 export const CACHE_STATES = ["own", "other", "expired"] as const;
+export const BOARD_STATES = ["rows", "empty", "none"] as const;
 const FIXTURE_ACCOUNT = "fixture-account";
+/** Illustrative season id, like the one a #329 build pins. */
+export const FIXTURE_SEASON = "alpha-1";
 
 export interface FixtureOptions {
   /** Milliseconds between progress events (default 1000). */
@@ -517,7 +522,7 @@ const STANDINGS: AlphaStandings = {
 };
 
 /** Like native: the cache owner, and an eligibility that counts only while that account is signed in and eligible. */
-function leagueStatus(league: AccountFixture["league"], cache: AccountFixture["cache"], eligibleNow: boolean): AlphaLeagueStatus {
+function leagueStatus({ league, cache, board }: AccountFixture, eligibleNow: boolean): AlphaLeagueStatus {
   const sync: Record<AlphaSync["state"], AlphaSync> = {
     none: { state: "none" },
     pending: { state: "pending", retry_after: null },
@@ -528,7 +533,14 @@ function leagueStatus(league: AccountFixture["league"], cache: AccountFixture["c
   const nowS = Math.floor(Date.now() / 1000);
   const eligible_until = cache === "expired" ? nowS - 60 : cache !== "other" && eligibleNow ? nowS + 3600 : null;
   const account_id = cache === "other" ? "other-fixture-account" : FIXTURE_ACCOUNT;
-  return { state: "available", account_id, eligible_until, sync: sync[league], standings: structuredClone(STANDINGS) };
+  return {
+    state: "available",
+    season: FIXTURE_SEASON,
+    account_id,
+    eligible_until,
+    sync: sync[league],
+    standings: board === "none" ? null : board === "empty" ? { ...STANDINGS, softcore: [], hardcore: [] } : structuredClone(STANDINGS),
+  };
 }
 
 const refuse = (code: LauncherError["code"], message: string): Promise<never> =>
@@ -557,7 +569,7 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
     acct.account === "signed_in" ? { state: "signed_in", account_id: FIXTURE_ACCOUNT } : { state: acct.account ?? "signed_out" };
   let access = acct.access ?? "eligible";
   let sessionLost = false;
-  const league = () => leagueStatus(acct.league, acct.cache, account.state === "signed_in" && access === "eligible");
+  const league = () => leagueStatus(acct, account.state === "signed_in" && access === "eligible");
   const endSession = () => {
     sessionLost = false;
     account = { state: "signed_out" };

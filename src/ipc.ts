@@ -605,6 +605,8 @@ export interface AlphaStandings {
 
 /**
  * `get_alpha_league_status` (#329): local only, no network, no access check.
+ * `season`: the one season this build may join (#329 pins `PROJECT_ALPHA_SEASON`); standings are only ever that
+ * season's. Absent or null: not known, and the panel shows "Alpha League" alone.
  * `account_id`: the account whose Alpha progress and standings this PC holds (null: none).
  * `eligible_until`: unix s until which that account's last "eligible" answer counts; null when unknown,
  * expired, denied, signed out or another account. The UI shows sync only to `account_id` and standings
@@ -612,4 +614,11 @@ export interface AlphaStandings {
  */
 export type AlphaLeagueStatus =
   | { state: "unavailable" }
-  | { state: "available"; account_id: string | null; eligible_until: number | null; sync: AlphaSync; standings: AlphaStandings | null };
+  | {
+      state: "available";
+      season?: string | null;
+      account_id: string | null;
+      eligible_until: number | null;
+      sync: AlphaSync;
+      standings: AlphaStandings | null;
+    };

@@ -66,9 +66,10 @@ export function Menu({ label, items, defaultOpen = false, className = "", blocke
     return () => document.removeEventListener("mousedown", away);
   }, [open]);
 
-  const close = (refocus: boolean) => {
+  // `ring`: the menu closed from the keyboard; a pointer choice refocuses without a focus ring (#328).
+  const close = (refocus: boolean, ring = true) => {
     setOpen(false);
-    if (refocus) trigger.current?.focus();
+    if (refocus) trigger.current?.focus({ focusVisible: ring });
   };
 
   return (
@@ -118,9 +119,10 @@ export function Menu({ label, items, defaultOpen = false, className = "", blocke
                 className={item.tone ?? undefined}
                 aria-disabled={item.disabledReason ? true : undefined}
                 aria-describedby={item.disabledReason ? `${id}-why-${i}` : undefined}
-                onClick={() => {
+                onClick={(e) => {
                   if (item.disabledReason) return;
-                  close(true);
+                  // detail is 0 for Enter or Space, the click count for a pointer.
+                  close(true, e.detail === 0);
                   item.onSelect();
                 }}
               >

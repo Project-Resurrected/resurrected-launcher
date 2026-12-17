@@ -1,10 +1,10 @@
 // Alpha League from the PD2R Play button (#328). Choosing a mode is local: it never launches,
 // checks access or prompts. Only Play in Alpha League checks the sign-in and the Alpha role, then
 // hands over to native Alpha play (#329), which fails closed until it is connected.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { useApi } from "../api/context";
 import { subscribe } from "../api/subscribe";
-import { isLauncherError, type AccountStatus, type AlphaLeagueStatus, type AlphaStanding, type AlphaStandings, type AlphaSync } from "../api/types";
+import { isLauncherError, type AccountStatus, type AlphaLeagueStatus, type AlphaStanding, type AlphaSync } from "../api/types";
 import { arrowKeys } from "../ui/focus";
 import { startedAgo } from "./format";
 
@@ -152,42 +152,67 @@ function Row({ s }: { s: AlphaStanding }) {
   );
 }
 
-/** Provisional standings, in the news feed's place while Alpha League is chosen. Shows only what native received. */
-export function Standings({ standings }: { standings: AlphaStandings | null }) {
+/** Why the league panel shows no rows: one plain line, never account details. */
+export function panelNote(league: AlphaLeagueStatus | null, signedIn: boolean, denied: boolean, eligible: boolean): string | null {
+  if (!league) return null;
+  if (league.state === "unavailable") return "Alpha League isn't available in this launcher build yet.";
+  if (!signedIn) return "Sign in to see the Alpha League standings. Invite only.";
+  if (denied) return "Alpha League is invite only. This account doesn't have access.";
+  if (!eligible) return "Standings show once your Alpha League invite is confirmed: choose Alpha League, then Play.";
+  return null;
+}
+
+/**
+ * The active league (#328), always below the news on PD2R once the account service exists, in either
+ * Play mode. Rows show only to the confirmed eligible owner (`league` is already filtered by
+ * `visibleLeague`); everyone else gets one placeholder line. Shows only what native received.
+ */
+export function LeaguePanel({ league, note }: { league: AlphaLeagueStatus | null; note: string | null }) {
   const [ladder, setLadder] = useState<"softcore" | "hardcore">("softcore");
+  const season = league?.state === "available" ? league.season ?? null : null;
+  const standings = league?.state === "available" && note === null ? league.standings : null;
   const rows = standings?.[ladder] ?? [];
+  const title = useId();
   return (
-    <section className="standings" aria-labelledby="standings-title">
+    <section className="standings" aria-labelledby={title}>
       <div className="standings-head">
-        <h2 id="standings-title">Provisional standings</h2>
-        <div role="tablist" aria-label="Ladder" className="standings-tabs" onKeyDown={arrowKeys("[role=tab]", "horizontal", true)}>
-          {(["softcore", "hardcore"] as const).map((l) => (
-            <button
-              key={l}
-              type="button"
-              role="tab"
-              aria-selected={ladder === l}
-              tabIndex={ladder === l ? 0 : -1}
-              onClick={() => setLadder(l)}
-            >
-              {l === "softcore" ? "Softcore" : "Hardcore"}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div role="tabpanel" aria-label={ladder === "softcore" ? "Softcore" : "Hardcore"} className="standings-body">
-        {standings === null ? (
-          <p className="standings-empty">Standings appear after your first Alpha League upload.</p>
-        ) : rows.length === 0 ? (
-          <p className="standings-empty">No characters yet.</p>
-        ) : (
-          <ol className="standings-list">
-            {rows.slice(0, 5).map((s) => (
-              <Row key={`${s.rank}-${s.character}`} s={s} />
+        <h2 id={title}>
+          Alpha League{season && <span className="standings-season"> · {season}</span>}
+        </h2>
+        {standings && (
+          <div role="tablist" aria-label="Ladder" className="standings-tabs" onKeyDown={arrowKeys("[role=tab]", "horizontal", true)}>
+            {(["softcore", "hardcore"] as const).map((l) => (
+              <button
+                key={l}
+                type="button"
+                role="tab"
+                aria-selected={ladder === l}
+                tabIndex={ladder === l ? 0 : -1}
+                onClick={() => setLadder(l)}
+              >
+                {l === "softcore" ? "Softcore" : "Hardcore"}
+              </button>
             ))}
-          </ol>
+          </div>
         )}
       </div>
+      {standings ? (
+        <div role="tabpanel" aria-label={ladder === "softcore" ? "Softcore" : "Hardcore"} className="standings-body">
+          {rows.length === 0 ? (
+            <p className="standings-empty">No characters yet.</p>
+          ) : (
+            <ol className="standings-list" aria-label="Standings">
+              {rows.slice(0, 5).map((s) => (
+                <Row key={`${s.rank}-${s.character}`} s={s} />
+              ))}
+            </ol>
+          )}
+        </div>
+      ) : (
+        <p className="standings-empty">
+          {note ?? (league?.state === "available" ? "Standings appear after your first Alpha League upload." : "")}
+        </p>
+      )}
       <p className="standings-note">
         Provisional · not official{standings ? ` · updated ${startedAgo(standings.fetched_at)}` : ""}
       </p>

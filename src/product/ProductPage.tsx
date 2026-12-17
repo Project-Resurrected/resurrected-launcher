@@ -33,7 +33,7 @@ import { rememberSaveBreakingAck, saveBreakingAcked } from "./saveAck";
 import { progressStats } from "./stats";
 import { PLAY_CHECK_MS, refreshCatalogWithin, type ProductData } from "./store";
 import { useAccount } from "../account/account";
-import { alphaEligible, alphaLine, keepsLocal, MODE_NAME, Standings, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
+import { alphaEligible, alphaLine, keepsLocal, LeaguePanel, MODE_NAME, panelNote, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
 
 export type Tab = "overview" | "notes";
 
@@ -1065,8 +1065,12 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
               {alphaMode && alphaNotice()}
               <div className={`act${journey === "startup-failed" ? " act-failed" : ""}${lifts ? " lifts" : ""}`}>{actions(false)}</div>
             </div>
-            {alphaMode && eligible && league?.state === "available" ? (
-              <Standings standings={league.standings} />
+            {alphaOffered ? (
+              // #328: news first, then the active league, in either Play mode; the column scrolls when short.
+              <div className="side">
+                <NewsFeed news={feed.news} onOpen={feed.open} onRetry={feed.retry} retrying={feed.retrying} failedAt={feed.failedAt} />
+                <LeaguePanel league={league} note={panelNote(league, signedIn, accountId !== null && alpha.denied === accountId, eligible)} />
+              </div>
             ) : (
               <NewsFeed news={feed.news} onOpen={feed.open} onRetry={feed.retry} retrying={feed.retrying} failedAt={feed.failedAt} />
             )}
