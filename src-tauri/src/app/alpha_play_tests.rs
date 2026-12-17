@@ -1191,3 +1191,311 @@ fn same_release_id_repin_and_mismatched_standard_preserve_live_cache() {
     assert_eq!(r.host.spawned.lock().unwrap().len(), 2);
     r.end_game();
 }
+
+/// Private Standard staging (#340): the inputs of [`stage_standard`].
+struct Staged {
+    pin: Sha256Digest,
+    alpha_pin: Sha256Digest,
+    dir: PathBuf,
+    record: InstalledRelease,
+}
+
+fn sha_hex(b: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+
+/// Stages the matching Alpha ([`stage`]) and the rig's Standard as private
+/// inputs in the launcher data folder, then removes Standard's folder and record
+/// so the D2R folder is clean.
+fn stage_standard(r: &Rig) -> Staged {
+    use crate::alpha::STANDARD_FOLDER;
+    let alpha_pin = stage(r);
+    let dir = r
+        ._install
+        .1
+        .path()
+        .join(super::super::private_stage::STAGING_DIR);
+    fs::create_dir_all(&dir).unwrap();
+    let mods = r.root.join("mods");
+    // Not a release file: the player's own plugin stays out of the archive.
+    fs::remove_file(mods.join("PD2Resurrected/d2rloader/plugins/player.dll")).unwrap();
+    let archive = dir.join("archive.7z");
+    let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/7zip/7za.exe");
+    let ok = std::process::Command::new(exe)
+        .current_dir(&mods)
+        .args(["a", "-t7z", "-bso0", "-bsp0"])
+        .arg(&archive)
+        .arg(STANDARD_FOLDER)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "7-Zip packed the fixture");
+    let bytes = fs::read(&archive).unwrap();
+    let manifest = crate::alpha::tests::staged_manifest_of(
+        STANDARD_FOLDER,
+        bytes.len() as u64,
+        &sha_hex(&bytes),
+    );
+    fs::write(dir.join("manifest.json"), &manifest).unwrap();
+    fs::remove_dir_all(mods.join(STANDARD_FOLDER)).unwrap();
+    let product = ProductId(STANDARD_PRODUCT.into());
+    let mut state = locked(&r.launcher.state).unwrap();
+    let record = state.installed_release(&product).cloned().unwrap();
+    state.remove_installed(&product).unwrap();
+    Staged {
+        pin: sha_hex(&manifest).parse().unwrap(),
+        alpha_pin,
+        dir,
+        record,
+    }
+}
+
+impl Rig {
+    fn stage_private(&self, s: &Staged) -> Result<String, LauncherError> {
+        self.launcher
+            .stage_private_standard(s.pin, s.alpha_pin, &s.dir, &self.sync.staging_dir())
+    }
+
+    fn standard_record(&self) -> Option<InstalledRelease> {
+        locked(&self.launcher.state)
+            .unwrap()
+            .installed_release(&ProductId(STANDARD_PRODUCT.into()))
+            .cloned()
+    }
+
+    /// Nothing of Standard was installed: no folder, no record.
+    fn clean(&self) {
+        assert!(!self.root.join("mods/PD2Resurrected").exists());
+        assert!(self.standard_record().is_none());
+        assert!(self.alpha_record().is_none());
+    }
+}
+
+#[test]
+fn a_private_stage_installs_standard_that_the_launcher_reads_and_alpha_provisions_from() {
+    let r = rig();
+    let s = stage_standard(&r);
+    r.clean();
+    let release = r.stage_private(&s).unwrap();
+    let record = r.standard_record().expect("Standard staged");
+    assert!(record.verified);
+    assert_eq!(record.release_id, release);
+    assert_eq!(record.manifest_sha256, s.pin);
+    assert_eq!(record.d2r_location.as_deref(), Some(r.root.as_path()));
+    assert!(r.alpha_record().is_none(), "Alpha waits for Play");
+
+    // After a restart the production resolver reads the record from the cache.
+    let mut reopened = StateStore::open(r._install.1.path());
+    let installed = crate::app::CachedReleases::default()
+        .installed(&mut reopened, &record)
+        .unwrap();
+    assert_eq!(installed.sha256, s.pin);
+    assert_eq!(installed.manifest.release_id, release);
+
+    // Repeated use changes nothing.
+    let standard = r.standard();
+    assert_eq!(r.stage_private(&s).unwrap(), release);
+    assert_eq!(r.standard(), standard);
+
+    // The matching Alpha comes from the existing Play.
+    r.play().unwrap();
+    let alpha = r.alpha_record().expect("Alpha provisioned");
+    assert!(alpha.verified);
+    assert_eq!(alpha.manifest_sha256, s.alpha_pin);
+    assert_eq!(r.standard(), standard, "Standard untouched by Alpha");
+    r.end_game();
+
+    // Never a replacement once anything else is recorded.
+    let err = r.stage_private(&s).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidRequest, "{err:?}");
+    assert_eq!(r.standard(), standard);
+}
+
+#[test]
+fn a_build_without_pins_stages_nothing() {
+    let r = rig();
+    let s = stage_standard(&r);
+    assert_eq!(
+        super::super::private_stage::run(&r.launcher, r._install.1.path()),
+        2
+    );
+    r.clean();
+    assert!(s.dir.join("manifest.json").exists());
+}
+
+#[test]
+fn unsafe_or_mismatched_private_stages_refuse_before_installing() {
+    use crate::alpha::Refusal;
+    for case in [
+        "standard_manifest",
+        "alpha_manifest",
+        "not_same_build",
+        "swapped",
+        "archive",
+        "no_archive",
+        "existing_standard",
+        "unrelated_record",
+        "running",
+        "operation",
+        "wrong_game_build",
+    ] {
+        let r = rig();
+        let mut s = stage_standard(&r);
+        let tamper = |p: PathBuf| {
+            let mut b = fs::read(&p).unwrap();
+            let last = b.len() - 1;
+            b[last] ^= 1;
+            fs::write(p, b).unwrap();
+        };
+        let code = match case {
+            "standard_manifest" => {
+                tamper(s.dir.join("manifest.json"));
+                ErrorCode::VerificationFailed
+            }
+            "alpha_manifest" => {
+                tamper(r.sync.staging_dir().join("manifest.json"));
+                ErrorCode::VerificationFailed
+            }
+            "not_same_build" => {
+                let p = s.dir.join("manifest.json");
+                let mut m: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+                m["display_version"] = "9.9.9".into();
+                let bytes = serde_json::to_vec(&m).unwrap();
+                fs::write(&p, &bytes).unwrap();
+                s.pin = sha_hex(&bytes).parse().unwrap();
+                super::refused(Refusal::NotSameBuild(String::new())).code
+            }
+            "swapped" => {
+                fs::copy(
+                    r.sync.staging_dir().join("manifest.json"),
+                    s.dir.join("manifest.json"),
+                )
+                .unwrap();
+                s.pin = s.alpha_pin;
+                ErrorCode::InventoryMismatch
+            }
+            "archive" => {
+                tamper(s.dir.join("archive.7z"));
+                ErrorCode::VerificationFailed
+            }
+            "no_archive" => {
+                fs::remove_file(s.dir.join("archive.7z")).unwrap();
+                ErrorCode::ProductNotInstalled
+            }
+            "existing_standard" => {
+                fs::create_dir_all(r.root.join("mods/PD2Resurrected")).unwrap();
+                fs::write(r.root.join("mods/PD2Resurrected/modinfo.json"), b"{}").unwrap();
+                ErrorCode::InventoryMismatch
+            }
+            "unrelated_record" => {
+                let mut other = s.record.clone();
+                other.d2r_location = Some(r.root.join("elsewhere"));
+                locked(&r.launcher.state)
+                    .unwrap()
+                    .mark_installed(other)
+                    .unwrap();
+                ErrorCode::InvalidRequest
+            }
+            "running" => {
+                r.host.processes.lock().unwrap().push(RunningGame {
+                    pid: 7,
+                    image: r.root.join("D2R.exe"),
+                    since: 1,
+                });
+                ErrorCode::GameRunning
+            }
+            "operation" => {
+                r.launcher.running().ops.insert(
+                    ProductId(ALPHA_PRODUCT.into()),
+                    (
+                        Arc::new(AtomicBool::new(false)),
+                        crate::contract::OperationKind::Install,
+                    ),
+                );
+                ErrorCode::OperationInProgress
+            }
+            _ => {
+                fs::write(r.root.join("D2R.exe"), b"not a PE").unwrap();
+                ErrorCode::GameBuildUnsupported
+            }
+        };
+        let err = r.stage_private(&s).unwrap_err();
+        assert_eq!(err.code, code, "{case}: {err:?}");
+        if case == "existing_standard" {
+            assert_eq!(
+                fs::read(r.root.join("mods/PD2Resurrected/modinfo.json")).unwrap(),
+                b"{}",
+                "existing content untouched"
+            );
+        } else {
+            assert!(!r.root.join("mods/PD2Resurrected").exists(), "{case}");
+        }
+        assert!(r.alpha_record().is_none(), "{case}");
+        let standard = r.standard_record();
+        assert!(
+            standard.is_none() || case == "unrelated_record",
+            "{case}: {standard:?}"
+        );
+        assert!(r.host.spawned.lock().unwrap().is_empty(), "{case}");
+    }
+}
+
+/// A stage interrupted mid-activation leaves its journal; the next stage
+/// recovers it and installs, and Alpha then provisions as usual.
+#[test]
+fn an_interrupted_private_stage_is_recovered_by_the_next_one() {
+    use crate::contract::{Boundary, FailAt, FaultPoint, OperationKind};
+    use crate::install::ops::{self, Env};
+    use crate::install::plan::Request;
+    let r = rig();
+    let s = stage_standard(&r);
+    let bytes = fs::read(s.dir.join("manifest.json")).unwrap();
+    let manifest = ReleaseManifest::parse(&bytes).unwrap();
+    locked(&r.launcher.state)
+        .unwrap()
+        .put_cached(
+            &crate::catalog::manifest_identity(&manifest.product_id, &manifest.release_id),
+            &bytes,
+        )
+        .unwrap();
+    let downloader = Downloader::local(s.dir.join("archive.7z"));
+    let cancel = AtomicBool::new(false);
+    let crash = FailAt {
+        boundary: Boundary::StagedMovedToLive,
+        point: FaultPoint::BeforeStep,
+    };
+    let env = Env {
+        downloader: &downloader,
+        seven_zip: &r.launcher.seven_zip,
+        state: &r.launcher.state,
+        host: &SystemHost,
+        injector: &crash,
+        cancel: &cancel,
+    };
+    let req = Request {
+        kind: OperationKind::Install,
+        d2r: &r.root,
+        release: &manifest,
+        release_sha256: s.pin,
+        installed: None,
+        earlier: &[],
+        history: &[],
+        acknowledge_save_breaking: false,
+        consent_clean_install: false,
+    };
+    assert!(ops::run(&env, &req).is_err(), "the simulated crash");
+    assert!(r.standard_record().is_none());
+
+    r.stage_private(&s).unwrap();
+    assert!(r
+        .standard_record()
+        .is_some_and(|x| x.verified && x.manifest_sha256 == s.pin));
+    r.play().unwrap();
+    assert!(r.alpha_record().is_some_and(|a| a.verified));
+    r.end_game();
+}

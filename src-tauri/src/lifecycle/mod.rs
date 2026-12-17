@@ -19,6 +19,7 @@ use tauri::{
     WindowEvent,
 };
 
+use crate::app::private_stage;
 use crate::app::{
     CachedReleases, Desktop, Launcher, SelfUpdater, SystemDesktop, SystemUpdateHost, TRAY_EVENT,
     UPDATE_DIR,
@@ -43,8 +44,10 @@ pub fn run() {
     builder(tauri::Builder::default(), move |app| {
         let paths = app.path();
         let seven_zip = paths.resolve("resources/7zip/7za.exe", BaseDirectory::Resource)?;
+        // A private staging build (#340) keeps all its state in its own folder.
+        let data = private_stage::data_dir(paths.app_local_data_dir()?)?;
         let launcher = Launcher::new(
-            StateStore::open(&paths.app_local_data_dir()?),
+            StateStore::open(&data),
             Box::new(CachedReleases::default()),
             Downloader::new(),
             SevenZip::bundled(&seven_zip)?,
@@ -53,10 +56,14 @@ pub fn run() {
             Box::new(SystemDesktop(app.handle().clone())),
         );
         let launcher = Arc::new(launcher);
+        // Single instance already holds: the private launcher cannot run meanwhile.
+        if private_stage::requested() {
+            std::process::exit(private_stage::run(&launcher, &data));
+        }
         app.manage(Arc::clone(&launcher));
         // Downloads stay in app data, never under D2R. Checks start from the webview.
         app.manage(Arc::new(SelfUpdater::new(
-            paths.app_local_data_dir()?.join(UPDATE_DIR),
+            data.join(UPDATE_DIR),
             app.package_info().version.to_string(),
             Box::new(SystemUpdateHost),
         )));
@@ -65,7 +72,7 @@ pub fn run() {
         let desktop = SystemDesktop(app.handle().clone());
         let saved_games = desktop.saved_games().ok();
         let saved_games_known = saved_games.is_some();
-        let account_dir = paths.app_local_data_dir()?.join("account");
+        let account_dir = data.join("account");
         let account = crate::account::Account::new(
             crate::account::Service::production(),
             Box::new(crate::account::DpapiFile(account_dir.join("session.bin"))),
@@ -79,7 +86,7 @@ pub fn run() {
         // season and has the account service.
         let events = app.handle().clone();
         let sync = Arc::new(crate::alpha::sync::AlphaSync::new(
-            paths.app_local_data_dir()?.join("alpha"),
+            data.join("alpha"),
             saved_games
                 .unwrap_or_default()
                 .join("Diablo II Resurrected")
