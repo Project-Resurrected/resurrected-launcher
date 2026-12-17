@@ -42,14 +42,14 @@ pub fn pinned() -> Option<Sha256Digest> {
     ALPHA_MANIFEST_SHA256.and_then(|h| h.parse().ok())
 }
 
-fn not_installed(why: &str) -> LauncherError {
+pub(super) fn not_installed(why: &str) -> LauncherError {
     LauncherError::new(
         ErrorCode::ProductNotInstalled,
         format!("Alpha League is not installed: {why}"),
     )
 }
 
-fn release_changed(release_id: &str) -> LauncherError {
+pub(super) fn release_changed(release_id: &str) -> LauncherError {
     LauncherError::new(
         ErrorCode::ReleaseChanged,
         format!("Alpha release {release_id} already exists with a different manifest hash"),
@@ -79,7 +79,7 @@ fn check_immutable_release(
 
 /// The staged manifest's bytes, only if they are the pinned ones; never followed
 /// through a link.
-fn read_manifest(path: &Path, pin: &Sha256Digest) -> Result<Vec<u8>, LauncherError> {
+pub(super) fn read_manifest(path: &Path, pin: &Sha256Digest) -> Result<Vec<u8>, LauncherError> {
     let meta = fs::symlink_metadata(path).map_err(|_| not_installed("no staged manifest"))?;
     if !meta.is_file() || meta.len() > MAX_MANIFEST {
         return Err(not_installed("the staged manifest is not a file"));
@@ -91,7 +91,7 @@ fn read_manifest(path: &Path, pin: &Sha256Digest) -> Result<Vec<u8>, LauncherErr
     if Sha256::digest(&bytes).as_slice() != pin.as_bytes() {
         return Err(LauncherError::new(
             ErrorCode::VerificationFailed,
-            "the staged Alpha manifest is not the one this build pins",
+            "the staged manifest is not the one this build pins",
         ));
     }
     Ok(bytes)
@@ -101,7 +101,7 @@ impl Launcher {
     /// Reserves the hidden Alpha product under the app operation lock while no
     /// other operation or recovery runs, blocking location changes and Standard
     /// operations until the returned [`Reservation`] drops.
-    fn reserve_alpha(
+    pub(super) fn reserve_alpha(
         self: &Arc<Self>,
         product: &ProductId,
         cancel: &Arc<AtomicBool>,

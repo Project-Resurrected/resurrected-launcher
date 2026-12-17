@@ -533,6 +533,11 @@ impl Launcher {
     ) -> Result<RunningGame, LauncherError> {
         let running = self.running();
         running.refuse_any()?;
+        // Private Standard (#340) would write this profile's own saves.
+        super::private_stage::refuse_personal_profile(
+            super::private_stage::private(),
+            self.desktop.saved_games(),
+        )?;
         let a = self.assess(product)?;
         let refused = |code| LauncherError::new(code, format!("not playable: {:?}", a.readiness));
         if let Some(code) = a.readiness.play_refusal() {

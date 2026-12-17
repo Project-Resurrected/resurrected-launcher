@@ -37,6 +37,7 @@ mod alpha_install;
 mod game;
 mod news;
 mod operations;
+pub mod private_stage;
 mod selfupdate;
 mod settings;
 pub(crate) mod winapi;

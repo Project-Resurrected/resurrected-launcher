@@ -95,8 +95,19 @@ fn manifest_with(
 /// The bytes of [`playable`]'s Alpha manifest naming a staged `.7z` archive of
 /// `size` bytes and SHA-256 `sha256` (#338).
 pub(crate) fn staged_manifest(size: u64, sha256: &str) -> Vec<u8> {
+    staged_manifest_of(ALPHA_FOLDER, size, sha256)
+}
+
+/// [`staged_manifest`] of `folder`: Alpha's, or [`playable`]'s Standard as a
+/// private staged release (#340).
+pub(crate) fn staged_manifest_of(folder: &str, size: u64, sha256: &str) -> Vec<u8> {
+    let files = if folder == ALPHA_FOLDER {
+        alpha_files(MOD_CONFIG)
+    } else {
+        standard_files(MOD_CONFIG)
+    };
     let mut bytes = None;
-    manifest_with(ALPHA_FOLDER, ALPHA_FOLDER, &alpha_files(MOD_CONFIG), |m| {
+    manifest_with(folder, folder, &files, |m| {
         pin_build(m);
         m["archive"]["format"] = json!("7z");
         m["archive"]["size"] = json!(size);
