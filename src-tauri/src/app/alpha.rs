@@ -90,7 +90,7 @@ impl Launcher {
             .alpha_manifest
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        enum Provision {
+        enum ProvisionAction {
             Current,
             RecoverCurrent,
             Provision,
@@ -117,20 +117,20 @@ impl Launcher {
                             .is_err()
                         });
                     if pending {
-                        Provision::RecoverCurrent
+                        ProvisionAction::RecoverCurrent
                     } else {
-                        Provision::Current
+                        ProvisionAction::Current
                     }
                 }
-                _ => Provision::Provision,
+                _ => ProvisionAction::Provision,
             }
         };
         match action {
-            Provision::Current => {}
-            Provision::RecoverCurrent => {
+            ProvisionAction::Current => {}
+            ProvisionAction::RecoverCurrent => {
                 self.recover_current_alpha(account, sync, &account_id)?;
             }
-            Provision::Provision => {
+            ProvisionAction::Provision => {
                 self.provision_alpha(pin, account, sync, &account_id)?;
             }
         }
