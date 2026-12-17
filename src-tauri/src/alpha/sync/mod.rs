@@ -311,6 +311,11 @@ impl AlphaSync {
         &self.live
     }
 
+    /// The private staging inputs (#338): `manifest.json` and `archive.7z`.
+    pub fn staging_dir(&self) -> PathBuf {
+        self.root.join("staging")
+    }
+
     fn season(&self) -> Result<&str, LauncherError> {
         self.season.as_deref().ok_or_else(|| {
             err(

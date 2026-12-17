@@ -28,7 +28,7 @@ const ACCESS_POLL: Duration = Duration::from_secs(120);
 /// How often the background loop notices a sign-in, sign-out, switch or expiry.
 const ACCOUNT_POLL: Duration = Duration::from_secs(5);
 
-fn refused(r: Refusal) -> LauncherError {
+pub(super) fn refused(r: Refusal) -> LauncherError {
     let code = match &r {
         Refusal::GameBuildUnsupported(_) => ErrorCode::GameBuildUnsupported,
         Refusal::LoaderUnsupported(_) => ErrorCode::LoaderNotReady,
@@ -77,6 +77,63 @@ impl Launcher {
             ));
         };
         let product = ProductId(ALPHA_PRODUCT.to_owned());
+        // First eligible Play provisions the hidden profile (#338), and a Play on
+        // a build pinning another distinct Alpha release updates it; a healthy
+        // Play on the pinned profile reads no staging input and never reinstalls,
+        // while a current record with a pending journal (e.g. a crash after
+        // InstalledRecordCommitted before CleanedUp) recovers from its trusted
+        // cached manifest without staging files.
+        #[cfg(not(test))]
+        let pin = super::alpha_install::pinned();
+        #[cfg(test)]
+        let pin = *self
+            .alpha_manifest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        enum ProvisionAction {
+            Current,
+            RecoverCurrent,
+            Provision,
+        }
+        let action = {
+            let mut state = locked(&self.state)?;
+            match state.installed_release(&product).cloned() {
+                Some(r) if pin.is_none() || Some(r.manifest_sha256) == pin => {
+                    let pending = state
+                        .preferences()
+                        .d2r_location
+                        .clone()
+                        .filter(|p| super::game::refuse_linked_root(p).is_ok())
+                        .and_then(|d2r| {
+                            self.releases
+                                .installed(&mut state, &r)
+                                .ok()
+                                .map(|rel| (d2r, rel.manifest))
+                        })
+                        .is_some_and(|(d2r, m)| {
+                            crate::install::journal::refuse_pending_journal(
+                                &crate::install::plan::product_root(&d2r, &m),
+                            )
+                            .is_err()
+                        });
+                    if pending {
+                        ProvisionAction::RecoverCurrent
+                    } else {
+                        ProvisionAction::Current
+                    }
+                }
+                _ => ProvisionAction::Provision,
+            }
+        };
+        match action {
+            ProvisionAction::Current => {}
+            ProvisionAction::RecoverCurrent => {
+                self.recover_current_alpha(account, sync, &account_id)?;
+            }
+            ProvisionAction::Provision => {
+                self.provision_alpha(pin, account, sync, &account_id)?;
+            }
+        }
         // Checked without the operation lock: preflight hashes and the network are slow.
         let (root, alpha_manifest) = self.alpha_ready(&product)?;
         sync.check_access(account, &account_id, &alpha_manifest.release_id)?;
@@ -155,7 +212,7 @@ impl Launcher {
     /// `game_running` while an exit watch runs (a Play may be in its loader
     /// hand-off with nothing listed yet) or a process runs under `root`. A listing
     /// failure refuses too.
-    fn refuse_running_game(&self, root: &Path) -> Result<(), LauncherError> {
+    pub(super) fn refuse_running_game(&self, root: &Path) -> Result<(), LauncherError> {
         if self.exit_watches.load(Ordering::SeqCst) > 0 || !self.games_under(root)?.is_empty() {
             return Err(LauncherError::new(
                 ErrorCode::GameRunning,

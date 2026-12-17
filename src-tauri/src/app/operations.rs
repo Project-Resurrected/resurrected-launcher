@@ -321,6 +321,10 @@ pub struct Launcher {
     /// outside unit tests, which install fixture loader bytes instead.
     #[cfg(test)]
     pub(super) alpha_loader: &'static crate::alpha::TrustedLoader,
+    /// The staged Alpha manifest hash provisioning trusts (#338): always
+    /// `PROJECT_ALPHA_MANIFEST_SHA256` outside unit tests.
+    #[cfg(test)]
+    pub(super) alpha_manifest: Mutex<Option<crate::contract::Sha256Digest>>,
     /// Recent operation errors, oldest first, for diagnostics.
     pub(super) recent_errors: Mutex<Vec<LauncherError>>,
     /// The last previewed and the last saved diagnostics report.
@@ -345,16 +349,20 @@ fn quitting() -> LauncherError {
 
 impl Running {
     /// [`ErrorCode::OperationInProgress`] while `product` has an operation or
-    /// recovery running, or the launcher is quitting.
-    fn refuse(&self, product: &ProductId) -> Result<(), LauncherError> {
+    /// recovery running, while the hidden Alpha product is being provisioned
+    /// (#338: it reads Standard's install), or the launcher is quitting.
+    pub(super) fn refuse(&self, product: &ProductId) -> Result<(), LauncherError> {
         if self.quitting {
             return Err(quitting());
         }
-        if self.ops.contains_key(product) || self.recovering.contains(product) {
-            return Err(LauncherError::new(
-                ErrorCode::OperationInProgress,
-                format!("{} already has an operation running", product.0),
-            ));
+        let alpha = ProductId(crate::alpha::ALPHA_PRODUCT.to_owned());
+        for p in [product, &alpha] {
+            if self.ops.contains_key(p) || self.recovering.contains(p) {
+                return Err(LauncherError::new(
+                    ErrorCode::OperationInProgress,
+                    format!("{} already has an operation running", p.0),
+                ));
+            }
         }
         Ok(())
     }
@@ -399,10 +407,10 @@ impl From<Refusal> for LauncherError {
 /// The install host plus whole-process tracking: every preflight (and its
 /// recheck before the first live mutation) also refuses with `GameRunning` while
 /// any process runs under the D2R root.
-struct GameAware<'a> {
-    host: &'a dyn Host,
-    game: &'a dyn GameHost,
-    d2r: &'a Path,
+pub(super) struct GameAware<'a> {
+    pub(super) host: &'a dyn Host,
+    pub(super) game: &'a dyn GameHost,
+    pub(super) d2r: &'a Path,
 }
 
 impl Host for GameAware<'_> {
@@ -490,6 +498,8 @@ impl Launcher {
             startup_window: STARTUP_WINDOW,
             #[cfg(test)]
             alpha_loader: &crate::alpha::ALPHA_LOADER,
+            #[cfg(test)]
+            alpha_manifest: Mutex::new(None),
             recent_errors: Mutex::default(),
             exported: Mutex::default(),
         }
@@ -1009,9 +1019,9 @@ pub async fn start_operation<R: Runtime>(
 
 /// Frees a product's `running` entry when dropped, so a panic or error between
 /// reserving and starting never leaves it reserved (#53 item 6).
-struct Reservation {
-    launcher: Arc<Launcher>,
-    product_id: ProductId,
+pub(super) struct Reservation {
+    pub(super) launcher: Arc<Launcher>,
+    pub(super) product_id: ProductId,
 }
 
 impl Drop for Reservation {
