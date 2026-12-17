@@ -266,27 +266,25 @@ pub struct Access {
     pub modes: Option<Vec<String>>,
 }
 
-/// One provisional standings row as the service sends it.
-#[derive(Debug, Clone, Deserialize)]
-pub struct Row {
-    pub rank: u32,
-    pub name: String,
-    pub class: String,
-    pub level: u32,
-    pub fallen: bool,
-}
-
+/// `GET /v1/alpha/standings`: the account-free current boards.
 #[derive(Deserialize)]
-struct Board {
+struct PublicBoard {
     season: String,
-    mode: String,
+    frozen: bool,
     status: String,
-    rows: Vec<Row>,
+    softcore: Vec<super::Standing>,
+    hardcore: Vec<super::Standing>,
 }
 
-/// The top rows of `season`/`mode`'s provisional board, or `None` when malformed.
-pub fn standings(body: &[u8], season: &str, mode: Mode, top: usize) -> Option<Vec<Row>> {
-    let b: Board = serde_json::from_slice(body).ok()?;
-    (b.season == season && b.mode == mode.as_str() && b.status == "provisional")
-        .then(|| b.rows.into_iter().take(top).collect())
+/// The top `top` rows of both modes, only for `season`'s open provisional board;
+/// `None` when malformed, another season, frozen or not provisional.
+pub fn public_standings(
+    body: &[u8],
+    season: &str,
+    top: usize,
+) -> Option<(Vec<super::Standing>, Vec<super::Standing>)> {
+    let b: PublicBoard = serde_json::from_slice(body).ok()?;
+    let cut = |rows: Vec<super::Standing>| rows.into_iter().take(top).collect();
+    (b.season == season && !b.frozen && b.status == "provisional")
+        .then(|| (cut(b.softcore), cut(b.hardcore)))
 }

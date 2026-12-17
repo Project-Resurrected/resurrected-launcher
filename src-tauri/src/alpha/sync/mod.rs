@@ -45,6 +45,11 @@ const RETRY_DEFAULT: u64 = 30;
 const RETRY_MAX: u64 = 300;
 /// Rows kept per standings tab.
 const TOP: usize = 5;
+/// How often the public board is fetched, signed in or not; a `Retry-After`
+/// only ever lengthens the wait (up to [`RETRY_MAX`]).
+pub const PUBLIC_POLL: u64 = 120;
+/// A board older than this is no longer shown as current.
+const PUBLIC_STALE: u64 = 2 * RETRY_MAX;
 
 fn now() -> u64 {
     SystemTime::now()
@@ -115,9 +120,16 @@ struct Line {
     kept_local: bool,
     /// The last upload was refused for lack of the Alpha role; it stays pending.
     access_lost: bool,
-    /// Content digests already kept aside: never queued or sent again.
+    /// Copies already kept aside, as [`kept_key`]: never queued or sent again
+    /// on the base and build they were made on.
     #[serde(default)]
     kept: Vec<String>,
+}
+
+/// A kept copy suppresses only the same bytes on the same base revision and
+/// build: once a newer head is restored, identical bytes are new progress.
+fn kept_key(digest: &str, base: u64, build: &str) -> String {
+    format!("{digest}@{base}@{build}")
 }
 
 /// One durable pending upload: exactly the request that is (re)sent.
@@ -145,14 +157,14 @@ struct Upload {
 pub enum LeagueStatus {
     Unavailable,
     Available {
-        /// The active season the service confirmed for the signed-in account;
-        /// `None` until a current `eligible` answer.
+        /// The one season this build joins ([`SEASON`]).
         season: Option<String>,
         /// The signed-in account the rest is about; never another account.
         account_id: Option<String>,
         eligible_until: Option<u64>,
         sync: SyncState,
-        standings: Option<Standings>,
+        /// The public board, the same for everyone: never per account.
+        public_standings: Option<PublicStandings>,
     },
 }
 
@@ -165,25 +177,27 @@ pub enum SyncState {
     KeptLocal,
 }
 
+/// `GET /v1/alpha/standings` as last fetched, for the build's season only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Standings {
+pub struct PublicStandings {
+    pub season: String,
     pub fetched_at: u64,
     pub softcore: Vec<Standing>,
     pub hardcore: Vec<Standing>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// One public row. No ownership: a character name says nothing about an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Standing {
     pub rank: u32,
     pub character: String,
     pub class: String,
     pub level: u32,
     pub fallen: bool,
-    pub mine: bool,
 }
 
-/// Eligibility, the service's active metadata and standings, in memory only and
-/// for one account.
+/// Eligibility and the service's active metadata, in memory only and for one
+/// account. The public board is not part of it.
 #[derive(Default, PartialEq)]
 struct Cache {
     account_id: Option<String>,
@@ -191,8 +205,6 @@ struct Cache {
     season: Option<String>,
     build: Option<String>,
     frozen: bool,
-    /// Always `season`'s boards.
-    standings: Option<Standings>,
 }
 
 impl Cache {
@@ -220,6 +232,7 @@ pub struct AlphaSync {
     /// Held for a whole Alpha launch, so two launches never pull and publish at once.
     launching: Mutex<()>,
     cache: Mutex<Cache>,
+    public: Mutex<Option<PublicStandings>>,
     settle: Duration,
     notify: Box<dyn Fn() + Send + Sync>,
 }
@@ -241,6 +254,7 @@ impl AlphaSync {
             lock: Mutex::new(()),
             launching: Mutex::new(()),
             cache: Mutex::new(Cache::default()),
+            public: Mutex::new(None),
             settle: Duration::from_secs(2),
             notify,
         }
@@ -270,6 +284,14 @@ impl AlphaSync {
     #[cfg(test)]
     fn expire_now(&self) {
         self.cache().eligible_until = Some(now().saturating_sub(1));
+    }
+
+    /// Ages the public board by `secs`, as if fetched that long ago.
+    #[cfg(test)]
+    fn age_public(&self, secs: u64) {
+        if let Some(b) = self.public.lock().unwrap().as_mut() {
+            b.fetched_at = b.fetched_at.saturating_sub(secs);
+        }
     }
 
     /// The Alpha launch gate: `None` while another Alpha launch runs.
@@ -395,12 +417,12 @@ impl AlphaSync {
     }
 
     /// Keeps `files` aside once (a pull is about to replace them) and marks the line.
-    fn keep_once(&self, id: &str, files: &Files) -> Result<(), LauncherError> {
-        let digest = content_digest(files);
+    fn keep_once(&self, id: &str, files: &Files, build: &str) -> Result<(), LauncherError> {
         let mut line = self.line(id)?.unwrap_or_default();
-        if !line.kept.contains(&digest) {
+        let key = kept_key(&content_digest(files), line.revision, build);
+        if !line.kept.contains(&key) {
             self.keep(id, files)?;
-            line.kept.push(digest);
+            line.kept.push(key);
         }
         line.kept_local = true;
         self.set_line(id, &line)
@@ -414,26 +436,30 @@ impl AlphaSync {
         if !self.available() {
             return LeagueStatus::Unavailable;
         }
-        let (season, eligible_until, standings, scope) = {
+        let (eligible_until, scope) = {
             let c = self.cache();
             match signed_in.filter(|me| c.current(me)) {
-                Some(_) => (
-                    c.season.clone(),
-                    c.eligible_until,
-                    c.standings.clone().filter(|_| !c.frozen),
-                    c.season.clone().zip(c.build.clone()),
-                ),
-                None => (None, None, None, None),
+                Some(_) => (c.eligible_until, c.season.clone().zip(c.build.clone())),
+                None => (None, None),
             }
         };
         let sync = signed_in.map_or(SyncState::None, |me| self.sync_of(me, scope));
         LeagueStatus::Available {
-            season,
+            season: self.season.clone(),
             account_id: signed_in.map(str::to_owned),
             eligible_until,
             sync,
-            standings,
+            public_standings: self.public_board(),
         }
+    }
+
+    /// The last public board while it is this build's season and fresh.
+    fn public_board(&self) -> Option<PublicStandings> {
+        let board = self.public.lock().unwrap_or_else(|e| e.into_inner());
+        board.clone().filter(|b| {
+            Some(b.season.as_str()) == self.season.as_deref()
+                && now() < b.fetched_at.saturating_add(PUBLIC_STALE)
+        })
     }
 
     /// Whether `u` may be sent now: the service confirmed its season and build
@@ -481,20 +507,9 @@ impl AlphaSync {
     fn update_cache(&self, f: impl FnOnce(&mut Cache)) {
         let changed = {
             let mut c = self.cache();
-            let before = (
-                c.account_id.clone(),
-                c.season.clone(),
-                c.frozen,
-                c.standings.clone(),
-            );
+            let before = (c.account_id.clone(), c.season.clone(), c.frozen);
             f(&mut c);
-            before
-                != (
-                    c.account_id.clone(),
-                    c.season.clone(),
-                    c.frozen,
-                    c.standings.clone(),
-                )
+            before != (c.account_id.clone(), c.season.clone(), c.frozen)
         };
         if changed {
             (self.notify)();
@@ -533,15 +548,11 @@ impl AlphaSync {
         }
     }
 
-    /// An `eligible` answer with the service's active metadata. Another season
-    /// or a freeze drops the boards.
+    /// An `eligible` answer with the service's active metadata.
     fn note_confirmed(&self, me: &str, access: &wire::Access) {
         self.update_cache(|c| {
             if c.account_id.as_deref() != Some(me) {
                 *c = Cache::default();
-            }
-            if c.season != access.season || access.frozen != Some(false) {
-                c.standings = None;
             }
             c.account_id = Some(me.to_owned());
             c.eligible_until = Some(now() + ELIGIBLE_FOR);
@@ -700,7 +711,7 @@ impl AlphaSync {
             return Ok(());
         };
         let digest = content_digest(&files);
-        if digest == line.content_digest || line.kept.contains(&digest) {
+        if digest == line.content_digest {
             return Ok(());
         }
         if files.is_empty() {
@@ -719,6 +730,9 @@ impl AlphaSync {
             Some(u) => u.base_revision,
             None => line.revision,
         };
+        if line.kept.contains(&kept_key(&digest, base, &profile.build)) {
+            return Ok(());
+        }
         let upload = Upload {
             account_id: profile.account_id.clone(),
             season: profile.season.clone(),
@@ -888,7 +902,7 @@ impl AlphaSync {
             let path = self.outbox(id, next);
             if let Some(u) = Self::read_json::<Upload>(&path)? {
                 self.keep(id, &decode_all(&u.files)?)?;
-                digests.push(u.content_digest);
+                digests.push(kept_key(&u.content_digest, u.base_revision, &u.build));
                 fs::remove_file(&path).map_err(|e| io_err("clearing the outbox", e))?;
             }
         }
@@ -1051,9 +1065,15 @@ impl AlphaSync {
                 || pending
                 || line
                     .as_ref()
-                    .is_some_and(|l| l.content_digest == digest || l.kept.contains(&digest));
+                    // A local copy of these bytes is already kept, whatever its base.
+                    .is_some_and(|l| {
+                        l.content_digest == digest
+                            || l.kept
+                                .iter()
+                                .any(|k| k.split('@').next() == Some(digest.as_str()))
+                    });
             if !known {
-                self.keep_once(&id, &local)?;
+                self.keep_once(&id, &local, &profile.build)?;
             }
             for name in local.keys() {
                 fs::remove_file(staged.join(name)).map_err(|e| io_err("staging", e))?;
@@ -1093,77 +1113,50 @@ impl AlphaSync {
         Self::write_json(&self.path(&["owner.json"]), owner)
     }
 
-    // ---- standings ----
+    // ---- access and the public board ----
 
-    /// Asks the service for `me`'s access and active season, then both of that
-    /// season's provisional boards, independent of any launch or local profile.
-    /// Own characters are marked only from this account's local profile of that
-    /// season. A refusal, outage, freeze, lost session or a board of another
-    /// season clears the rows (and emits); nothing stale survives a failure.
-    pub fn refresh_standings(&self, account: &Account) {
+    /// Refreshes the signed-in account's access and active season (no launch,
+    /// never a prompt); signed out clears the cache. Personal data only.
+    pub fn refresh_access(&self, account: &Account) {
         if !self.available() {
             return;
         }
-        let me = match account.status() {
-            crate::account::AccountStatus::SignedIn { account_id } => account_id,
-            _ => return self.forget(),
-        };
-        let Ok(Some(access)) = self.fetch_access(account, &me) else {
-            return;
-        };
-        let Some(season) = access.season.filter(|_| access.frozen == Some(false)) else {
-            return;
-        };
-        let drop_rows = || self.update_cache(|c| c.standings = None);
-        let mine: Vec<String> = match self.owner().ok().and_then(|o| o.current) {
-            Some(p) if p.account_id == me && p.season == season => saves::list(&self.live)
-                .unwrap_or_default()
-                .into_keys()
-                .filter_map(|n| n.strip_suffix(".d2s").map(str::to_owned))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let mut boards = Vec::new();
-        for mode in Mode::BOTH {
-            let route = format!("/v1/alpha/{season}/{}/standings", mode.as_str());
-            let reply = match account.send_as(&me, Method::Get, &route, None, Limit::Json) {
-                Ok(r) => r,
-                Err(_) => return self.forget(),
-            };
-            if reply.status == 403 {
-                return self.forget();
+        match account.status() {
+            crate::account::AccountStatus::SignedIn { account_id } => {
+                let _ = self.fetch_access(account, &account_id);
             }
-            let Some(rows) = (reply.status == 200)
-                .then(|| wire::standings(&reply.body, &season, mode, TOP))
-                .flatten()
-            else {
-                return drop_rows();
-            };
-            boards.push(
-                rows.into_iter()
-                    .map(|r| Standing {
-                        mine: mine.contains(&r.name),
-                        rank: r.rank,
-                        character: r.name,
-                        class: r.class,
-                        level: r.level,
-                        fallen: r.fallen,
-                    })
-                    .collect::<Vec<_>>(),
-            );
+            _ => self.forget(),
         }
-        let hardcore = boards.pop().unwrap_or_default();
-        let softcore = boards.pop().unwrap_or_default();
-        self.update_cache(|c| {
-            // Bound to the account and season they were fetched for.
-            if c.current(&me) && c.season.as_deref() == Some(season.as_str()) && !c.frozen {
-                c.standings = Some(Standings {
-                    fetched_at: now(),
-                    softcore,
-                    hardcore,
-                });
-            }
+    }
+
+    /// Fetches the public board without any credential, whoever is signed in
+    /// (or nobody), and keeps it only when it is this build's season, open and
+    /// provisional; any failure clears it. Emits when the board changes. Returns
+    /// how long to wait before the next fetch: [`PUBLIC_POLL`], or a longer
+    /// `Retry-After`.
+    pub fn refresh_public(&self, account: &Account) -> Duration {
+        let Some(season) = self.season.as_deref() else {
+            return Duration::from_secs(PUBLIC_POLL);
+        };
+        let (board, wait) = match account.public_standings() {
+            Ok(r) if r.status == 200 => (wire::public_standings(&r.body, season, TOP), None),
+            Ok(r) => (None, r.retry_after),
+            Err(_) => (None, None),
+        };
+        let board = board.map(|(softcore, hardcore)| PublicStandings {
+            season: season.to_owned(),
+            fetched_at: now(),
+            softcore,
+            hardcore,
         });
+        let changed = {
+            let mut cur = self.public.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *cur, board.clone()) != board
+        };
+        if changed {
+            (self.notify)();
+        }
+        Duration::from_secs(wait.map_or(PUBLIC_POLL, |w| w.clamp(PUBLIC_POLL, RETRY_MAX)))
     }
 }
 

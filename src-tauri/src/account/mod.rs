@@ -445,6 +445,7 @@ impl Account {
                     "/v1/auth/logout",
                     None,
                     Some(&json!({ "refresh_token": session.refresh_token })),
+                    REPLY_LIMIT,
                 );
                 return Err(err(ErrorCode::Cancelled, "sign-in cancelled"));
             }
@@ -669,6 +670,14 @@ impl Account {
         }
         let token = self.access_token(Some(&token), expect)?;
         service.call(method, path, Some(&token), body, limit)
+    }
+
+    /// `GET /v1/alpha/standings`, the one credential-free call (#329): the same
+    /// build-time service and trust roots, but no bearer, cookie, renewal or
+    /// sign-in state, so it works signed out and never touches the session.
+    pub fn public_standings(&self) -> Result<Reply, LauncherError> {
+        self.service()?
+            .call(Method::Get, "/v1/alpha/standings", None, None, REPLY_LIMIT)
     }
 
     /// The Alpha Tester role check. Never changes the global sign-in except when the

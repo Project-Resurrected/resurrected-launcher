@@ -17,6 +17,7 @@ pub(crate) struct Hit {
     pub(crate) method: String,
     pub(crate) path: String,
     pub(crate) auth: Option<String>,
+    pub(crate) cookie: Option<String>,
     pub(crate) body: Value,
 }
 
@@ -123,6 +124,7 @@ impl Mock {
                         method,
                         path,
                         auth: headers.get("authorization").cloned(),
+                        cookie: headers.get("cookie").cloned(),
                         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
                     };
                     hits.lock().unwrap().push(hit.clone());

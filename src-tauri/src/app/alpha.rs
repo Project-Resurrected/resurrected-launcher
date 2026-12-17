@@ -23,9 +23,9 @@ use crate::game::{launch, read_ahead};
 const HINT_POLL: Duration = Duration::from_secs(2);
 /// How often pending uploads are retried and crash leftovers recovered.
 const RETRY_POLL: Duration = Duration::from_secs(30);
-/// How often the signed-in account's access and standings are refreshed; well
-/// inside the 300 s an `eligible` answer counts.
-const STANDINGS_POLL: Duration = Duration::from_secs(120);
+/// How often the signed-in account's access is refreshed; well inside the 300 s
+/// an `eligible` answer counts.
+const ACCESS_POLL: Duration = Duration::from_secs(120);
 /// How often the background loop notices a sign-in, sign-out, switch or expiry.
 const ACCOUNT_POLL: Duration = Duration::from_secs(5);
 
@@ -236,27 +236,33 @@ impl Launcher {
                 };
                 if sync.capture(Some(&|| still(&live))).is_ok() {
                     sync.flush(&account);
-                    sync.refresh_standings(&account);
+                    sync.refresh_access(&account);
                 }
             }
         });
     }
 
-    /// Background loop, until exit: on startup, sign-in, an account switch and
-    /// every [`STANDINGS_POLL`], refreshes the signed-in account's access and
-    /// standings (no launch needed, never a prompt); clears them at once on
-    /// sign-out, a switch or expiry. Every [`RETRY_POLL`], with no game under the
-    /// selected root and no exit watch running, recovers what a crash or tray quit
-    /// left and uploads due progress of the signed-in account.
+    /// Background loop, until exit: on startup and every
+    /// [`PUBLIC_POLL`](crate::alpha::sync::PUBLIC_POLL) (longer after a
+    /// `Retry-After`), fetches the public board without credentials, signed in or
+    /// not, whatever the Play mode. On sign-in, an account switch and every
+    /// [`ACCESS_POLL`], refreshes the signed-in account's access (no launch
+    /// needed, never a prompt); clears it at once on sign-out, a switch or
+    /// expiry. Every [`RETRY_POLL`], with no game under the selected root and no
+    /// exit watch running, recovers what a crash or tray quit left and uploads
+    /// due progress of the signed-in account.
     pub fn run_alpha_sync(self: &Arc<Self>, account: Arc<Account>, sync: Arc<AlphaSync>) {
         if !sync.available() {
             return;
         }
         let launcher = Arc::clone(self);
         std::thread::spawn(move || {
-            let (mut seen, mut next_refresh, mut next_retry) =
-                (None, Instant::now(), Instant::now());
+            let (mut seen, mut next_refresh, mut next_retry, mut next_public) =
+                (None, Instant::now(), Instant::now(), Instant::now());
             loop {
+                if Instant::now() >= next_public {
+                    next_public = Instant::now() + sync.refresh_public(&account);
+                }
                 let me = signed_in(&account).ok();
                 sync.forget_unless(me.as_deref());
                 if me != seen {
@@ -264,8 +270,8 @@ impl Launcher {
                     next_refresh = Instant::now();
                 }
                 if me.is_some() && Instant::now() >= next_refresh {
-                    sync.refresh_standings(&account);
-                    next_refresh = Instant::now() + STANDINGS_POLL;
+                    sync.refresh_access(&account);
+                    next_refresh = Instant::now() + ACCESS_POLL;
                 }
                 if Instant::now() >= next_retry {
                     {
@@ -303,13 +309,14 @@ fn after_alpha_exit(
             // Process exit is the final departure: settle, queue, upload.
             let _ = sync.capture(None);
             sync.flush(&account);
-            sync.refresh_standings(&account);
+            sync.refresh_access(&account);
         }
     })
 }
 
 /// `get_alpha_league_status` (#330, not registered yet): local only, no network,
-/// no access check; another account sees no progress or standings.
+/// no access check; another account sees no progress. The public board is the
+/// same for everyone, signed out included.
 #[tauri::command]
 pub fn get_alpha_league_status(
     account: State<'_, Arc<Account>>,

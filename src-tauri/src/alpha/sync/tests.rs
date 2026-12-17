@@ -31,6 +31,7 @@ struct League {
     eligible: HashSet<String>,
     /// (method + " " + path prefix, answer) used once, before the real handler.
     forced: Vec<(String, Answer)>,
+    /// The public board's rows, both modes.
     rows: Vec<Value>,
     /// A single-season service: its season, and every other season's route is
     /// 404 (`None`: any season, access says `S1`).
@@ -38,7 +39,7 @@ struct League {
     /// The build access confirms (`None`: `BUILD`).
     build: Option<String>,
     frozen: bool,
-    /// Boards answer this season instead of the route's.
+    /// The public board answers this season instead of the active one.
     board_season: Option<String>,
 }
 
@@ -63,6 +64,18 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
         .position(|(p, _)| key.starts_with(p.as_str()))
     {
         return l.forced.remove(i).1;
+    }
+    if hit.path == "/v1/alpha/standings" {
+        // Like the service: no credential read, the same answer for every viewer.
+        let season = l
+            .board_season
+            .clone()
+            .or_else(|| l.active.clone())
+            .unwrap_or_else(|| S1.into());
+        let rows = if l.frozen { vec![] } else { l.rows.clone() };
+        let body = json!({"season": season, "frozen": l.frozen, "status": "provisional",
+            "softcore": rows, "hardcore": rows});
+        return Answer::new(200, body.to_string());
     }
     if hit.path == "/v1/auth/refresh" {
         let rt = hit.body["refresh_token"].as_str().unwrap_or("");
@@ -145,12 +158,6 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
                 json!({"revision": n, "request_id": rid, "digest": digest, "content_digest": c});
             l.receipts.insert(rid, (base, c, receipt.clone()));
             Answer::new(200, receipt.to_string())
-        }
-        ("GET", "standings") => {
-            let season = l.board_season.clone().unwrap_or(season);
-            let body =
-                json!({"season": season, "mode": mode, "status": "provisional", "rows": l.rows});
-            Answer::new(200, body.to_string())
         }
         _ => Answer::new(404, r#"{"error":"not_found"}"#),
     }
@@ -441,6 +448,7 @@ fn a_lost_receipt_is_retried_with_the_identical_request_only() {
             method: "PUT".into(),
             path: "/v1/alpha/s1/softcore/snapshot".into(),
             auth: Some("Bearer at-a".into()),
+            cookie: None,
             body: first.clone(),
         },
     );
@@ -549,6 +557,75 @@ fn a_conflict_keeps_both_copies_and_never_resends() {
 }
 
 #[test]
+fn a_kept_conflict_copy_never_blocks_the_same_bytes_played_on_a_newer_base() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    let soft = |tag| Files::from_iter(session(tag).into_iter().map(|(n, b)| (n.to_owned(), b)));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    // Another PC commits revision 2 first; this PC's session on revision 1 conflicts.
+    w.league
+        .lock()
+        .unwrap()
+        .lines
+        .get_mut(&("a".into(), S1.into(), "softcore".into()))
+        .unwrap()
+        .push(Rev {
+            content_digest: content_digest(&soft(2)),
+            digest: rev_digest(2, "x"),
+            files: soft(2),
+        });
+    w.play(&session(1));
+    sync.capture(None).unwrap();
+    sync.flush(&a);
+    let stale = w.puts()[0].body.clone();
+    assert_eq!(stale["base_revision"], 1);
+    assert_eq!(sync_state(&sync, "a"), SyncState::KeptLocal);
+    // Restore the newer head, then a genuinely new session ends on identical bytes.
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    assert_eq!(
+        saves::read_mode(&w.live(), Mode::Softcore).unwrap(),
+        soft(2)
+    );
+    w.play(&session(1));
+    sync.capture(None).unwrap();
+    sync.flush(&a);
+    let puts = w.puts();
+    assert_eq!(puts.len(), 2, "the new capture uploads");
+    let new = &puts[1].body;
+    assert_eq!(new["base_revision"], 2, "on the restored base");
+    assert_eq!(
+        new["content_digest"], stale["content_digest"],
+        "identical bytes"
+    );
+    assert_ne!(new["request_id"], stale["request_id"]);
+    let server = w.server("a", "softcore");
+    assert_eq!(server.len(), 3);
+    assert_eq!(server[2].files, soft(1));
+    assert!(matches!(
+        sync_state(&sync, "a"),
+        SyncState::Committed { .. }
+    ));
+    // The rejected request stays parked as it was: kept once, never resent or rebased.
+    sync.flush(&a);
+    let puts = w.puts();
+    assert_eq!(puts.len(), 2);
+    assert!(puts
+        .iter()
+        .filter(|h| h.body["request_id"] == stale["request_id"])
+        .all(|h| h.body["base_revision"] == 1));
+    let kept: Vec<_> = fs::read_dir(w.dir.path().join("data/kept"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        saves::read_mode(&kept[0].path(), Mode::Softcore).unwrap(),
+        soft(1)
+    );
+    assert_eq!(w.outbox_len(), 0);
+}
+
+#[test]
 fn role_loss_keeps_pending_progress_and_refuses_alpha() {
     let w = World::new();
     let (sync, a) = (w.sync(), w.account("a"));
@@ -614,12 +691,12 @@ fn another_account_never_sends_sees_or_inherits_progress() {
         LeagueStatus::Available {
             account_id,
             sync,
-            standings,
+            public_standings,
             ..
         } => {
             assert_eq!(account_id.as_deref(), Some("b"), "never A's id");
             assert_eq!(sync, SyncState::None);
-            assert_eq!(standings, None);
+            assert_eq!(public_standings, None, "no board fetched yet");
         }
         s => panic!("{s:?}"),
     }
@@ -832,13 +909,30 @@ fn the_departure_hint_must_be_this_runs() {
     );
 }
 
-fn shown(sync: &AlphaSync, me: Option<&str>) -> (Option<String>, Option<Standings>) {
+fn board(sync: &AlphaSync, me: Option<&str>) -> Option<PublicStandings> {
     match sync.status(me) {
         LeagueStatus::Available {
-            season, standings, ..
-        } => (season, standings),
+            public_standings, ..
+        } => public_standings,
         LeagueStatus::Unavailable => panic!("unavailable"),
     }
+}
+
+fn eligible(sync: &AlphaSync, me: &str) -> bool {
+    matches!(
+        sync.status(Some(me)),
+        LeagueStatus::Available {
+            eligible_until: Some(_),
+            ..
+        }
+    )
+}
+
+fn rows() -> Vec<Value> {
+    vec![
+        json!({"rank": 1, "character": "Amazona", "class": "Amazon", "level": 9, "fallen": false}),
+        json!({"rank": 2, "character": "Dead", "class": "Necromancer", "level": 3, "fallen": true}),
+    ]
 }
 
 impl World {
@@ -856,69 +950,186 @@ impl World {
 }
 
 #[test]
-fn boards_show_before_any_play_and_mark_only_matching_local_progress() {
+fn the_public_board_needs_no_account_and_is_the_same_for_everyone() {
     let w = World::new();
-    let (sync, a) = (w.sync(), w.account("a"));
-    w.set(|l| {
-        l.rows = vec![
-            json!({"rank": 1, "name": "Amazona", "class": "Amazon", "level": 9, "experience": 9, "fallen": false}),
-            json!({"rank": 2, "name": "Dead", "class": "Necromancer", "level": 3, "experience": 3, "fallen": true}),
-        ]
-    });
-    // Signed in and eligible, Standard selected, never launched Alpha: no profile.
-    assert_eq!(
-        shown(&sync, Some("a")),
-        (None, None),
-        "nothing before a refresh"
+    let sync = w.sync();
+    w.set(|l| l.rows = rows());
+    let nobody = Account::new(
+        Some(w.mock.service()),
+        Box::new(Memory::default()),
+        Box::new(|_| Ok(())),
     );
-    sync.refresh_standings(&a);
-    let (season, Some(s)) = shown(&sync, Some("a")) else {
-        panic!("boards without a launch")
+    assert_eq!(board(&sync, None), None, "nothing before a fetch");
+    let n = w.notes();
+    assert_eq!(
+        sync.refresh_public(&nobody),
+        Duration::from_secs(PUBLIC_POLL)
+    );
+    assert!(w.notes() > n, "a new board emits");
+    let LeagueStatus::Available {
+        season,
+        account_id,
+        eligible_until,
+        sync: st,
+        public_standings: Some(b),
+    } = sync.status(None)
+    else {
+        panic!("a board while signed out")
     };
-    assert_eq!(season.as_deref(), Some(S1));
-    assert!(s.softcore[1].fallen && s.softcore.iter().all(|r| !r.mine));
-    assert_eq!(sync_state(&sync, "a"), SyncState::None);
-    assert!(!w.live().exists(), "no save folder made");
-    assert!(w.mock.hits_all().is_empty(), "no upload");
-    // After a play, own characters of this season are marked.
+    assert_eq!(
+        (season.as_deref(), account_id, eligible_until, st),
+        (Some(S1), None, None, SyncState::None)
+    );
+    assert_eq!(b.season, S1);
+    assert_eq!((b.softcore.len(), b.hardcore.len()), (2, 2));
+    assert!(b.softcore[1].fallen && b.hardcore[1].fallen);
+    // No credential of any kind, no renewal, no role check, no save folder.
+    let hits = w.mock.hits("/v1/alpha/standings");
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].auth.is_none() && hits[0].cookie.is_none());
+    assert!(w.mock.hits("/v1/auth/refresh").is_empty());
+    assert!(w.mock.hits("/v1/alpha/access").is_empty());
+    assert!(!w.live().exists());
+    // Signed in but denied, before any play: the same board, still sent without a bearer.
+    w.set(|l| {
+        l.eligible.remove("a");
+    });
+    let a = w.account("a");
+    sync.refresh_access(&a);
+    sync.refresh_public(&a);
+    assert!(!eligible(&sync, "a"));
+    assert!(w
+        .mock
+        .hits("/v1/alpha/standings")
+        .iter()
+        .all(|h| h.auth.is_none() && h.cookie.is_none()));
+    let denied = board(&sync, Some("a")).expect("denied still sees the board");
+    assert_eq!(
+        (&denied.softcore, &denied.hardcore),
+        (&b.softcore, &b.hardcore)
+    );
+    // A plays "Amazona", a name on the board: still no ownership, and every
+    // viewer gets the same rows.
+    w.set(|l| {
+        l.eligible.insert("a".into());
+    });
     w.launch(&sync, &a, "a", BUILD).unwrap();
     w.play(&session(1));
-    sync.refresh_standings(&a);
-    let (_, Some(s)) = shown(&sync, Some("a")) else {
-        panic!()
-    };
-    assert!(s.softcore[0].mine && !s.softcore[1].mine);
-    // B on the same PC sees the boards, never A's characters or id.
-    let b = w.account("b");
-    sync.refresh_standings(&b);
-    let LeagueStatus::Available {
-        account_id,
-        standings: Some(s),
-        sync: st,
-        ..
-    } = sync.status(Some("b"))
-    else {
-        panic!()
-    };
-    assert_eq!(account_id.as_deref(), Some("b"));
-    assert!(s.softcore.iter().all(|r| !r.mine) && st == SyncState::None);
-    assert_eq!(
-        shown(&sync, Some("a")),
-        (None, None),
-        "A's view needs A's answer"
-    );
+    sync.capture(None).unwrap();
+    sync.flush(&a);
+    sync.refresh_public(&a);
+    let views =
+        [None, Some("a"), Some("b")].map(|me| board(&sync, me).map(|p| (p.softcore, p.hardcore)));
+    assert!(views[0].is_some() && views.iter().all(|v| v == &views[0]));
+    let text = serde_json::to_string(&sync.status(Some("a"))).unwrap();
+    assert!(text.contains("\"public_standings\"") && !text.contains("mine"));
+    let row = serde_json::to_value(&board(&sync, Some("a")).unwrap().softcore[0]).unwrap();
+    let mut keys: Vec<_> = row.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["character", "class", "fallen", "level", "rank"]);
+    // B on this PC sees the board, never A's progress.
+    assert_eq!(sync_state(&sync, "b"), SyncState::None);
 }
 
 #[test]
-fn every_loss_of_access_or_season_clears_the_boards_and_emits() {
+fn the_public_board_drops_on_any_doubt_and_honours_retry_after() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.set(|l| l.rows = rows());
+    let fresh = |sync: &AlphaSync| {
+        assert_eq!(sync.refresh_public(&a), Duration::from_secs(PUBLIC_POLL));
+        assert!(board(sync, None).is_some());
+    };
+    let dropped = |sync: &AlphaSync, why: &str| {
+        let n = w.notes();
+        let wait = sync.refresh_public(&a);
+        assert_eq!(board(sync, None), None, "{why}");
+        assert!(w.notes() > n, "{why} emits");
+        wait
+    };
+    // A Retry-After only lengthens the wait, up to RETRY_MAX.
+    for (hint, wait) in [
+        (Some(200), 200),
+        (Some(5), PUBLIC_POLL),
+        (Some(9999), RETRY_MAX),
+        (None, PUBLIC_POLL),
+    ] {
+        fresh(&sync);
+        w.force(
+            "GET /v1/alpha/standings",
+            Answer {
+                retry_after: hint,
+                ..Answer::new(429, "{}")
+            },
+        );
+        assert_eq!(dropped(&sync, "rate limit"), Duration::from_secs(wait));
+    }
+    for (why, answer) in [
+        ("outage", Answer::new(500, "{}")),
+        ("malformed", Answer::new(200, r#"{"season":"s1"}"#)),
+        (
+            "not provisional",
+            Answer::new(
+                200,
+                json!({"season": S1, "frozen": false, "status": "final",
+                    "softcore": [], "hardcore": []})
+                .to_string(),
+            ),
+        ),
+    ] {
+        fresh(&sync);
+        w.force("GET /v1/alpha/standings", answer);
+        dropped(&sync, why);
+    }
+    fresh(&sync);
+    w.set(|l| l.frozen = true);
+    dropped(&sync, "freeze");
+    w.set(|l| l.frozen = false);
+    fresh(&sync);
+    w.set(|l| l.board_season = Some("s0".into()));
+    dropped(&sync, "an old season");
+    // Rollover: the service moves to s2. An s1 build never shows it as its own;
+    // an s2 build does.
+    w.set(|l| l.board_season = None);
+    fresh(&sync);
+    w.set(|l| l.active = Some("s2".into()));
+    dropped(&sync, "another season than this build's");
+    let s2 = w.sync_for("s2");
+    s2.refresh_public(&a);
+    assert_eq!(board(&s2, None).map(|b| b.season).as_deref(), Some("s2"));
+    w.set(|l| l.active = None);
+    // A stale board is hidden at once, without a fetch.
+    fresh(&sync);
+    sync.age_public(PUBLIC_STALE);
+    assert_eq!(board(&sync, None), None, "stale");
+    // Eligibility, its expiry, a sign-out or a switch never touch the public board.
+    fresh(&sync);
+    sync.refresh_access(&a);
+    assert!(eligible(&sync, "a"));
+    sync.expire_now();
+    sync.forget_unless(Some("a"));
+    sync.forget_unless(None);
+    sync.forget_unless(Some("b"));
+    assert!(!eligible(&sync, "a"));
+    assert!(board(&sync, Some("a")).is_some() && board(&sync, None).is_some());
+    // The getter never calls the service.
+    let hits = w.mock.hits("/v1/alpha/standings").len();
+    for me in [None, Some("a"), Some("b")] {
+        sync.status(me);
+    }
+    assert_eq!(w.mock.hits("/v1/alpha/standings").len(), hits);
+}
+
+#[test]
+fn every_loss_of_access_clears_eligibility_and_emits() {
     let w = World::new();
     let (sync, a) = (w.sync(), w.account("a"));
     let fresh = |sync: &AlphaSync| {
-        sync.refresh_standings(&a);
-        assert!(shown(sync, Some("a")).1.is_some());
+        sync.refresh_access(&a);
+        assert!(eligible(sync, "a"));
     };
     let cleared = |sync: &AlphaSync, before: usize, why: &str| {
-        assert_eq!(shown(sync, Some("a")).1, None, "{why}");
+        assert!(!eligible(sync, "a"), "{why}");
         assert!(w.notes() > before, "{why} emits");
     };
     // Switch, sign-out and expiry (the background loop's forget_unless).
@@ -933,20 +1144,16 @@ fn every_loss_of_access_or_season_clears_the_boards_and_emits() {
     sync.forget_unless(Some("a"));
     assert_eq!(w.notes(), n, "still current: nothing happens");
     sync.expire_now();
-    assert_eq!(
-        shown(&sync, Some("a")),
-        (None, None),
-        "the getter hides it at once"
-    );
+    assert!(!eligible(&sync, "a"), "the getter hides it at once");
     sync.forget_unless(Some("a"));
     cleared(&sync, n, "expiry");
-    // Role loss, outage, a lost board, a freeze.
+    // Role loss and an outage.
     fresh(&sync);
     let n = w.notes();
     w.set(|l| {
         l.eligible.remove("a");
     });
-    sync.refresh_standings(&a);
+    sync.refresh_access(&a);
     cleared(&sync, n, "role loss");
     w.set(|l| {
         l.eligible.insert("a".into());
@@ -954,34 +1161,8 @@ fn every_loss_of_access_or_season_clears_the_boards_and_emits() {
     fresh(&sync);
     let n = w.notes();
     w.force("GET /v1/alpha/access", Answer::new(503, "{}"));
-    sync.refresh_standings(&a);
+    sync.refresh_access(&a);
     cleared(&sync, n, "outage");
-    fresh(&sync);
-    let n = w.notes();
-    w.force(
-        "GET /v1/alpha/s1/hardcore/standings",
-        Answer::new(500, "{}"),
-    );
-    sync.refresh_standings(&a);
-    cleared(&sync, n, "a failed board");
-    fresh(&sync);
-    let n = w.notes();
-    w.set(|l| l.board_season = Some("s0".into()));
-    sync.refresh_standings(&a);
-    cleared(&sync, n, "a board of another season");
-    w.set(|l| l.board_season = None);
-    fresh(&sync);
-    let n = w.notes();
-    w.set(|l| l.frozen = true);
-    sync.refresh_standings(&a);
-    cleared(&sync, n, "freeze");
-    w.set(|l| l.frozen = false);
-    // The service moves to s2: its season and its boards, nothing of s1's.
-    fresh(&sync);
-    w.set(|l| l.active = Some("s2".into()));
-    sync.refresh_standings(&a);
-    assert_eq!(shown(&sync, Some("a")).0.as_deref(), Some("s2"));
-    assert!(w.mock.hits("/v1/alpha/s2/softcore/standings").len() == 1);
     // The getter never calls the service.
     let hits = w.mock.hits("/v1/alpha/access").len();
     for _ in 0..3 {
