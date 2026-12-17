@@ -14,7 +14,7 @@ The launcher follows the project identity service's HTTPS contract (`POST /v1/au
 4. Accept one `GET /callback` whose `state` equals the one `start` returned. Wrong or missing state gets 400 and other paths 404; neither ends the wait, so a stray local request cannot cancel a sign-in. `error=access_denied` is a decline. The reply page has no links or scripts and sends `Referrer-Policy: no-referrer`. The listener closes after that one request.
 5. `exchange` the code with the same state and the verifier.
 
-A sign-in ends after 10 minutes (the service's state lifetime) or when `cancel_sign_in` is called. Declined, cancelled and timed out all reject with `cancelled`.
+A sign-in ends after 10 minutes (the service's state lifetime) or when `cancel_sign_in` is called. Declined, cancelled and timed out all reject with `cancelled`. A cancel or `sign_out` that lands while the final exchange is in flight wins (#328): the cancel flag is checked again under the sign-in lock before the session is stored, the late tokens are never stored and are ended at the service best-effort, and `sign_out` cancels any open sign-in first.
 
 ## Session
 
@@ -28,7 +28,7 @@ A sign-in ends after 10 minutes (the service's state lifetime) or when `cancel_s
 
 `get_alpha_access` asks `GET /v1/alpha/access` and answers `eligible`, `not_eligible`, `signed_out` or `unavailable` (with `retry_after` from a 503). Callers deny Alpha on anything but `eligible`. Not being eligible, or an outage, never signs out.
 
-## Commands (for #328)
+## Commands (UI: [alpha-play-ui.md](alpha-play-ui.md), #328)
 
 | Command | Returns |
 |---|---|

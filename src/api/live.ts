@@ -39,6 +39,17 @@ export function createLiveApi() {
     openCommunityPage: ipc.openCommunityPage,
     openSocialLink: ipc.openSocialLink,
 
+    getAccountStatus: ipc.getAccountStatus,
+    signIn: ipc.signIn,
+    cancelSignIn: ipc.cancelSignIn,
+    signOut: ipc.signOut,
+    getAlphaAccess: ipc.getAlphaAccess,
+
+    // shortcut: #329 has no native commands yet, so Alpha fails closed here; wire ipc when it lands.
+    getAlphaLeagueStatus: () => Promise.resolve({ state: "unavailable" } as const),
+    playAlpha: () =>
+      Promise.reject({ code: "launch_failed", message: "Alpha League play isn't available in this launcher build." } satisfies ipc.LauncherError),
+
     onStateChanged: ipc.onStateChanged,
     onProgress: ipc.onProgress,
     onOutcome: ipc.onOutcome,

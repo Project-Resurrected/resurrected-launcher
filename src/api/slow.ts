@@ -10,6 +10,10 @@ export const SLOW_CALLS = [
   "refreshCatalog",
   "openFolder",
   "openLoaderDownloadPage",
+  "signIn",
+  "signOut",
+  "getAlphaAccess",
+  "playAlpha",
 ] as const satisfies readonly (keyof LauncherApi)[];
 
 /** Dev fixtures only: answers each click-driven call `ms` later, so pending states stay visible. */

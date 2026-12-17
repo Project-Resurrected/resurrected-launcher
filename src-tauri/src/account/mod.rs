@@ -435,7 +435,21 @@ impl Account {
             pending.insert(Arc::new(AtomicBool::new(false))).clone()
         };
         let result = self.run_sign_in(service, &cancel).and_then(|session| {
+            // Checked and stored under the pending lock, so a cancel or sign-out that
+            // lands during the exchange is never undone by the late answer (#328).
+            let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if cancel.load(Ordering::SeqCst) {
+                drop(pending);
+                let _ = service.call(
+                    Method::Post,
+                    "/v1/auth/logout",
+                    None,
+                    Some(&json!({ "refresh_token": session.refresh_token })),
+                );
+                return Err(err(ErrorCode::Cancelled, "sign-in cancelled"));
+            }
             if self.store.save(&session.stored()).is_err() {
+                drop(pending);
                 // An unsealed session would be lost on exit anyway; end it at the service.
                 let _ = service.call(
                     Method::Post,
@@ -450,6 +464,7 @@ impl Account {
                 ));
             }
             *self.session() = Some(session);
+            drop(pending);
             Ok(())
         });
         // Cleared only now, so no second sign-in starts before this one is stored.
@@ -518,6 +533,8 @@ impl Account {
     /// Device-local sign-out: forgets this device's session at once, then tells the
     /// service best-effort. Other devices keep theirs; an outage does not block it.
     pub fn sign_out(&self) -> Result<AccountStatus, LauncherError> {
+        // An open sign-in ends too, so its late answer cannot sign this device back in.
+        self.cancel_sign_in();
         let session = self.session().take();
         let cleared = self.store.clear();
         if let (Some(session), Ok(service)) = (session, self.service()) {

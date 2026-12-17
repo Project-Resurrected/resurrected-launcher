@@ -40,6 +40,23 @@ describe("live adapter", () => {
     ]);
   });
 
+  it("passes account commands through and keeps Alpha play closed without calling native code (#328)", async () => {
+    const live = createLiveApi();
+    invoke.mockResolvedValue(reply({ state: "signed_out" }));
+    expect(await live.getAccountStatus()).toEqual({ state: "signed_out" });
+    await live.signIn();
+    await live.signOut();
+    invoke.mockResolvedValue(reply(true));
+    expect(await live.cancelSignIn()).toBe(true);
+    invoke.mockResolvedValue(reply({ status: "eligible" }));
+    await live.getAlphaAccess();
+    expect(invoke.mock.calls.map((c) => c[0])).toEqual(["get_account_status", "sign_in", "sign_out", "cancel_sign_in", "get_alpha_access"]);
+    invoke.mockClear();
+    expect(await live.getAlphaLeagueStatus()).toEqual({ state: "unavailable" });
+    await expect(live.playAlpha()).rejects.toMatchObject({ code: "launch_failed" });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("unwraps Versioned replies and subscribes to the native events", async () => {
     const live = createLiveApi();
     invoke.mockResolvedValue(reply("rolled_back"));

@@ -139,6 +139,59 @@
   gap: 6px;
 }
 
+/* The optional Sign in (#328) sits directly above Settings and takes the push down from it.
+   Every state is one 50px row, so signing in or out never moves Settings. */
+.sidebar .account {
+  margin-top: auto;
+  min-height: 50px;
+}
+
+.sidebar .account + .settings {
+  margin-top: 0;
+}
+
+.sidebar div.account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 24px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.account-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.account-action {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+
+.account-action[aria-disabled="true"] {
+  color: var(--muted);
+  cursor: default;
+}
+
+.person {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
 .social {
   display: flex;
   gap: 12px;
