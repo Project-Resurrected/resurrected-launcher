@@ -114,6 +114,9 @@ impl Launcher {
             ));
         }
         let run = random_hex()?;
+        // The sync lock before the account's (#337): an upload holds sync, then
+        // takes session to send; the reverse order here could deadlock with it.
+        let handoff = sync.handoff();
         // The pull ran unlocked, so the account may have changed since (#330): the
         // profile is published and the game spawned only while the pulling account
         // is still signed in, and no sign-out or switch lands until both are done.
@@ -121,7 +124,8 @@ impl Launcher {
             // Again under the lock, right before the save folder is replaced: a game
             // (or a Play in its loader hand-off) may have started since the pull.
             self.refuse_running_game(&root)?;
-            sync.publish(&pulled)?;
+            // Refuses if a capture or upload since the pull made it stale.
+            handoff.publish(&pulled)?;
             let env = [("PD2R_ALPHA_RUN".to_owned(), run.clone())];
             launch::play_env(
                 &location,
@@ -135,6 +139,7 @@ impl Launcher {
                 _ => e,
             })
         })?;
+        drop(handoff);
         let alive = Arc::new(AtomicBool::new(true));
         let after_exit = after_alpha_exit(Arc::clone(sync), Arc::clone(account), alive.clone());
         let mut tracked = Tracked {

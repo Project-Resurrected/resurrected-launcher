@@ -338,6 +338,114 @@ fn an_account_change_during_the_pull_publishes_and_launches_nothing() {
     }
 }
 
+impl Rig {
+    /// A's first session, played, exited and committed (server revision 2).
+    fn first_session(&self) {
+        self.play().unwrap();
+        self.world.play(&session(1));
+        self.host.processes.lock().unwrap().clear();
+        wait_until("the first session", || {
+            self.world.server("a", "softcore").len() == 2
+                && self.launcher.exit_watches.load(Ordering::SeqCst) == 0
+        });
+        self.host.spawned.lock().unwrap().clear();
+    }
+
+    fn play_in_background(&self) -> std::thread::JoinHandle<Result<RunningGame, LauncherError>> {
+        let (launcher, account, sync) = (
+            self.launcher.clone(),
+            self.account.clone(),
+            self.sync.clone(),
+        );
+        let app = self.app.handle().clone();
+        std::thread::spawn(move || launcher.play_alpha(&app, &account, &sync))
+    }
+}
+
+/// #337: an upload in flight (holding the sync lock, about to need the session)
+/// while a new Play reaches its handoff never deadlocks: the Play waits for sync
+/// before any account lock, so a sign-out lands at once. Signed in, the upload
+/// that committed after the pull makes the pulled bytes stale and the Play
+/// refuses; nothing is overwritten and the next Play gets the new progress.
+#[test]
+fn an_upload_overlapping_the_handoff_neither_deadlocks_nor_publishes_stale_bytes() {
+    for sign_out in [true, false] {
+        let r = rig();
+        r.first_session();
+        let (pulled, release_pull) = r.world.hold("/v1/alpha/s1/hardcore/launch");
+        let play = r.play_in_background();
+        pulled.recv_timeout(Duration::from_secs(30)).unwrap();
+        // After the pull: the game's late save is captured and starts uploading.
+        r.world.play(&session(2));
+        r.sync.capture(None).unwrap();
+        let (sending, release_put) = r.world.hold("/v1/alpha/s1/softcore/snapshot");
+        let flush = {
+            let (sync, account) = (r.sync.clone(), r.account.clone());
+            std::thread::spawn(move || sync.flush(&account))
+        };
+        sending.recv_timeout(Duration::from_secs(30)).unwrap();
+        release_pull.send(()).unwrap();
+        // Let the Play reach the handoff and wait there on the upload's sync lock.
+        std::thread::sleep(Duration::from_millis(300));
+        if sign_out {
+            let (done, signed_out) = std::sync::mpsc::channel();
+            let account = r.account.clone();
+            std::thread::spawn(move || done.send(account.sign_out().is_ok()).unwrap());
+            let landed = signed_out.recv_timeout(Duration::from_secs(10));
+            release_put.send(()).unwrap();
+            assert_eq!(landed, Ok(true), "the sign-out never waits on the handoff");
+        } else {
+            release_put.send(()).unwrap();
+        }
+        assert!(!flush.join().unwrap(), "the upload committed");
+        assert_eq!(r.world.server("a", "softcore").len(), 3);
+        let live = snapshot(&r.world.live());
+        let e = play.join().unwrap().unwrap_err();
+        let want = if sign_out {
+            ErrorCode::NotSignedIn
+        } else {
+            ErrorCode::AccountUnavailable
+        };
+        assert_eq!(e.code, want, "sign_out: {sign_out}");
+        assert!(
+            r.host.spawned.lock().unwrap().is_empty(),
+            "nothing launched"
+        );
+        assert_eq!(snapshot(&r.world.live()), live, "nothing published");
+        if !sign_out {
+            // The retry pulls the committed revision: the late save is what plays.
+            r.play().unwrap();
+            assert_eq!(snapshot(&r.world.live()), live);
+        }
+    }
+}
+
+/// #337: a save written after the pull and never captured (an exit capture
+/// still settling) is not overwritten by the pulled bytes: the handoff settles
+/// it under the lock, finds it pending and refuses until it uploads.
+#[test]
+fn a_late_local_save_after_the_pull_is_never_overwritten() {
+    let r = rig();
+    r.first_session();
+    let (pulled, release) = r.world.hold("/v1/alpha/s1/hardcore/launch");
+    let play = r.play_in_background();
+    pulled.recv_timeout(Duration::from_secs(30)).unwrap();
+    r.world.play(&session(2));
+    let live = snapshot(&r.world.live());
+    release.send(()).unwrap();
+    let e = play.join().unwrap().unwrap_err();
+    assert_eq!(e.code, ErrorCode::AccountUnavailable);
+    assert!(
+        r.host.spawned.lock().unwrap().is_empty(),
+        "nothing launched"
+    );
+    assert_eq!(snapshot(&r.world.live()), live, "the late save stays");
+    // The next Play uploads it first, then plays it.
+    r.play().unwrap();
+    assert_eq!(r.world.server("a", "softcore").len(), 3);
+    assert_eq!(snapshot(&r.world.live()), live);
+}
+
 /// Calls `cmd` the way the webview does, through the registered handler and the
 /// capability ACL, with this rig's launcher, account and sync managed.
 fn invoke(
