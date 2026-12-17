@@ -21,8 +21,16 @@ A sign-in ends after 10 minutes (the service's state lifetime) or when `cancel_s
 - **At rest**: only `{account_id, refresh_token}`, sealed with Windows DPAPI for the current user (`CRYPTPROTECT_UI_FORBIDDEN`, purpose entropy) in `<app local data>/account/session.bin`, written by temp file and rename. DPAPI's MAC refuses tampered bytes; an unreadable file counts as signed out.
 - **In memory**: the access token and its expiry. It is renewed 60 seconds before it ends, when missing (after a restart), or once when the service answers 401.
 - **Rotation**: every refresh stores the newest refresh token before it is used again. Renewal holds the session lock across the request, so concurrent callers share one rotation and never present a retired token.
-- **Sign-out** is device-local: the session is forgotten and the file removed first, then `logout` is sent best-effort. An outage does not block it; other devices stay signed in.
+- **Sign-out** is device-local and makes no network call: the session is forgotten at once and `logout` is queued (below). An outage does not block it; other devices stay signed in.
 - **Losing the session**: only a refused refresh (400/401/403: revoked, replaced) signs the device out. Outages, 503 and malformed answers keep the session and report `unavailable`.
+
+## Pending sign-outs (#334)
+
+Sign-out, a cancelled late exchange and a session that could not be sealed all queue the retired refresh token for `logout`, so an outage or throttle cannot leave the session alive at the service.
+
+- **At rest**: `<app local data>/account/logout.bin`, a separate file sealed the same way (current-user DPAPI). It is queued before `session.bin` is removed. If a crash leaves both, the session whose token is pending loads as signed out and its file is removed. Neither file parses as the other.
+- **Use**: a pending token is only ever sent to `logout`. It never signs in, renews or authorizes a request, and a new sign-in or another device's session is never in the queue.
+- **Retries**: a background worker, started only when the build has a service, sends due entries without holding the session or sign-in locks. 2xx confirms. 400/401/403 means the session is already gone. Anything else (outage, lost answer, 429, 5xx) waits `Retry-After` when given, else 30 s doubling per failure, never more than 1 hour. Entries survive restarts and are dropped after 30 days, a client-side cap since the service does not state refresh lifetimes. At most 32 are kept.
 
 ## Alpha access
 

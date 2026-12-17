@@ -19,6 +19,7 @@
 //! certificate verification.
 
 pub mod loopback;
+mod revoke;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -123,6 +124,7 @@ fn unavailable() -> LauncherError {
 
 /// The native HTTPS client for the account service. It takes no host from the
 /// frontend, follows no redirect and puts tokens only in headers and bodies.
+#[derive(Clone)]
 pub struct Service {
     base: String,
     agent: ureq::Agent,
@@ -347,14 +349,23 @@ pub struct Account {
     /// Held across a refresh, so concurrent callers share one rotation.
     session: Mutex<Option<Session>>,
     pending: Mutex<Option<Arc<AtomicBool>>>,
+    /// Sign-outs the service has not confirmed yet (#334).
+    revocations: Arc<revoke::Revocations>,
     sign_in_timeout: Duration,
 }
 
 impl Account {
     /// Loads a stored session; an unreadable one counts as signed out and stays on
-    /// disk until the next sign-in or sign-out replaces it.
-    pub fn new(service: Option<Service>, store: Box<dyn SecretStore>, browser: Browser) -> Self {
-        let session = store
+    /// disk until the next sign-in or sign-out replaces it. `revocations` holds the
+    /// sign-outs still to send, apart from the session.
+    pub fn new(
+        service: Option<Service>,
+        store: Box<dyn SecretStore>,
+        revocations: Box<dyn SecretStore>,
+        browser: Browser,
+    ) -> Self {
+        let revocations = Arc::new(revoke::Revocations::new(service.clone(), revocations));
+        let mut session = store
             .load()
             .ok()
             .flatten()
@@ -365,12 +376,22 @@ impl Account {
                 refresh_token: s.refresh_token,
                 access: None,
             });
+        // A crash between queueing a sign-out and removing the session file leaves
+        // both: the session stays signed out.
+        if session
+            .as_ref()
+            .is_some_and(|s| revocations.contains(&s.refresh_token))
+        {
+            session = None;
+            let _ = store.clear();
+        }
         Self {
             service,
             store,
             browser,
             session: Mutex::new(session),
             pending: Mutex::new(None),
+            revocations,
             sign_in_timeout: SIGN_IN_TIMEOUT,
         }
     }
@@ -379,6 +400,14 @@ impl Account {
     fn with_timeout(mut self, timeout: Duration) -> Self {
         self.sign_in_timeout = timeout;
         self
+    }
+
+    /// Starts retrying pending sign-outs in the background; nothing without a service.
+    pub fn start_revocations(&self) {
+        if self.service.is_some() {
+            let revocations = Arc::clone(&self.revocations);
+            std::thread::spawn(move || revocations.run());
+        }
     }
 
     fn session(&self) -> MutexGuard<'_, Option<Session>> {
@@ -440,25 +469,13 @@ impl Account {
             let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if cancel.load(Ordering::SeqCst) {
                 drop(pending);
-                let _ = service.call(
-                    Method::Post,
-                    "/v1/auth/logout",
-                    None,
-                    Some(&json!({ "refresh_token": session.refresh_token })),
-                    REPLY_LIMIT,
-                );
+                let _ = self.revocations.add(session.refresh_token);
                 return Err(err(ErrorCode::Cancelled, "sign-in cancelled"));
             }
             if self.store.save(&session.stored()).is_err() {
                 drop(pending);
                 // An unsealed session would be lost on exit anyway; end it at the service.
-                let _ = service.call(
-                    Method::Post,
-                    "/v1/auth/logout",
-                    None,
-                    Some(&json!({ "refresh_token": session.refresh_token })),
-                    REPLY_LIMIT,
-                );
+                let _ = self.revocations.add(session.refresh_token);
                 return Err(err(
                     ErrorCode::Internal,
                     "could not store the session securely",
@@ -531,22 +548,18 @@ impl Account {
         }
     }
 
-    /// Device-local sign-out: forgets this device's session at once, then tells the
-    /// service best-effort. Other devices keep theirs; an outage does not block it.
+    /// Device-local sign-out: forgets this device's session at once and queues
+    /// `logout`, which is retried in the background until the service confirms it
+    /// (#334). Other devices keep theirs; no network call happens here.
     pub fn sign_out(&self) -> Result<AccountStatus, LauncherError> {
         // An open sign-in ends too, so its late answer cannot sign this device back in.
         self.cancel_sign_in();
         let session = self.session().take();
-        let cleared = self.store.clear();
-        if let (Some(session), Ok(service)) = (session, self.service()) {
-            let _ = service.call(
-                Method::Post,
-                "/v1/auth/logout",
-                None,
-                Some(&json!({ "refresh_token": session.refresh_token })),
-                REPLY_LIMIT,
-            );
+        // Queued before the session file goes, so no crash can lose it (see `new`).
+        if let (Some(session), Some(_)) = (session, &self.service) {
+            let _ = self.revocations.add(session.refresh_token);
         }
+        let cleared = self.store.clear();
         cleared.map_err(|_| err(ErrorCode::Internal, "could not remove the stored session"))?;
         Ok(self.status())
     }
