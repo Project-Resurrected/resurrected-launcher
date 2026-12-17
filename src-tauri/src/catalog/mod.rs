@@ -20,6 +20,7 @@ pub mod news;
 mod sync;
 
 pub(crate) use check::https as public_https;
+pub(crate) use check::https_host as public_https_host;
 pub use error::CatalogError;
 pub use feed::{
     old_launcher_size_note, Availability, Feed, FeedProduct, ReleasePointer, MAX_MANIFEST_SIZE,

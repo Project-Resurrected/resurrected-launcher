@@ -62,6 +62,13 @@ pub enum ErrorCode {
     ProductNotInstalled,
     /// Starting `D2RLoader.exe` failed.
     LaunchFailed,
+    /// The Project account service is not part of this build or did not answer.
+    /// A stored session is kept (#327).
+    AccountUnavailable,
+    /// The request needs a Project account session and there is none (#327).
+    NotSignedIn,
+    /// The account service refused the sign-in or request (#327).
+    SignInRefused,
 }
 
 /// Error with a stable [`ErrorCode`] and a diagnostic message.

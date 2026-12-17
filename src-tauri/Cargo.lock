@@ -3052,6 +3052,7 @@ name = "resurrected-launcher"
 version = "0.2.4"
 dependencies = [
  "base64 0.22.1",
+ "getrandom 0.3.4",
  "minisign",
  "rcgen",
  "rustls",
@@ -3070,6 +3071,7 @@ dependencies = [
  "ureq",
  "webview2-com",
  "windows-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

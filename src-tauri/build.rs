@@ -47,6 +47,11 @@ fn main() {
         "open_product_page",
         "open_community_page",
         "open_social_link",
+        "get_account_status",
+        "sign_in",
+        "cancel_sign_in",
+        "sign_out",
+        "get_alpha_access",
     ]);
     let attributes = tauri_build::Attributes::new()
         .windows_attributes(windows)

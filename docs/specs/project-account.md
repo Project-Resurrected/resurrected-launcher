@@ -1,0 +1,51 @@
+# Project account sign-in (native)
+
+Issue [#327](https://github.com/synpoox/resurrected-launcher/issues/327), part of [#325](https://github.com/synpoox/resurrected-launcher/issues/325). Code: `src-tauri/src/account/`, commands in `src-tauri/src/app/account.rs`.
+
+Sign-in is optional. Standard play never asks for it and works with no network. A signed-in **Project account** is one global identity reused by every product on this device; each device holds its own session.
+
+## Flow
+
+The launcher follows the project identity service's HTTPS contract (`POST /v1/auth/start`, `/exchange`, `/refresh`, `/logout`, `GET /v1/alpha/access`):
+
+1. Make a PKCE verifier (64 unreserved characters from 48 random bytes) and its S256 challenge ([RFC 7636](https://www.rfc-editor.org/rfc/rfc7636)).
+2. Listen on `127.0.0.1:<ephemeral port>` only; `start` with `redirect_uri` exactly `http://127.0.0.1:<port>/callback` ([RFC 8252 §7.3](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)).
+3. Open the returned `authorization_url` in the system browser, only if it is `https://discord.com/oauth2/authorize` ([Discord OAuth2](https://docs.discord.com/developers/topics/oauth2)). Any other page is refused and nothing opens.
+4. Accept one `GET /callback` whose `state` equals the one `start` returned. Wrong or missing state gets 400 and other paths 404; neither ends the wait, so a stray local request cannot cancel a sign-in. `error=access_denied` is a decline. The reply page has no links or scripts and sends `Referrer-Policy: no-referrer`. The listener closes after that one request.
+5. `exchange` the code with the same state and the verifier.
+
+A sign-in ends after 10 minutes (the service's state lifetime) or when `cancel_sign_in` is called. Declined, cancelled and timed out all reject with `cancelled`.
+
+## Session
+
+- **At rest**: only `{account_id, refresh_token}`, sealed with Windows DPAPI for the current user (`CRYPTPROTECT_UI_FORBIDDEN`, purpose entropy) in `<app local data>/account/session.bin`, written by temp file and rename. DPAPI's MAC refuses tampered bytes; an unreadable file counts as signed out.
+- **In memory**: the access token and its expiry. It is renewed 60 seconds before it ends, when missing (after a restart), or once when the service answers 401.
+- **Rotation**: every refresh stores the newest refresh token before it is used again. Renewal holds the session lock across the request, so concurrent callers share one rotation and never present a retired token.
+- **Sign-out** is device-local: the session is forgotten and the file removed first, then `logout` is sent best-effort. An outage does not block it; other devices stay signed in.
+- **Losing the session**: only a refused refresh (400/401/403: revoked, replaced) signs the device out. Outages, 503 and malformed answers keep the session and report `unavailable`.
+
+## Alpha access
+
+`get_alpha_access` asks `GET /v1/alpha/access` and answers `eligible`, `not_eligible`, `signed_out` or `unavailable` (with `retry_after` from a 503). Callers deny Alpha on anything but `eligible`. Not being eligible, or an outage, never signs out.
+
+## Commands (for #328)
+
+| Command | Returns |
+|---|---|
+| `get_account_status` | `{state: "unavailable" \| "signed_out" \| "signing_in"}` or `{state: "signed_in", account_id}`; local, no network |
+| `sign_in` | the new status, after the browser flow |
+| `cancel_sign_in` | `true` when a sign-in was open |
+| `sign_out` | the new status |
+| `get_alpha_access` | `{status: ...}` as above |
+
+New error codes: `account_unavailable` (no service in this build, or it did not answer), `not_signed_in`, `sign_in_refused`. No command takes a URL or returns a token, code, state or verifier; error messages carry none of them, nor the service URL.
+
+## Authorized transport (for #329)
+
+`Account::send(method, path, body)` sends JSON to `/v1/...` on the build-time service with the session's bearer token, renewing once on 401, and returns any other status with its body (64 KiB limit). Paths under `/v1/auth/`, dot segments, `//` and other characters are refused, so callers cannot reach the token endpoints or another host.
+
+## Service setup
+
+- **Shipped builds** take the service base URL at compile time from `PROJECT_ACCOUNT_URL` (a public `https://` host, checked like other catalog URLs). A build without it shows `unavailable` and has no sign-in. No production host is chosen yet.
+- **HTTP**: native `ureq` with rustls and WebPKI roots, HTTPS only, no redirects followed, 15 s connect and 30 s whole-request timeouts.
+- **Local TLS fixture (#330)**: `Service::with_tls("https://127.0.0.1:<port>", tls)` adds the fixture's own root certificate. Certificate verification stays on; the shipped launcher never builds it.

@@ -65,7 +65,10 @@ export type ErrorCode =
   | "game_build_unsupported"
   | "loader_not_ready"
   | "product_not_installed"
-  | "launch_failed";
+  | "launch_failed"
+  | "account_unavailable"
+  | "not_signed_in"
+  | "sign_in_refused";
 
 /**
  * Mirrors `contract::LauncherError`. Every command rejects with one, except a
@@ -529,4 +532,45 @@ export async function openSocialLink(link: SocialLink): Promise<void> {
 /** The project Discord, bundled in the launcher. Takes nothing. */
 export async function openCommunityPage(): Promise<void> {
   await invoke("open_community_page");
+}
+
+// ---- Project account (#327). Mirror `account`; no UI yet (#328). ----
+
+/** Mirrors `account::AccountStatus`. Never carries a token. "unavailable": this build has no account service. */
+export type AccountStatus =
+  | { state: "unavailable" }
+  | { state: "signed_out" }
+  | { state: "signing_in" }
+  | { state: "signed_in"; account_id: string };
+
+/** Mirrors `account::AlphaAccess`, separate from sign-in. Anything but "eligible" denies Alpha. */
+export type AlphaAccess =
+  | { status: "signed_out" }
+  | { status: "eligible" }
+  | { status: "not_eligible" }
+  | { status: "unavailable"; retry_after: number | null };
+
+/** Local only, no network. */
+export async function getAccountStatus(): Promise<AccountStatus> {
+  return current(await invoke<Versioned<AccountStatus>>("get_account_status"));
+}
+
+/** Opens Discord in the system browser; resolves when sign-in finishes. Declined, cancelled and timed out reject with "cancelled". */
+export async function signIn(): Promise<AccountStatus> {
+  return current(await invoke<Versioned<AccountStatus>>("sign_in"));
+}
+
+/** Ends an open sign-in; false when none is open. */
+export async function cancelSignIn(): Promise<boolean> {
+  return current(await invoke<Versioned<boolean>>("cancel_sign_in"));
+}
+
+/** Signs this device out; other devices stay signed in. */
+export async function signOut(): Promise<AccountStatus> {
+  return current(await invoke<Versioned<AccountStatus>>("sign_out"));
+}
+
+/** The Alpha Tester role check. */
+export async function getAlphaAccess(): Promise<AlphaAccess> {
+  return current(await invoke<Versioned<AlphaAccess>>("get_alpha_access"));
 }
