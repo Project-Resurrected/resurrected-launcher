@@ -44,6 +44,10 @@ New error codes: `account_unavailable` (no service in this build, or it did not 
 
 `Account::send(method, path, body)` sends JSON to `/v1/...` on the build-time service with the session's bearer token, renewing once on 401, and returns any other status with its body (64 KiB limit). Paths under `/v1/auth/`, dot segments, `//` and other characters are refused, so callers cannot reach the token endpoints or another host.
 
+`Account::send_as(account_id, ..)` (#329) is the same, but only while `account_id` is the signed-in account, checked under the lock that hands out the token (also after a renewal); otherwise nothing is sent and it is `not_signed_in`. With `Limit::Snapshot` it reads up to 12 MiB, only on `/v1/alpha/` routes; sign-in routes keep 64 KiB. See [alpha-sync.md](alpha-sync.md).
+
+`Account::public_standings()` (#329) is the one credential-free call: `GET /v1/alpha/standings` on the same build-time service and trust roots, with no bearer, cookie, renewal or session state (64 KiB limit). It works signed out and never changes the sign-in.
+
 ## Service setup
 
 - **Shipped builds** take the service base URL at compile time from `PROJECT_ACCOUNT_URL` (a public `https://` host, checked like other catalog URLs). A build without it shows `unavailable` and has no sign-in. No production host is chosen yet.

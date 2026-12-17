@@ -1,6 +1,6 @@
 # Alpha League profile
 
-Status: native interface implemented ([#326](https://github.com/synpoox/resurrected-launcher/issues/326), `src-tauri/src/alpha/`); Play integration is [#328](https://github.com/synpoox/resurrected-launcher/issues/328) and [#329](https://github.com/synpoox/resurrected-launcher/issues/329). Decision: [ADR 0005](../adr/0005-alpha-league-loads-only-release-extensions.md).
+Status: native interface implemented ([#326](https://github.com/synpoox/resurrected-launcher/issues/326), `src-tauri/src/alpha/`); Play integration is [#328](https://github.com/synpoox/resurrected-launcher/issues/328) and [#329](https://github.com/synpoox/resurrected-launcher/issues/329). Game build stamp, sync and launch: [alpha-sync.md](alpha-sync.md). Decision: [ADR 0005](../adr/0005-alpha-league-loads-only-release-extensions.md).
 
 Alpha League runs from its own mod folder, `mods/PD2RLeague`, on the same D2R installation as Standard's `mods/PD2Resurrected`. Nothing here adds a second installation, reads or writes anything outside the game folder, edits the loader's global configuration, or starts a process. Every check fails closed: a file or setting that is missing where required, unreadable, malformed or ambiguous refuses Alpha. Standard's readiness and Play are unchanged.
 

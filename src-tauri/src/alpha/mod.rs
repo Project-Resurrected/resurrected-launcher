@@ -139,6 +139,8 @@ pub enum Refusal {
     UnapprovedFile(String),
     /// A release file is missing or differs (relative to the Alpha root).
     MissingFile(String),
+    /// `D2R.exe` is not a game build Alpha League is verified on.
+    GameBuildUnsupported(String),
     /// Reading the installation failed.
     Io(String),
 }
@@ -728,5 +730,33 @@ fn release_only(dir: &Path, prefix: &str, alpha: &ReleaseManifest) -> Result<(),
     Ok(())
 }
 
+/// D2R builds Alpha League runs on: build name and the on-disk `D2R.exe` PE
+/// TimeDateStamp (the in-memory image's differs). Released manifests omit
+/// `pe_timestamp`, so Alpha requires the stamp from here; Standard keeps #285.
+pub const ALPHA_GAME_BUILDS: &[(&str, u32)] = &[("3.4.95032", 0x6ad8_1202)];
+
+/// The installed `D2R.exe` is a build in [`ALPHA_GAME_BUILDS`] that the Alpha
+/// release also lists. Whole-file hashes are not compared (Steam and Battle.net
+/// differ); an unknown build refuses Alpha.
+pub fn check_game_build(d2r: &Path, alpha: &ReleaseManifest) -> Result<(), Refusal> {
+    let stamp = crate::game::readiness::pe_timestamp(&d2r.join("D2R.exe"));
+    let ok = ALPHA_GAME_BUILDS.iter().any(|(build, t)| {
+        stamp == Some(*t)
+            && alpha
+                .compatibility
+                .game_builds
+                .iter()
+                .any(|b| b.build == *build && b.pe_timestamp.is_none_or(|p| p == *t))
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(Refusal::GameBuildUnsupported(format!(
+            "D2R.exe stamp {stamp:#x?} is not a supported Alpha League build"
+        )))
+    }
+}
+
+pub mod sync;
 #[cfg(test)]
 mod tests;

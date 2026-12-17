@@ -246,16 +246,16 @@ pub struct ProductState {
 }
 
 /// What one fresh assessment found.
-struct Assessed {
+pub(super) struct Assessed {
     record: Option<InstalledRelease>,
-    location: Option<GameLocation>,
-    installed: Option<Release>,
+    pub(super) location: Option<GameLocation>,
+    pub(super) installed: Option<Release>,
     recommended: Option<Release>,
-    readiness: Readiness,
+    pub(super) readiness: Readiness,
     running: Vec<RunningGame>,
     guidance: Option<LoaderGuidance>,
     /// A release is installed but its product folder is gone (deleted outside the launcher).
-    mod_missing: bool,
+    pub(super) mod_missing: bool,
 }
 
 /// Refuses a D2R root that is, or lies inside, a symlink or junction (#66 review):
@@ -283,7 +283,7 @@ fn internal(e: impl std::fmt::Display) -> LauncherError {
 impl Launcher {
     /// Gathers fresh [`Facts`] and assesses `product`. Guidance gets the same
     /// manifest readiness used: the installed one, else the recommended one.
-    fn assess(&self, product: &ProductId) -> Result<Assessed, LauncherError> {
+    pub(super) fn assess(&self, product: &ProductId) -> Result<Assessed, LauncherError> {
         let (remembered, record, installed, recommended) = {
             let mut state = locked(&self.state)?;
             let remembered = state.preferences().d2r_location.clone();
@@ -375,10 +375,12 @@ impl Launcher {
     pub fn known_products(&self) -> Vec<ProductId> {
         let mut products: Vec<ProductId> = Vec::new();
         if let Ok(mut s) = locked(&self.state) {
+            // Alpha League is an internal product of PD2R (#329), never listed.
             let mut ids: Vec<ProductId> = s
                 .installed_releases()
                 .iter()
                 .map(|r| r.product_id.clone())
+                .filter(|p| p.0 != crate::alpha::ALPHA_PRODUCT)
                 .collect();
             let feed = s
                 .cached(FEED_IDENTITY)
@@ -555,6 +557,7 @@ impl Launcher {
             started: Instant::now(),
             process: ProcessHandle::open(game.pid),
             read_ahead: None,
+            after_exit: None,
         };
         locked(&self.startup)?.remove(product);
         let launcher = Arc::clone(self);
@@ -571,7 +574,7 @@ impl Launcher {
 
     /// Emits [`STATE_EVENT`] once nothing runs under `root` any more. A `tracked`
     /// Play that ended within [`STARTUP_WINDOW`] is recorded as a startup failure.
-    fn watch_exit<R: Runtime>(
+    pub(super) fn watch_exit<R: Runtime>(
         self: &Arc<Self>,
         app: &AppHandle<R>,
         root: PathBuf,
@@ -623,6 +626,10 @@ impl Launcher {
             if let Some(t) = &mut tracked {
                 // Stop the optional reads before advertising the game as exited.
                 drop(t.read_ahead.take());
+                // Always run: a failed watch must still stop what the Play started.
+                if let Some(after) = t.after_exit.take() {
+                    after(exited.is_some());
+                }
             }
             launcher.exit_watches.fetch_sub(1, Ordering::SeqCst);
             // The window runs to the moment the root went empty, not to the end of
@@ -791,10 +798,13 @@ impl Launcher {
 
 /// A Play whose game the exit watcher times against [`STARTUP_WINDOW`].
 pub(super) struct Tracked {
-    product: ProductId,
-    started: Instant,
-    process: Option<ProcessHandle>,
-    read_ahead: Option<read_ahead::ReadAhead>,
+    pub(super) product: ProductId,
+    pub(super) started: Instant,
+    pub(super) process: Option<ProcessHandle>,
+    pub(super) read_ahead: Option<read_ahead::ReadAhead>,
+    /// Runs once the watch ends, before the exit is announced (Alpha sync, #329):
+    /// `true` once the game is gone, `false` when the watch failed (it may still run).
+    pub(super) after_exit: Option<Box<dyn FnOnce(bool) + Send>>,
 }
 
 /// `get_product_state`: installed and recommended releases, the running operation,

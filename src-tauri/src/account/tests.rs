@@ -13,17 +13,37 @@ use super::*;
 
 /// One parsed request to the mock.
 #[derive(Clone, Debug)]
-struct Hit {
-    method: String,
-    path: String,
-    auth: Option<String>,
-    body: Value,
+pub(crate) struct Hit {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) auth: Option<String>,
+    pub(crate) cookie: Option<String>,
+    pub(crate) body: Value,
 }
 
-type Handler = dyn Fn(&Hit) -> (u16, String) + Send + Sync;
+/// A mock reply. `declared_len` longer than `body` sends a truncated body.
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) body: String,
+    pub(crate) retry_after: Option<u64>,
+    pub(crate) declared_len: Option<usize>,
+}
+
+impl Answer {
+    pub(crate) fn new(status: u16, body: impl Into<String>) -> Self {
+        Self {
+            status,
+            body: body.into(),
+            retry_after: None,
+            declared_len: None,
+        }
+    }
+}
+
+type Handler = dyn Fn(&Hit) -> Answer + Send + Sync;
 
 /// The mock service: `handler(hit) -> (status, json body)`.
-struct Mock {
+pub(crate) struct Mock {
     base: String,
     cert: Vec<u8>,
     hits: Arc<Mutex<Vec<Hit>>>,
@@ -31,6 +51,17 @@ struct Mock {
 
 impl Mock {
     fn serve(handler: impl Fn(&Hit) -> (u16, String) + Send + Sync + 'static) -> Self {
+        Self::serve_with(move |hit| {
+            let (status, body) = handler(hit);
+            Answer {
+                retry_after: (status == 503).then_some(7),
+                ..Answer::new(status, body)
+            }
+        })
+    }
+
+    /// Serves `handler`'s full [`Answer`]s (the Alpha sync tests, #329).
+    pub(crate) fn serve_with(handler: impl Fn(&Hit) -> Answer + Send + Sync + 'static) -> Self {
         let handler: Arc<Handler> = Arc::new(handler);
         let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
         let cert = key.cert.der().to_vec();
@@ -93,19 +124,20 @@ impl Mock {
                         method,
                         path,
                         auth: headers.get("authorization").cloned(),
+                        cookie: headers.get("cookie").cloned(),
                         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
                     };
                     hits.lock().unwrap().push(hit.clone());
-                    let (status, text) = handler(&hit);
-                    let extra = if status == 503 {
-                        "Retry-After: 7\r\n"
-                    } else {
-                        ""
-                    };
+                    let answer = handler(&hit);
+                    let (status, text) = (answer.status, &answer.body);
+                    let extra = answer
+                        .retry_after
+                        .map(|s| format!("Retry-After: {s}\r\n"))
+                        .unwrap_or_default();
                     let _ = write!(
                         tls,
                         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                        text.len()
+                        answer.declared_len.unwrap_or(text.len())
                     );
                     tls.conn.send_close_notify();
                     let _ = tls.flush();
@@ -115,7 +147,7 @@ impl Mock {
         Self { base, cert, hits }
     }
 
-    fn service(&self) -> Service {
+    pub(crate) fn service(&self) -> Service {
         let root = Certificate::from_der(&self.cert).to_owned();
         let tls = TlsConfig::builder()
             .root_certs(RootCerts::new_with_certs(&[root]))
@@ -123,7 +155,7 @@ impl Mock {
         Service::with_tls(&self.base, tls).unwrap()
     }
 
-    fn hits(&self, path: &str) -> Vec<Hit> {
+    pub(crate) fn hits(&self, path: &str) -> Vec<Hit> {
         self.hits
             .lock()
             .unwrap()
@@ -136,7 +168,22 @@ impl Mock {
 
 /// An in-memory store, isolated from the launcher's real credentials.
 #[derive(Clone, Default)]
-struct Memory(Arc<Mutex<Option<Vec<u8>>>>, Arc<AtomicBool>);
+pub(crate) struct Memory(Arc<Mutex<Option<Vec<u8>>>>, Arc<AtomicBool>);
+
+impl Memory {
+    /// A store already holding `account_id`'s device session with `refresh_token`.
+    pub(crate) fn signed_in(account_id: &str, refresh_token: &str) -> Self {
+        let m = Self::default();
+        *m.0.lock().unwrap() = Some(
+            serde_json::to_vec(&Stored {
+                account_id: account_id.to_owned(),
+                refresh_token: refresh_token.to_owned(),
+            })
+            .unwrap(),
+        );
+        m
+    }
+}
 
 impl Memory {
     fn stored(&self) -> Option<Stored> {
@@ -647,4 +694,28 @@ fn errors_never_carry_tokens() {
         !text.contains("refresh-") && !text.contains("access-") && !text.contains("127.0.0.1"),
         "{text}"
     );
+}
+
+#[test]
+fn send_as_is_bound_to_one_account_and_snapshot_limits_to_alpha_routes() {
+    let w = signed_in();
+    let e = w
+        .account
+        .send_as("acct-2", Method::Get, "/v1/alpha/access", None, Limit::Json)
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotSignedIn);
+    assert!(
+        w.mock.hits("/v1/alpha/access").is_empty(),
+        "nothing sent as acct-1"
+    );
+    let ok = w
+        .account
+        .send_as("acct-1", Method::Get, "/v1/alpha/access", None, Limit::Json)
+        .unwrap();
+    assert_eq!(ok.status, 200);
+    let e = w
+        .account
+        .send_as("acct-1", Method::Get, "/v1/other", None, Limit::Snapshot)
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidRequest);
 }

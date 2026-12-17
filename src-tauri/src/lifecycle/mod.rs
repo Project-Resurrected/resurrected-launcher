@@ -62,7 +62,9 @@ pub fn run() {
         )));
         // Optional Project account (#327): the session is sealed in per-user app data.
         let desktop = SystemDesktop(app.handle().clone());
-        app.manage(Arc::new(crate::account::Account::new(
+        let saved_games = desktop.saved_games().ok();
+        let saved_games_known = saved_games.is_some();
+        let account = Arc::new(crate::account::Account::new(
             crate::account::Service::production(),
             Box::new(crate::account::DpapiFile(
                 paths
@@ -71,7 +73,28 @@ pub fn run() {
                     .join("session.bin"),
             )),
             Box::new(move |url| desktop.open_link(url)),
-        )));
+        ));
+        app.manage(Arc::clone(&account));
+        // Alpha League sync (#329): inert unless this build pins a season and has
+        // the account service; its commands are not registered until #330.
+        let events = app.handle().clone();
+        let sync = Arc::new(crate::alpha::sync::AlphaSync::new(
+            paths.app_local_data_dir()?.join("alpha"),
+            saved_games
+                .unwrap_or_default()
+                .join("Diablo II Resurrected")
+                .join("mods")
+                .join(crate::alpha::ALPHA_FOLDER),
+            crate::alpha::sync::SEASON
+                .filter(|_| crate::account::SERVICE_URL.is_some())
+                .filter(|_| saved_games_known)
+                .map(str::to_owned),
+            Box::new(move || {
+                let _ = events.emit(crate::app::STATE_EVENT, Versioned::new(()));
+            }),
+        ));
+        app.manage(Arc::clone(&sync));
+        launcher.run_alpha_sync(Arc::clone(&account), sync);
         let handle = app.handle().clone();
         std::thread::spawn(move || launcher.start_up(&handle));
         // Built hidden on autostart, so the frontend is listening when the tray

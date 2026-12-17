@@ -789,3 +789,42 @@ fn real_release_manifest_pair_passes_check_release() {
         find(&standard, "modinfo.json").unwrap().sha256
     );
 }
+
+/// A minimal PE header with `stamp` as its TimeDateStamp.
+fn pe(stamp: u32) -> Vec<u8> {
+    let mut b = vec![0u8; 0x60];
+    b[..2].copy_from_slice(b"MZ");
+    b[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+    b[0x40..0x44].copy_from_slice(b"PE\0\0");
+    b[0x48..0x4c].copy_from_slice(&stamp.to_le_bytes());
+    b
+}
+
+#[test]
+fn alpha_needs_the_on_disk_3_4_95032_stamp_even_without_a_manifest_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let with_build = |build: &str| {
+        manifest_with(ALPHA_FOLDER, ALPHA_FOLDER, &alpha_files(MOD_CONFIG), |m| {
+            m["compatibility"]["game_builds"][0]["build"] = json!(build);
+            m["compatibility"]["game_builds"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("pe_timestamp");
+        })
+    };
+    let alpha = with_build("3.4.95032");
+    assert!(alpha.compatibility.game_builds[0].pe_timestamp.is_none());
+    // No D2R.exe, another build's stamp, the in-memory image stamp: refused.
+    assert!(matches!(
+        check_game_build(dir.path(), &alpha),
+        Err(Refusal::GameBuildUnsupported(_))
+    ));
+    for stamp in [0x6a00_0000, 0x6ad8_1203] {
+        write(dir.path(), "D2R.exe", &pe(stamp));
+        assert!(check_game_build(dir.path(), &alpha).is_err());
+    }
+    write(dir.path(), "D2R.exe", &pe(0x6ad8_1202));
+    assert_eq!(check_game_build(dir.path(), &alpha), Ok(()));
+    // A release that does not list the build refuses even with the right stamp.
+    assert!(check_game_build(dir.path(), &with_build("3.3.93847")).is_err());
+}
