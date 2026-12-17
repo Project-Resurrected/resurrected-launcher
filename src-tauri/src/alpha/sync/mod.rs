@@ -1013,12 +1013,41 @@ impl AlphaSync {
     /// call with no game running. Whatever the folder held that the server does not
     /// have is kept first.
     pub fn publish(&self, pulled: &Pulled) -> Result<(), LauncherError> {
-        {
-            let _g = self.guard();
-            self.recover_locked()?;
-            self.publish_locked(&pulled.profile, &pulled.heads)?;
+        self.handoff().publish(pulled)
+    }
+
+    /// The sync lock for a profile handoff, taken before the account's session
+    /// lock (#337): the lock order is operation, sync, session, epoch, the one an
+    /// upload takes (sync, then session to send).
+    pub fn handoff(&self) -> Handoff<'_> {
+        Handoff {
+            sync: self,
+            _guard: self.guard(),
         }
-        (self.notify)();
+    }
+
+    /// Whether `pulled` is still the newest progress (#337), under the lock: a
+    /// capture or upload since the pull would make its bytes stale. Settles what
+    /// the folder holds first (no game runs), so a late local change shows as pending.
+    fn still_fresh(&self, pulled: &Pulled) -> Result<(), LauncherError> {
+        self.capture_locked(None, Duration::ZERO)?;
+        let p = &pulled.profile;
+        let scope = (p.season.clone(), p.build.clone());
+        let pending = self
+            .uploads()
+            .iter()
+            .any(|u| u.account_id == p.account_id && self.in_scope(u, Some(&scope)));
+        let mut moved = false;
+        for (mode, head) in &pulled.heads {
+            let id = line_id(&p.account_id, &p.season, *mode);
+            moved |= self.line(&id)?.is_some_and(|l| l.revision > head.revision);
+        }
+        if pending || moved {
+            return Err(err(
+                ErrorCode::AccountUnavailable,
+                "Alpha progress changed while starting; press Play again",
+            ));
+        }
         Ok(())
     }
 
@@ -1157,6 +1186,25 @@ impl AlphaSync {
             (self.notify)();
         }
         Duration::from_secs(wait.map_or(PUBLIC_POLL, |w| w.clamp(PUBLIC_POLL, RETRY_MAX)))
+    }
+}
+
+/// [`AlphaSync::handoff`]: holds the sync lock until dropped.
+pub struct Handoff<'a> {
+    sync: &'a AlphaSync,
+    _guard: MutexGuard<'a, ()>,
+}
+
+impl Handoff<'_> {
+    /// [`AlphaSync::publish`] under the held lock; refuses a stale pull and
+    /// changes nothing then. Call with no game running.
+    pub fn publish(&self, pulled: &Pulled) -> Result<(), LauncherError> {
+        self.sync.recover_locked()?;
+        self.sync.still_fresh(pulled)?;
+        self.sync.publish_locked(&pulled.profile, &pulled.heads)?;
+        // Under the lock, as an upload notifies: `notify` only emits an event.
+        (self.sync.notify)();
+        Ok(())
     }
 }
 
