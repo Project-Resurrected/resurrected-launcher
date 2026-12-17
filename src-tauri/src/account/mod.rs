@@ -19,13 +19,14 @@
 //! certificate verification.
 
 pub mod loopback;
+mod revoke;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -123,6 +124,7 @@ fn unavailable() -> LauncherError {
 
 /// The native HTTPS client for the account service. It takes no host from the
 /// frontend, follows no redirect and puts tokens only in headers and bodies.
+#[derive(Clone)]
 pub struct Service {
     base: String,
     agent: ureq::Agent,
@@ -312,6 +314,8 @@ struct Session {
     account_id: String,
     refresh_token: String,
     access: Option<(String, Instant)>,
+    /// The sign-out count when it was signed in; a later sign-out ends it.
+    epoch: u64,
 }
 
 impl Session {
@@ -323,6 +327,7 @@ impl Session {
             )),
             account_id: t.account_id,
             refresh_token: t.refresh_token,
+            epoch: 0,
         }
     }
 
@@ -347,14 +352,26 @@ pub struct Account {
     /// Held across a refresh, so concurrent callers share one rotation.
     session: Mutex<Option<Session>>,
     pending: Mutex<Option<Arc<AtomicBool>>>,
+    /// Sign-outs the service has not confirmed yet (#334).
+    revocations: Arc<revoke::Revocations>,
+    /// Counts sign-outs. Held only briefly, never across a request, so a sign-out
+    /// lands at once even while a renewal holds `session` (#334).
+    epoch: Mutex<u64>,
     sign_in_timeout: Duration,
 }
 
 impl Account {
     /// Loads a stored session; an unreadable one counts as signed out and stays on
-    /// disk until the next sign-in or sign-out replaces it.
-    pub fn new(service: Option<Service>, store: Box<dyn SecretStore>, browser: Browser) -> Self {
-        let session = store
+    /// disk until the next sign-in or sign-out replaces it. `revocations` holds the
+    /// sign-outs still to send, apart from the session.
+    pub fn new(
+        service: Option<Service>,
+        store: Box<dyn SecretStore>,
+        revocations: Box<dyn SecretStore>,
+        browser: Browser,
+    ) -> Self {
+        let revocations = Arc::new(revoke::Revocations::new(service.clone(), revocations));
+        let mut session = store
             .load()
             .ok()
             .flatten()
@@ -364,13 +381,25 @@ impl Account {
                 account_id: s.account_id,
                 refresh_token: s.refresh_token,
                 access: None,
+                epoch: 0,
             });
+        // A crash between queueing a sign-out and removing the session file leaves
+        // both: the session stays signed out.
+        if session
+            .as_ref()
+            .is_some_and(|s| revocations.contains(&s.refresh_token))
+        {
+            session = None;
+            let _ = store.clear();
+        }
         Self {
             service,
             store,
             browser,
             session: Mutex::new(session),
             pending: Mutex::new(None),
+            revocations,
+            epoch: Mutex::new(0),
             sign_in_timeout: SIGN_IN_TIMEOUT,
         }
     }
@@ -381,8 +410,26 @@ impl Account {
         self
     }
 
+    /// Starts retrying pending sign-outs in the background; nothing without a service.
+    pub fn start_revocations(&self) {
+        if self.service.is_some() {
+            let revocations = Arc::clone(&self.revocations);
+            std::thread::spawn(move || revocations.run());
+        }
+    }
+
+    /// The session; one from before a sign-out that could not take it is dropped here.
     fn session(&self) -> MutexGuard<'_, Option<Session>> {
-        self.session.lock().unwrap_or_else(|e| e.into_inner())
+        let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = *self.epoch();
+        if guard.as_ref().is_some_and(|s| s.epoch != epoch) {
+            *guard = None;
+        }
+        guard
+    }
+
+    fn epoch(&self) -> MutexGuard<'_, u64> {
+        self.epoch.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn service(&self) -> Result<&Service, LauncherError> {
@@ -395,6 +442,11 @@ impl Account {
     }
 
     pub fn status(&self) -> AccountStatus {
+        let account_id = self.session().as_ref().map(|s| s.account_id.clone());
+        self.status_of(account_id)
+    }
+
+    fn status_of(&self, account_id: Option<String>) -> AccountStatus {
         if self.service.is_none() {
             return AccountStatus::Unavailable;
         }
@@ -406,10 +458,8 @@ impl Account {
         {
             return AccountStatus::SigningIn;
         }
-        match &*self.session() {
-            Some(s) => AccountStatus::SignedIn {
-                account_id: s.account_id.clone(),
-            },
+        match account_id {
+            Some(account_id) => AccountStatus::SignedIn { account_id },
             None => AccountStatus::SignedOut,
         }
     }
@@ -422,6 +472,13 @@ impl Account {
             return Err(err(
                 ErrorCode::InvalidRequest,
                 "already signed in; sign out first",
+            ));
+        }
+        // Backpressure: earlier sign-outs are never evicted, so wait for them first.
+        if self.revocations.full() {
+            return Err(err(
+                ErrorCode::AccountUnavailable,
+                "earlier sign-outs are not confirmed yet; try again later",
             ));
         }
         let cancel = {
@@ -440,30 +497,20 @@ impl Account {
             let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if cancel.load(Ordering::SeqCst) {
                 drop(pending);
-                let _ = service.call(
-                    Method::Post,
-                    "/v1/auth/logout",
-                    None,
-                    Some(&json!({ "refresh_token": session.refresh_token })),
-                    REPLY_LIMIT,
-                );
+                let _ = self.revocations.add(session.refresh_token);
                 return Err(err(ErrorCode::Cancelled, "sign-in cancelled"));
             }
             if self.store.save(&session.stored()).is_err() {
                 drop(pending);
                 // An unsealed session would be lost on exit anyway; end it at the service.
-                let _ = service.call(
-                    Method::Post,
-                    "/v1/auth/logout",
-                    None,
-                    Some(&json!({ "refresh_token": session.refresh_token })),
-                    REPLY_LIMIT,
-                );
+                let _ = self.revocations.add(session.refresh_token);
                 return Err(err(
                     ErrorCode::Internal,
                     "could not store the session securely",
                 ));
             }
+            let mut session = session;
+            session.epoch = *self.epoch();
             *self.session() = Some(session);
             drop(pending);
             Ok(())
@@ -531,37 +578,59 @@ impl Account {
         }
     }
 
-    /// Device-local sign-out: forgets this device's session at once, then tells the
-    /// service best-effort. Other devices keep theirs; an outage does not block it.
+    /// Device-local sign-out: forgets this device's session at once and queues
+    /// `logout`, which is retried in the background until the service confirms it
+    /// (#334). Other devices keep theirs; no network call happens here.
     pub fn sign_out(&self) -> Result<AccountStatus, LauncherError> {
         // An open sign-in ends too, so its late answer cannot sign this device back in.
         self.cancel_sign_in();
-        let session = self.session().take();
-        let cleared = self.store.clear();
-        if let (Some(session), Ok(service)) = (session, self.service()) {
-            let _ = service.call(
-                Method::Post,
-                "/v1/auth/logout",
-                None,
-                Some(&json!({ "refresh_token": session.refresh_token })),
-                REPLY_LIMIT,
-            );
+        let mut epoch = self.epoch();
+        *epoch += 1;
+        // Never waits for a renewal in flight: that one sees the new epoch and
+        // queues the token it ends with. The sealed one is queued here meanwhile.
+        let token = match self.session.try_lock() {
+            Ok(mut guard) => guard.take().map(|s| s.refresh_token),
+            Err(TryLockError::Poisoned(e)) => e.into_inner().take().map(|s| s.refresh_token),
+            Err(TryLockError::WouldBlock) => self
+                .store
+                .load()
+                .ok()
+                .flatten()
+                .and_then(|b| serde_json::from_slice::<Stored>(&b).ok())
+                .map(|s| s.refresh_token),
+        };
+        // Queued before the session file goes, so no crash can lose it (see `new`).
+        // A failed write still signs out here; the worker keeps it and writes again.
+        if let (Some(token), Some(_)) = (token, &self.service) {
+            let _ = self.revocations.add(token);
         }
+        let cleared = self.store.clear();
+        drop(epoch);
         cleared.map_err(|_| err(ErrorCode::Internal, "could not remove the stored session"))?;
-        Ok(self.status())
+        Ok(self.status_of(None))
     }
 
-    /// Runs `f` only while `account_id` is signed in, holding the session lock until
-    /// it returns, so no sign-out, sign-in (a switch) or renewal lands in between
-    /// (#330: the Alpha profile handoff). Anyone else, or no one, is
-    /// [`ErrorCode::NotSignedIn`] and `f` never runs. `f` must not call this `Account`.
+    /// Runs `f` only while `account_id` is signed in, holding the session and then
+    /// the epoch lock until it returns (the order a renewal takes them), so no
+    /// sign-out, sign-in (a switch) or renewal lands in between (#330: the Alpha
+    /// profile handoff). A sign-out only takes `epoch` (#334), so holding `session`
+    /// alone would not stop it. Anyone else, or no one, is
+    /// [`ErrorCode::NotSignedIn`] and `f` never runs. `f` must be local (no network:
+    /// a sign-out waits for it) and must not call this `Account`.
     pub fn while_signed_in_as<T>(
         &self,
         account_id: &str,
         f: impl FnOnce() -> Result<T, LauncherError>,
     ) -> Result<T, LauncherError> {
+        // An unconfigured build never hands off, even with a leftover session file.
+        self.service()?;
         let guard = self.session();
-        if guard.as_ref().is_none_or(|s| s.account_id != account_id) {
+        let epoch = self.epoch();
+        // Re-checked under `epoch`: a sign-out may have landed after `session()` looked.
+        if guard
+            .as_ref()
+            .is_none_or(|s| s.account_id != account_id || s.epoch != *epoch)
+        {
             return Err(err(
                 ErrorCode::NotSignedIn,
                 "the signed-in account changed; sign in again",
@@ -569,6 +638,7 @@ impl Account {
         }
         let out = f();
         drop(guard);
+        drop(epoch);
         out
     }
 
@@ -608,22 +678,47 @@ impl Account {
                     .map(|(t, _)| t.clone())
                     .unwrap_or_default();
                 // Keep only the newest refresh token; the old one is retired at the service.
+                let epoch = self.epoch();
+                if *epoch != session.epoch {
+                    // Signed out during the renewal: the new token is never kept.
+                    let _ = self.revocations.add(next.refresh_token);
+                    *guard = None;
+                    return Err(err(ErrorCode::NotSignedIn, "signed out"));
+                }
                 let saved = self.store.save(&next.stored());
-                *session = next;
+                drop(epoch);
+                *session = Session {
+                    epoch: session.epoch,
+                    ..next
+                };
                 saved
                     .map_err(|_| err(ErrorCode::Internal, "could not store the renewed session"))?;
                 Ok(token)
             }
             Err(e) if e.code == ErrorCode::SignInRefused => {
                 // The service ended this session (revoked, signed out elsewhere, rotated away).
+                let epoch = self.epoch();
+                if *epoch == session.epoch {
+                    let _ = self.store.clear();
+                }
+                drop(epoch);
                 *guard = None;
-                let _ = self.store.clear();
                 Err(err(
                     ErrorCode::NotSignedIn,
                     "the session ended; sign in again",
                 ))
             }
-            Err(e) => Err(e),
+            Err(e) => {
+                let epoch = self.epoch();
+                if *epoch != session.epoch {
+                    // Signed out during a failed renewal: the old token may still be live.
+                    let _ = self.revocations.add(session.refresh_token.clone());
+                    drop(epoch);
+                    *guard = None;
+                    return Err(err(ErrorCode::NotSignedIn, "signed out"));
+                }
+                Err(e)
+            }
         }
     }
 

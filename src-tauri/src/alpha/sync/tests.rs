@@ -240,6 +240,7 @@ impl World {
         Account::new(
             Some(self.mock.service()),
             Box::new(Memory::signed_in(id, &format!("rt-{id}"))),
+            Box::new(Memory::default()),
             browser(
                 self.redirect.clone(),
                 "state=st-1&code=code-1",
@@ -1010,6 +1011,7 @@ fn the_public_board_needs_no_account_and_is_the_same_for_everyone() {
     w.set(|l| l.rows = rows());
     let nobody = Account::new(
         Some(w.mock.service()),
+        Box::new(Memory::default()),
         Box::new(Memory::default()),
         Box::new(|_| Ok(())),
     );

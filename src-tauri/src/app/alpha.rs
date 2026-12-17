@@ -394,6 +394,7 @@ mod tests {
         let account = Arc::new(Account::new(
             None,
             Box::new(Memory::signed_in("a", "rt-a")),
+            Box::new(Memory::default()),
             Box::new(|_| Ok(())),
         ));
         for exited in [false, true] {
