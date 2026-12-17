@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useApi } from "../api/context";
 import { subscribe } from "../api/subscribe";
-import { isLauncherError, type AlphaLeagueStatus, type AlphaStanding, type AlphaStandings, type AlphaSync } from "../api/types";
+import { isLauncherError, type AccountStatus, type AlphaLeagueStatus, type AlphaStanding, type AlphaStandings, type AlphaSync } from "../api/types";
 import { arrowKeys } from "../ui/focus";
 import { startedAgo } from "./format";
 
@@ -61,17 +61,32 @@ export function useCountdown(total: number, key: unknown): number {
   return left;
 }
 
-/** Alpha Play: sign-in, then the Alpha role, then native Alpha play. Never falls back to Standard. */
-export function useAlphaPlay(league: AlphaLeagueStatus | null, onLaunched: () => Promise<unknown>, fail: (e: unknown) => void) {
+/**
+ * Alpha Play: sign-in, then the Alpha role, then native Alpha play. Never falls back to Standard.
+ * A lost session refreshes the shared account (#328), so the Sign in row and notice agree.
+ * `denied` is the account the role check last refused, so its standings hide before native catches up.
+ */
+export function useAlphaPlay(
+  league: AlphaLeagueStatus | null,
+  onLaunched: () => Promise<unknown>,
+  fail: (e: unknown) => void,
+  refreshAccount: () => Promise<AccountStatus | null>,
+) {
   const api = useApi();
   const [block, setBlock] = useState<AlphaBlock | null>(null);
+  const [denied, setDenied] = useState<string | null>(null);
   const play = useCallback(async () => {
     setBlock(null);
+    const lost = async () => {
+      await refreshAccount();
+      setBlock({ kind: "sign_in" });
+    };
     try {
-      const account = await api.getAccountStatus();
-      if (account.state !== "signed_in") return setBlock({ kind: "sign_in" });
+      const account = await refreshAccount();
+      if (account?.state !== "signed_in") return setBlock({ kind: "sign_in" });
       const access = await api.getAlphaAccess();
-      if (access.status === "signed_out") return setBlock({ kind: "sign_in" });
+      setDenied(access.status === "not_eligible" ? account.account_id : null);
+      if (access.status === "signed_out") return await lost();
       if (access.status === "not_eligible") return setBlock({ kind: "not_eligible" });
       if (access.status === "unavailable") return setBlock({ kind: "outage", secs: retryAfter(access.retry_after) });
       if (league?.state !== "available") return setBlock({ kind: "unavailable" });
@@ -79,12 +94,31 @@ export function useAlphaPlay(league: AlphaLeagueStatus | null, onLaunched: () =>
       await onLaunched();
     } catch (e) {
       const code = isLauncherError(e) ? e.code : null;
-      if (code === "not_signed_in") setBlock({ kind: "sign_in" });
+      if (code === "not_signed_in") await lost();
       else if (code === "account_unavailable") setBlock({ kind: "outage", secs: retryAfter(null) });
       else fail(e);
     }
-  }, [api, league, onLaunched, fail]);
-  return { block, play, clear: useCallback(() => setBlock(null), []) };
+  }, [api, league, onLaunched, fail, refreshAccount]);
+  return { block, denied, play, clear: useCallback(() => setBlock(null), []) };
+}
+
+/** Whether the signed-in account `accountId` owns this PC's Alpha data and its eligibility is confirmed and current. */
+export function alphaEligible(league: AlphaLeagueStatus | null, accountId: string | null, denied: string | null, nowS: number): boolean {
+  return (
+    league?.state === "available" &&
+    accountId !== null &&
+    league.account_id === accountId &&
+    denied !== accountId &&
+    league.eligible_until !== null &&
+    league.eligible_until > nowS
+  );
+}
+
+/** The league as this player may see it: sync only for its owner, standings only while eligible. */
+export function visibleLeague(league: AlphaLeagueStatus | null, accountId: string | null, eligible: boolean): AlphaLeagueStatus | null {
+  if (league?.state !== "available") return league;
+  const own = accountId !== null && league.account_id === accountId;
+  return { ...league, sync: own ? league.sync : { state: "none" }, standings: eligible ? league.standings : null };
 }
 
 /** The status line beside Play in Alpha League. */

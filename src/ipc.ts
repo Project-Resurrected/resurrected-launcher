@@ -603,7 +603,13 @@ export interface AlphaStandings {
   hardcore: AlphaStanding[];
 }
 
-/** `get_alpha_league_status` (#329): local only, no network, no access check. */
+/**
+ * `get_alpha_league_status` (#329): local only, no network, no access check.
+ * `account_id`: the account whose Alpha progress and standings this PC holds (null: none).
+ * `eligible_until`: unix s until which that account's last "eligible" answer counts; null when unknown,
+ * expired, denied, signed out or another account. The UI shows sync only to `account_id` and standings
+ * only while it is signed in and eligible; native withholds them the same way.
+ */
 export type AlphaLeagueStatus =
   | { state: "unavailable" }
-  | { state: "available"; sync: AlphaSync; standings: AlphaStandings | null };
+  | { state: "available"; account_id: string | null; eligible_until: number | null; sync: AlphaSync; standings: AlphaStandings | null };

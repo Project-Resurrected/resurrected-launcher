@@ -33,7 +33,7 @@ import { rememberSaveBreakingAck, saveBreakingAcked } from "./saveAck";
 import { progressStats } from "./stats";
 import { PLAY_CHECK_MS, refreshCatalogWithin, type ProductData } from "./store";
 import { useAccount } from "../account/account";
-import { alphaLine, keepsLocal, MODE_NAME, Standings, useAlphaLeague, useAlphaPlay, useCountdown, type PlayMode } from "./AlphaPlay";
+import { alphaEligible, alphaLine, keepsLocal, MODE_NAME, Standings, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
 
 export type Tab = "overview" | "notes";
 
@@ -273,9 +273,20 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   const alphaOffered = product.id === "pd2r" && !!account.status && account.status.state !== "unavailable";
   const [mode, setMode] = useState<PlayMode>("standard");
   const alphaMode = alphaOffered && mode === "alpha" && (journey === "ready" || journey === "offline");
-  const league = useAlphaLeague(alphaOffered);
-  const alpha = useAlphaPlay(league, refresh, fail);
+  const nativeLeague = useAlphaLeague(alphaOffered);
+  const alpha = useAlphaPlay(nativeLeague, refresh, fail, account.refresh);
   const signedIn = account.status?.state === "signed_in";
+  const accountId = account.status?.state === "signed_in" ? account.status.account_id : null;
+  // Standings need the signed-in owner with confirmed, current eligibility; re-render when it expires.
+  const [nowS, setNowS] = useState(() => Date.now() / 1000);
+  const until = nativeLeague?.state === "available" ? nativeLeague.eligible_until : null;
+  useEffect(() => {
+    if (until === null) return;
+    const t = setTimeout(() => setNowS(Date.now() / 1000), Math.max(0, until * 1000 - Date.now()) + 50);
+    return () => clearTimeout(t);
+  }, [until]);
+  const eligible = alphaEligible(nativeLeague, accountId, alpha.denied, nowS);
+  const league = visibleLeague(nativeLeague, accountId, eligible);
   // A sign-in prompt is stale once the player has signed in.
   const alphaBlock = alpha.block?.kind === "sign_in" && signedIn ? null : alpha.block;
   const retryIn = useCountdown(alphaBlock?.kind === "outage" ? alphaBlock.secs : 0, alphaBlock);
@@ -699,21 +710,17 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
         return (
           <>
             {alphaOffered ? (
-              <span className="play-split">
-                <BusyButton
-                  className="primary"
-                  busy={pending.key === "play"}
-                  blocked={pending.key !== null || (alphaMode && alphaClosed)}
-                  aria-describedby={alphaMode && alphaClosed && !compact ? ids.alpha : undefined}
-                  onClick={() => void pending.run("play", alphaMode ? alpha.play : play)}
-                >
-                  Play
-                </BusyButton>
+              <span className="play-stack">
                 <Menu
                   label={`Play mode: ${MODE_NAME[alphaMode ? "alpha" : "standard"]}`}
-                  tone="primary"
-                  glyph="▾"
-                  className="mode-toggle"
+                  wide
+                  glyph={
+                    <>
+                      <span className="mode-name">{MODE_NAME[alphaMode ? "alpha" : "standard"]}</span>
+                      <span className="mode-chevron">▾</span>
+                    </>
+                  }
+                  className="mode-select"
                   menuClassName="mode-menu"
                   blocked={pending.key !== null}
                   items={(["standard", "alpha"] as const).map((m) => ({
@@ -725,6 +732,15 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                     },
                   }))}
                 />
+                <BusyButton
+                  className="primary"
+                  busy={pending.key === "play"}
+                  blocked={pending.key !== null || (alphaMode && alphaClosed)}
+                  aria-describedby={alphaMode && alphaClosed && !compact ? ids.alpha : undefined}
+                  onClick={() => void pending.run("play", alphaMode ? alpha.play : play)}
+                >
+                  Play
+                </BusyButton>
               </span>
             ) : (
               busy("primary", "Play", "play", play)
@@ -1049,7 +1065,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
               {alphaMode && alphaNotice()}
               <div className={`act${journey === "startup-failed" ? " act-failed" : ""}${lifts ? " lifts" : ""}`}>{actions(false)}</div>
             </div>
-            {alphaMode && league?.state === "available" ? (
+            {alphaMode && eligible && league?.state === "available" ? (
               <Standings standings={league.standings} />
             ) : (
               <NewsFeed news={feed.news} onOpen={feed.open} onRetry={feed.retry} retrying={feed.retrying} failedAt={feed.failedAt} />

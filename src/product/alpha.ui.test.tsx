@@ -31,6 +31,7 @@ const play = () => screen.findByRole("button", { name: "Play" });
 const toggle = () => screen.findByRole("button", { name: /^Play mode/ });
 const blocked = (b: HTMLElement) => b.getAttribute("aria-disabled") === "true";
 const sidebar = () => screen.getByRole("navigation", { name: "Launcher" });
+const standings = () => screen.queryByRole("region", { name: "Provisional standings" });
 
 async function choose(user: ReturnType<typeof userEvent.setup>, mode: "Standard" | "Alpha League") {
   await user.click(await toggle());
@@ -78,6 +79,35 @@ describe("the Play mode", () => {
     expect(screen.getByText(/Alpha League · sign in to play/)).toBeTruthy();
   });
 
+  it("shows the current mode in full above Play, with a chevron, open or closed, as wide as Play", async () => {
+    const { api, user } = mount({ account: "signed_out", league: "none" });
+    const t = await toggle();
+    const stack = t.closest(".play-stack")!;
+    // The selector comes first (above), then the one red Play; ⋯ stays beside Play.
+    expect([...stack.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Play mode: Standard", "Play"]);
+    expect(t.className).toMatch(/\bghost\b/);
+    expect(t.className).not.toMatch(/\bprimary\b/);
+    expect(stack.nextElementSibling?.querySelector("button")?.getAttribute("aria-label")).toBe("Manage PD2R");
+    expect(t.textContent).toBe("Standard▾");
+    await user.click(t);
+    expect((await toggle()).textContent).toBe("Standard▾");
+    await user.click(screen.getByRole("menuitemradio", { name: "Alpha League" }));
+    expect((await toggle()).textContent).toBe("Alpha League▾");
+    // By keyboard: Enter opens, arrows move, Enter chooses; the visible text follows.
+    (await toggle()).focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement?.textContent).toBe("Alpha League");
+    await user.keyboard("{ArrowUp}{Enter}");
+    expect((await toggle()).textContent).toBe("Standard▾");
+    expect(document.activeElement).toBe(await toggle());
+    expect(accountCalls(api)).toEqual([]);
+    // Same width in both modes: it stretches to Play, never truncates, and only Play is red.
+    const css = readFileSync("src/product/product.css", "utf8");
+    expect(css).toMatch(/\.play-stack > \.menu-wrap \{\s*position: absolute;\s*left: 0;\s*right: 0;\s*bottom: calc\(100% \+ 6px\);/);
+    expect(css).toMatch(/\.btn\.wide\.mode-select \{\s*width: 100%;\s*min-height: 34px;/);
+    expect(css).toMatch(/\.mode-select > span \{[^}]*white-space: nowrap;/);
+  });
+
   it("Standard plays account-free, whatever the account says", async () => {
     const { api, user } = mount({ account: "signed_out", access: "unavailable", league: "pending" });
     await choose(user, "Alpha League");
@@ -107,6 +137,7 @@ describe("Alpha League Play", () => {
     await user.click(await play());
     const notice = await screen.findByText(/Alpha League needs a Project account/);
     expect(accountCalls(api)).toEqual([]);
+    expect(standings()).toBeNull();
     await user.click(within(notice.closest(".notice") as HTMLElement).getByRole("button", { name: "Sign in" }));
     expect(await within(sidebar()).findByText("Finish in browser")).toBeTruthy();
     api.finishSignIn(true);
@@ -134,6 +165,7 @@ describe("Alpha League Play", () => {
     const { api, user } = mount({ account: "signed_in", access: "not_eligible", league: "pending" });
     await choose(user, "Alpha League");
     expect(screen.getByText(/progress saved on this PC · uploads automatically/)).toBeTruthy();
+    expect(standings()).toBeNull();
     await user.click(await play());
     expect(await screen.findByText(/doesn't have Alpha League access/)).toBeTruthy();
     expect(screen.getByText(/progress on this PC is kept/)).toBeTruthy();
@@ -148,6 +180,8 @@ describe("Alpha League Play", () => {
     await user.click(await play());
     expect(await screen.findByText(/can't be reached/)).toBeTruthy();
     expect(screen.getByText(/Try again in 30 s/)).toBeTruthy();
+    // Unknown eligibility: no standings.
+    expect(standings()).toBeNull();
     expect(blocked(await play())).toBe(true);
     await user.click(await play());
     expect(accountCalls(api)).toEqual(["getAlphaAccess"]);
@@ -165,6 +199,68 @@ describe("Alpha League Play", () => {
     await choose(user, "Alpha League");
     expect(screen.getByText(/Both are kept/)).toBeTruthy();
     expect(screen.getByText(/your progress is kept on this PC/)).toBeTruthy();
+  });
+});
+
+describe("who sees Alpha League data", () => {
+  it("standings hide when the role check refuses an account that was eligible", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "pending" });
+    await choose(user, "Alpha League");
+    expect(standings()).toBeTruthy();
+    api.setAccess("not_eligible");
+    await user.click(await play());
+    expect(await screen.findByText(/doesn't have Alpha League access/)).toBeTruthy();
+    expect(standings()).toBeNull();
+    // Its own pending progress is still mentioned.
+    expect(screen.getByText(/progress on this PC is kept/)).toBeTruthy();
+  });
+
+  it("standings hide on sign-out, and the next sign-in shows them only once eligible again", async () => {
+    const { user } = mount({ account: "signed_in", league: "committed" });
+    await choose(user, "Alpha League");
+    expect(standings()).toBeTruthy();
+    await user.click(await within(sidebar()).findByRole("button", { name: "Sign out" }));
+    await within(sidebar()).findByRole("button", { name: "Sign in" });
+    expect(standings()).toBeNull();
+    // Signed out sees no cached progress either.
+    expect(screen.queryByText(/progress uploaded/)).toBeNull();
+    expect(screen.getByText(/Alpha League · sign in to play/)).toBeTruthy();
+  });
+
+  it("another account's cached progress and standings stay hidden", async () => {
+    const { user } = mount({ account: "signed_in", league: "pending", cache: "other" });
+    await choose(user, "Alpha League");
+    expect(standings()).toBeNull();
+    expect(screen.queryByText(/progress saved on this PC/)).toBeNull();
+    expect(screen.getByText(/Alpha League · invite only/)).toBeTruthy();
+  });
+
+  it("an expired eligibility hides standings but keeps the owner's pending notice", async () => {
+    const { user } = mount({ account: "signed_in", league: "pending", cache: "expired" });
+    await choose(user, "Alpha League");
+    expect(standings()).toBeNull();
+    expect(screen.getByText(/progress saved on this PC · uploads automatically/)).toBeTruthy();
+  });
+
+  it("a lost session refreshes the shared account, asks for a sign-in and hides standings", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed" });
+    await choose(user, "Alpha League");
+    expect(standings()).toBeTruthy();
+    expect(await within(sidebar()).findByText("Signed in")).toBeTruthy();
+    api.loseSession();
+    await user.click(await play());
+    expect(await screen.findByText(/Alpha League needs a Project account/)).toBeTruthy();
+    expect(await within(sidebar()).findByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(standings()).toBeNull();
+    expect(accountCalls(api)).toEqual(["getAlphaAccess"]);
+  });
+
+  it("switching back to Standard shows the news feed, not the standings", async () => {
+    const { user } = mount({ account: "signed_in", league: "committed" });
+    await choose(user, "Alpha League");
+    expect(standings()).toBeTruthy();
+    await choose(user, "Standard");
+    expect(standings()).toBeNull();
   });
 });
 
@@ -214,13 +310,20 @@ describe("axe-core (#328)", () => {
     await user.click(screen.getByRole("menuitemradio", { name: "Alpha League" }));
     await user.click(await play());
     await screen.findByText(/Alpha League needs a Project account/);
-    expect(screen.getByRole("region", { name: "Provisional standings" })).toBeTruthy();
+    expect(standings()).toBeNull();
     expect(await violations()).toEqual([]);
     await user.click(within(sidebar()).getByRole("button", { name: "Sign in" }));
     await within(sidebar()).findByText("Finish in browser");
     expect(await violations()).toEqual([]);
     api.finishSignIn(true);
     await within(sidebar()).findByText("Signed in");
+    expect(await violations()).toEqual([]);
+  });
+
+  it("signed-in eligible standings have no violations", async () => {
+    const { user } = mount({ account: "signed_in", league: "committed" });
+    await choose(user, "Alpha League");
+    expect(standings()).toBeTruthy();
     expect(await violations()).toEqual([]);
   });
 });

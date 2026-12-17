@@ -105,8 +105,8 @@ describe("shell", () => {
       "Discord",
       "Ko-fi",
       "Overview",
-      "Play",
       "Play mode: Standard",
+      "Play",
       "Manage PD2R",
     ]);
     expect(order.slice(12).every((t) => /ago/.test(t))).toBe(true);

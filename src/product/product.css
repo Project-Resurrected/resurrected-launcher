@@ -187,38 +187,101 @@
   min-width: 200px;
 }
 
-/* #328: PD2R's Play with its mode toggle is one red control, as wide as Play alone. */
-.play-split {
+/* #328: PD2R's Play mode selector sits above Play, as wide as it. Only Play is red; ⋯ stays beside Play.
+   The row keeps its usual layout; its top padding holds the selector, so notices never meet the copy. */
+.act:has(> .play-stack) {
+  padding-top: 40px;
+}
+
+.play-stack {
+  position: relative;
   display: inline-flex;
-  gap: 1px;
 }
 
-.act .play-split > .btn.primary {
-  min-width: 200px;
-}
-
-.act .play-split .mode-toggle {
-  min-width: 60px;
-  font-size: 16px;
-}
-
-/* The mode menu opens up from the left edge of the toggle, clear of the news feed. */
-.play-split .mode-menu {
-  right: auto;
+.play-stack > .menu-wrap {
+  position: absolute;
   left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  display: flex;
+}
+
+/* The status line shrinks and wraps its own text, so switching modes never moves Play. */
+.act:has(> .play-stack) > .ready-line {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.act .play-stack > .btn.primary {
+  min-width: 220px;
+}
+
+.btn.wide.mode-select {
+  width: 100%;
+  min-height: 34px;
+  padding: 0 14px;
+  background: var(--scrim);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.btn.wide.mode-select:not([disabled], [aria-disabled="true"]):hover {
+  background: var(--panel);
+}
+
+.btn.wide.mode-select:not([disabled], [aria-disabled="true"]):active {
+  transform: none;
+}
+
+.mode-select > span {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.mode-chevron {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* The mode menu opens up from the selector, as wide as it, clear of Play and the news feed. */
+.play-stack .mode-menu {
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 0;
   transform-origin: bottom left;
 }
 
-/* At the top of Patch Notes it opens downwards. */
-.topact .play-split .mode-menu {
-  top: 56px;
-  bottom: auto;
-  transform-origin: top left;
+/* At the top of Patch Notes Play is narrow and the banner sits below it: the selector goes to Play's
+   left, in reading order, and its menu opens downwards. */
+.topact .act:has(> .play-stack) {
+  padding-top: 0;
 }
 
-.topact .play-split .mode-toggle {
-  min-width: 48px;
+.topact .play-stack {
+  gap: 8px;
+}
+
+.topact .play-stack > .menu-wrap {
+  position: relative;
+  bottom: auto;
+}
+
+.topact .play-stack .mode-select {
+  width: 150px;
   min-height: 48px;
+}
+
+.topact .play-stack .mode-menu {
+  top: calc(100% + 6px);
+  bottom: auto;
+  transform-origin: top left;
 }
 
 /* Provisional standings (#328) take the news feed's place and size while Alpha League is chosen. */

@@ -27,9 +27,10 @@ export interface MenuProps {
   className?: string;
   /** Another action is running (issue 138): the trigger is `aria-disabled` and the menu won't open. */
   blocked?: boolean;
-  /** The trigger's look and content: the ghost `⋯` by default. */
-  tone?: "ghost" | "primary";
+  /** The trigger's content: `⋯` by default. */
   glyph?: ReactNode;
+  /** A wide trigger that shows its value (#328), instead of the square. */
+  wide?: boolean;
   /** Extra class names for the menu list, e.g. to open it elsewhere. */
   menuClassName?: string;
 }
@@ -37,7 +38,7 @@ export interface MenuProps {
 const ITEM = "[role=menuitem], [role=menuitemradio]";
 
 /** The square `⋯` menu. Arrow keys move, Esc closes, focus returns to `⋯`. */
-export function Menu({ label, items, defaultOpen = false, className = "", blocked = false, tone = "ghost", glyph = "⋯", menuClassName = "" }: MenuProps) {
+export function Menu({ label, items, defaultOpen = false, className = "", blocked = false, glyph = "⋯", wide = false, menuClassName = "" }: MenuProps) {
   const [wantOpen, setOpen] = useState(defaultOpen);
   // A menu open when an action starts closes; it doesn't reopen by itself afterwards.
   const open = wantOpen && !blocked;
@@ -75,7 +76,7 @@ export function Menu({ label, items, defaultOpen = false, className = "", blocke
       <button
         ref={trigger}
         type="button"
-        className={`btn ${tone} square ${className}`}
+        className={`btn ghost ${wide ? "wide" : "square"} ${className}`}
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}

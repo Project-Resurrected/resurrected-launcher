@@ -471,6 +471,8 @@ export interface FixtureApi extends LauncherApi {
   finishSignIn(ok: boolean): void;
   /** Changes what the Alpha role check answers (tests: role removed, outage over). */
   setAccess(access: NonNullable<AccountFixture["access"]>): void;
+  /** The service ends the session: the next role check or Alpha play answers "signed out" and native clears it (tests). */
+  loseSession(): void;
 }
 
 /** Dev and tests: the account and Alpha League side of a fixture (#328), orthogonal to the scene. */
@@ -481,11 +483,15 @@ export interface AccountFixture {
   access?: "eligible" | "not_eligible" | "unavailable";
   /** The #329 league status: "unavailable" (default, as live builds today) or the sync state. */
   league?: "unavailable" | AlphaSync["state"];
+  /** Whose Alpha data this PC holds and whether its eligibility is current: "own" (default), "other" account, or "expired". */
+  cache?: "own" | "other" | "expired";
 }
 
 export const ACCOUNT_STATES = ["unavailable", "signed_out", "signed_in"] as const;
 export const ACCESS_STATES = ["eligible", "not_eligible", "unavailable"] as const;
 export const LEAGUE_STATES = ["unavailable", "none", "pending", "committed", "kept_local"] as const;
+export const CACHE_STATES = ["own", "other", "expired"] as const;
+const FIXTURE_ACCOUNT = "fixture-account";
 
 export interface FixtureOptions {
   /** Milliseconds between progress events (default 1000). */
@@ -510,7 +516,8 @@ const STANDINGS: AlphaStandings = {
   ],
 };
 
-function leagueStatus(league: AccountFixture["league"]): AlphaLeagueStatus {
+/** Like native: the cache owner, and an eligibility that counts only while that account is signed in and eligible. */
+function leagueStatus(league: AccountFixture["league"], cache: AccountFixture["cache"], eligibleNow: boolean): AlphaLeagueStatus {
   const sync: Record<AlphaSync["state"], AlphaSync> = {
     none: { state: "none" },
     pending: { state: "pending", retry_after: null },
@@ -518,7 +525,10 @@ function leagueStatus(league: AccountFixture["league"]): AlphaLeagueStatus {
     kept_local: { state: "kept_local" },
   };
   if (!league || league === "unavailable") return { state: "unavailable" };
-  return { state: "available", sync: sync[league], standings: structuredClone(STANDINGS) };
+  const nowS = Math.floor(Date.now() / 1000);
+  const eligible_until = cache === "expired" ? nowS - 60 : cache !== "other" && eligibleNow ? nowS + 3600 : null;
+  const account_id = cache === "other" ? "other-fixture-account" : FIXTURE_ACCOUNT;
+  return { state: "available", account_id, eligible_until, sync: sync[league], standings: structuredClone(STANDINGS) };
 }
 
 const refuse = (code: LauncherError["code"], message: string): Promise<never> =>
@@ -544,8 +554,14 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
   const windowFocus = new Set<() => void>();
   const acct = options.account ?? {};
   let account: AccountStatus =
-    acct.account === "signed_in" ? { state: "signed_in", account_id: "fixture-account" } : { state: acct.account ?? "signed_out" };
+    acct.account === "signed_in" ? { state: "signed_in", account_id: FIXTURE_ACCOUNT } : { state: acct.account ?? "signed_out" };
   let access = acct.access ?? "eligible";
+  let sessionLost = false;
+  const league = () => leagueStatus(acct.league, acct.cache, account.state === "signed_in" && access === "eligible");
+  const endSession = () => {
+    sessionLost = false;
+    account = { state: "signed_out" };
+  };
   let signingIn: { finish: (ok: boolean) => void; cancel: () => void } | null = null;
   const signInMs = options.signInMs === undefined ? 1500 : options.signInMs;
 
@@ -787,7 +803,7 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
           finish: (ok) => {
             end();
             if (!ok) return reject({ code: "sign_in_refused", message: "Sign-in did not complete." } satisfies LauncherError);
-            account = { state: "signed_in", account_id: "fixture-account" };
+            account = { state: "signed_in", account_id: FIXTURE_ACCOUNT };
             resolve(structuredClone(account));
           },
           cancel: () => {
@@ -813,6 +829,7 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
     },
     getAlphaAccess() {
       record("getAlphaAccess");
+      if (sessionLost) endSession();
       const answer: AlphaAccess =
         account.state !== "signed_in"
           ? { status: "signed_out" }
@@ -823,11 +840,12 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
     },
     getAlphaLeagueStatus() {
       record("getAlphaLeagueStatus");
-      return Promise.resolve(leagueStatus(acct.league));
+      return Promise.resolve(league());
     },
     playAlpha() {
       record("playAlpha");
-      if (leagueStatus(acct.league).state === "unavailable") return refuse("launch_failed", "Alpha League play isn't available in this launcher build.");
+      if (sessionLost) endSession();
+      if (league().state === "unavailable") return refuse("launch_failed", "Alpha League play isn't available in this launcher build.");
       if (account.state !== "signed_in") return refuse("not_signed_in", "Sign in first.");
       const game = { pid: 4343, image: "D2R.exe", since: Math.floor(Date.now() / 1000) };
       set({ readiness: { status: "running", since: game.since }, running_game: game, startup_failed: null });
@@ -836,6 +854,9 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
     finishSignIn: (ok) => signingIn?.finish(ok),
     setAccess: (next) => {
       access = next;
+    },
+    loseSession: () => {
+      sessionLost = true;
     },
 
     onStateChanged: (h) => subscribe(changed, h),
