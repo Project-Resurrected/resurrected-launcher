@@ -339,10 +339,11 @@ describe("who sees Alpha League data", () => {
     expect(new Set(boards).size).toBe(1);
   });
 
-  it("no board, an old season's board or no league build: one neutral line, never a sign-in ask", async () => {
+  it("no board, an old or unknown season's board or no league build: one neutral line, never a sign-in ask", async () => {
     const cases: [AccountFixture, RegExp][] = [
       [{ account: "signed_out", league: "committed", board: "none" }, /No current Alpha League standings/],
       [{ account: "signed_out", league: "committed", board: "old" }, /No current Alpha League standings/],
+      [{ account: "signed_out", league: "committed", board: "unknown" }, /No current Alpha League standings/],
       [{ account: "signed_in", league: "unavailable" }, /isn't available in this launcher build yet/],
       [{ account: "signed_out", league: "committed", board: "empty" }, /No characters yet/],
     ];

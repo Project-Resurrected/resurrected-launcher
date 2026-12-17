@@ -486,15 +486,16 @@ export interface AccountFixture {
   /** Whose Alpha data this PC holds and whether its eligibility is current: "own" (default), "other" account, or "expired". */
   cache?: "own" | "other" | "expired";
   /** The public board native last fetched, the same for every account: "rows" (default), "empty" ladders,
-   *  "none" (no active board), "old" (a previous season's board) or "long" (a long season label). */
-  board?: "rows" | "empty" | "none" | "old" | "long";
+   *  "none" (no active board), "old" (a previous season's board), "long" (a long season label) or "unknown"
+   *  (a board while this build's season is not known). */
+  board?: "rows" | "empty" | "none" | "old" | "long" | "unknown";
 }
 
 export const ACCOUNT_STATES = ["unavailable", "signed_out", "signed_in"] as const;
 export const ACCESS_STATES = ["eligible", "not_eligible", "unavailable"] as const;
 export const LEAGUE_STATES = ["unavailable", "none", "pending", "committed", "kept_local"] as const;
 export const CACHE_STATES = ["own", "other", "expired"] as const;
-export const BOARD_STATES = ["rows", "empty", "none", "old", "long"] as const;
+export const BOARD_STATES = ["rows", "empty", "none", "old", "long", "unknown"] as const;
 const FIXTURE_ACCOUNT = "fixture-account";
 /** Illustrative season id, like the one a #329 build pins. */
 export const FIXTURE_SEASON = "alpha-1";
@@ -541,7 +542,7 @@ function leagueStatus({ league, cache, board }: AccountFixture, eligibleNow: boo
   const rows = board === "empty" ? { softcore: [], hardcore: [] } : structuredClone(STANDINGS);
   return {
     state: "available",
-    season,
+    season: board === "unknown" ? null : season,
     account_id,
     eligible_until,
     sync: sync[league],

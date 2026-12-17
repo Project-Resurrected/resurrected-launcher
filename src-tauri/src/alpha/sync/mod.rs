@@ -16,7 +16,7 @@
 
 pub mod saves;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod wire;
 
 use std::collections::BTreeMap;

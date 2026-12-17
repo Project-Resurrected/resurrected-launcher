@@ -281,7 +281,7 @@ fn identity(
 
 /// A fake system browser: checks the page and plays Discord + the backend
 /// callback by sending `query` to the loopback URI.
-fn browser(
+pub(crate) fn browser(
     redirect: Arc<Mutex<String>>,
     query: &'static str,
     opened: Arc<Mutex<Vec<String>>>,
@@ -718,4 +718,46 @@ fn send_as_is_bound_to_one_account_and_snapshot_limits_to_alpha_routes() {
         .send_as("acct-1", Method::Get, "/v1/other", None, Limit::Snapshot)
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidRequest);
+}
+
+#[test]
+fn a_handoff_runs_only_as_its_account_and_holds_off_sign_out() {
+    let w = signed_in();
+    let ran = AtomicBool::new(false);
+    let e = w
+        .account
+        .while_signed_in_as("acct-2", || {
+            ran.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotSignedIn);
+    assert!(
+        !ran.load(Ordering::SeqCst),
+        "never runs for another account"
+    );
+
+    // A sign-out that starts during the handoff waits for it to finish.
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        w.account
+            .while_signed_in_as("acct-1", || {
+                let out = s.spawn(|| {
+                    w.account.sign_out().unwrap();
+                    done.load(Ordering::SeqCst)
+                });
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(!out.is_finished(), "sign-out waited");
+                done.store(true, Ordering::SeqCst);
+                Ok(out)
+            })
+            .map(|out| assert!(out.join().unwrap(), "sign-out ran after the handoff"))
+            .unwrap();
+    });
+    assert_eq!(w.account.status(), AccountStatus::SignedOut);
+    let e = w
+        .account
+        .while_signed_in_as("acct-1", || Ok(()))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotSignedIn);
 }

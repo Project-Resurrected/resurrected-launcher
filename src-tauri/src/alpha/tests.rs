@@ -28,7 +28,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The fixture loader build: [`EXE`] and [`CORE`] as 1.4.0-beta.
-fn trusted() -> TrustedLoader {
+pub(crate) fn trusted() -> TrustedLoader {
     let pin = |file, bytes: &[u8]| LoaderFile {
         file,
         size: bytes.len() as u64,
@@ -158,13 +158,13 @@ fn standard_files(mod_config: &str) -> Files {
 
 /// A disposable D2R root with the fixture loader, a safe global configuration, Alpha
 /// and an untouched Standard holding a player plugin.
-struct Install {
-    _dir: tempfile::TempDir,
-    _state_dir: tempfile::TempDir,
-    root: PathBuf,
-    alpha: ReleaseManifest,
-    standard: ReleaseManifest,
-    state: Mutex<StateStore>,
+pub(crate) struct Install {
+    pub(crate) _dir: tempfile::TempDir,
+    pub(crate) _state_dir: tempfile::TempDir,
+    pub(crate) root: PathBuf,
+    pub(crate) alpha: ReleaseManifest,
+    pub(crate) standard: ReleaseManifest,
+    pub(crate) state: Mutex<StateStore>,
 }
 
 /// The verified installed-release record of `m` in `root`.
@@ -221,6 +221,25 @@ fn install() -> Install {
     install_with(MOD_CONFIG)
 }
 
+/// [`install`] as the app can play it (#330): both releases list D2R 3.4.95032
+/// with its stamp, and `D2R.exe` carries that stamp.
+pub(crate) fn playable() -> Install {
+    let mut i = install();
+    let pin = |m: &mut Json| {
+        m["compatibility"]["game_builds"][0]["build"] = json!("3.4.95032");
+        m["compatibility"]["game_builds"][0]["pe_timestamp"] = json!(0x6ad8_1202u32);
+    };
+    i.alpha = manifest_with(ALPHA_FOLDER, ALPHA_FOLDER, &alpha_files(MOD_CONFIG), pin);
+    i.standard = manifest_with(
+        STANDARD_FOLDER,
+        STANDARD_FOLDER,
+        &standard_files(MOD_CONFIG),
+        pin,
+    );
+    write(&i.root, "D2R.exe", &pe(0x6ad8_1202));
+    i
+}
+
 impl Install {
     fn preflight(&self) -> Result<AlphaProfile, Refusal> {
         self.preflight_with(&self.alpha, &Readiness::Ready)
@@ -249,7 +268,7 @@ impl Install {
     }
 }
 
-fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(crate) fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn go(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
         for e in fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();

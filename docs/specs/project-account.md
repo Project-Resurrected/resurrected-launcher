@@ -26,7 +26,7 @@ A sign-in ends after 10 minutes (the service's state lifetime) or when `cancel_s
 
 ## Alpha access
 
-`get_alpha_access` asks `GET /v1/alpha/access` and answers `eligible`, `not_eligible`, `signed_out` or `unavailable` (with `retry_after` from a 503). Callers deny Alpha on anything but `eligible`. Not being eligible, or an outage, never signs out.
+`get_alpha_access` asks `GET /v1/alpha/access` and answers `eligible`, `not_eligible`, `signed_out` or `unavailable` (with `retry_after` from a 503). Callers deny Alpha on anything but `eligible`. Not being eligible, or an outage, never signs out. The command is `app::alpha::get_alpha_access` (#330): only an `eligible` answer for the signed-in account sets the Alpha eligibility cache, and any other answer clears it.
 
 ## Commands (UI: [alpha-play-ui.md](alpha-play-ui.md), #328)
 

@@ -317,6 +317,10 @@ pub struct Launcher {
     /// A game gone this soon after Play failed to start: [`STARTUP_WINDOW`]
     /// unless a test shortens it.
     pub startup_window: Duration,
+    /// The loader build Alpha preflight trusts: always [`crate::alpha::ALPHA_LOADER`]
+    /// outside unit tests, which install fixture loader bytes instead.
+    #[cfg(test)]
+    pub(super) alpha_loader: &'static crate::alpha::TrustedLoader,
     /// Recent operation errors, oldest first, for diagnostics.
     pub(super) recent_errors: Mutex<Vec<LauncherError>>,
     /// The last previewed and the last saved diagnostics report.
@@ -484,6 +488,8 @@ impl Launcher {
             startup: Mutex::default(),
             handoff_grace: HANDOFF_GRACE,
             startup_window: STARTUP_WINDOW,
+            #[cfg(test)]
+            alpha_loader: &crate::alpha::ALPHA_LOADER,
             recent_errors: Mutex::default(),
             exported: Mutex::default(),
         }

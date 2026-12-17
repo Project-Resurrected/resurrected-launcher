@@ -551,6 +551,27 @@ impl Account {
         Ok(self.status())
     }
 
+    /// Runs `f` only while `account_id` is signed in, holding the session lock until
+    /// it returns, so no sign-out, sign-in (a switch) or renewal lands in between
+    /// (#330: the Alpha profile handoff). Anyone else, or no one, is
+    /// [`ErrorCode::NotSignedIn`] and `f` never runs. `f` must not call this `Account`.
+    pub fn while_signed_in_as<T>(
+        &self,
+        account_id: &str,
+        f: impl FnOnce() -> Result<T, LauncherError>,
+    ) -> Result<T, LauncherError> {
+        let guard = self.session();
+        if guard.as_ref().is_none_or(|s| s.account_id != account_id) {
+            return Err(err(
+                ErrorCode::NotSignedIn,
+                "the signed-in account changed; sign in again",
+            ));
+        }
+        let out = f();
+        drop(guard);
+        out
+    }
+
     /// A live access token. Renews it when it is missing, near expiry or equal to
     /// `stale` (the one a request was just refused with). The session lock is held
     /// across the renewal, so concurrent callers wait and reuse its result.

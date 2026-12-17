@@ -5,8 +5,8 @@
 //! and the D2R location, readiness, catalog and Play commands in [`game`] (#60),
 //! the Settings and troubleshooting commands in [`settings`] and the window
 //! controls in [`window`] (#74), the news feed and outbound links in [`news`] (#80),
-//! the launcher self-update commands in [`selfupdate`] (#88), and the Project
-//! account commands in [`account`] (#327).
+//! the launcher self-update commands in [`selfupdate`] (#88), the Project
+//! account commands in [`account`] (#327) and Alpha League in [`alpha`] (#330).
 //! There is no generic shell, filesystem, path, URL, download or execute command,
 //! and there must never be one: arguments from the frontend are product IDs,
 //! intents, consents and inspection tokens only, and Rust validates every request.
@@ -120,7 +120,9 @@ pub fn invoke_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync 
         account::sign_in,
         account::cancel_sign_in,
         account::sign_out,
-        account::get_alpha_access
+        alpha::get_alpha_access,
+        alpha::get_alpha_league_status,
+        alpha::play_alpha
     ]
 }
 
@@ -353,6 +355,8 @@ mod tests {
         "cancel_sign_in",
         "sign_out",
         "get_alpha_access",
+        "get_alpha_league_status",
+        "play_alpha",
     ];
 
     fn root_file(rel: &str) -> String {

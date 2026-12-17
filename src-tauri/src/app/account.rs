@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use tauri::State;
 
-use crate::account::{Account, AccountStatus, AlphaAccess};
+use crate::account::{Account, AccountStatus};
 use crate::contract::{ErrorCode, LauncherError, Versioned};
 
 /// Runs `f` off the async runtime: sign-in waits on the browser and the network.
@@ -47,13 +47,4 @@ pub async fn sign_out(
     account: State<'_, Arc<Account>>,
 ) -> Result<Versioned<AccountStatus>, LauncherError> {
     blocking(&account, Account::sign_out).await
-}
-
-/// `get_alpha_access`: the Alpha Tester role check; never signs the player out
-/// for not being eligible or for an outage.
-#[tauri::command]
-pub async fn get_alpha_access(
-    account: State<'_, Arc<Account>>,
-) -> Result<Versioned<AlphaAccess>, LauncherError> {
-    blocking(&account, |a| Ok(a.alpha_access())).await
 }
