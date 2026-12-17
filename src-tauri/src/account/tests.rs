@@ -181,6 +181,7 @@ fn identity(
     redirect: Arc<Mutex<String>>,
     alpha: Arc<Mutex<(u16, &'static str)>>,
     refresh_ok: Arc<AtomicBool>,
+    slow_exchange: Arc<AtomicBool>,
 ) -> Mock {
     let n = Arc::new(AtomicUsize::new(1));
     let seen = Arc::new(Mutex::new(String::new()));
@@ -195,6 +196,9 @@ fn identity(
             )
         }
         "/v1/auth/exchange" => {
+            if slow_exchange.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(400));
+            }
             let v = hit.body["code_verifier"].as_str().unwrap_or("");
             let ok = hit.body["code"] == "code-1"
                 && hit.body["state"] == "st-1"
@@ -258,6 +262,7 @@ struct World {
     account: Account,
     alpha: Arc<Mutex<(u16, &'static str)>>,
     refresh_ok: Arc<AtomicBool>,
+    slow_exchange: Arc<AtomicBool>,
     opened: Arc<Mutex<Vec<String>>>,
 }
 
@@ -265,7 +270,13 @@ fn world(query: &'static str) -> World {
     let redirect = Arc::new(Mutex::new(String::new()));
     let alpha = Arc::new(Mutex::new((200, r#"{"eligible":true}"#)));
     let refresh_ok = Arc::new(AtomicBool::new(true));
-    let mock = identity(redirect.clone(), alpha.clone(), refresh_ok.clone());
+    let slow_exchange = Arc::new(AtomicBool::new(false));
+    let mock = identity(
+        redirect.clone(),
+        alpha.clone(),
+        refresh_ok.clone(),
+        slow_exchange.clone(),
+    );
     let store = Memory::default();
     let opened = Arc::new(Mutex::new(Vec::new()));
     let account = Account::new(
@@ -280,6 +291,7 @@ fn world(query: &'static str) -> World {
         account,
         alpha,
         refresh_ok,
+        slow_exchange,
         opened,
     }
 }
@@ -390,6 +402,34 @@ fn declined_and_cancelled_sign_ins_store_nothing() {
     assert_eq!(t.join().unwrap().unwrap_err().code, ErrorCode::Cancelled);
     assert_eq!(w.account.status(), AccountStatus::SignedOut);
     assert!(!w.account.cancel_sign_in());
+}
+
+/// A cancel or sign-out while the final exchange is in flight wins: the late
+/// tokens are never stored and are ended at the service (#328).
+#[test]
+fn a_late_exchange_never_signs_back_in_after_cancel_or_sign_out() {
+    for sign_out in [false, true] {
+        let w = Arc::new(world("state=st-1&code=code-1"));
+        w.slow_exchange.store(true, Ordering::SeqCst);
+        let a = w.clone();
+        let t = std::thread::spawn(move || a.account.sign_in());
+        while w.mock.hits("/v1/auth/exchange").is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if sign_out {
+            w.account.sign_out().unwrap();
+        } else {
+            assert!(w.account.cancel_sign_in());
+        }
+        assert_eq!(t.join().unwrap().unwrap_err().code, ErrorCode::Cancelled);
+        assert_eq!(w.account.status(), AccountStatus::SignedOut);
+        assert!(w.store.stored().is_none());
+        assert!(w
+            .mock
+            .hits("/v1/auth/logout")
+            .iter()
+            .any(|h| h.body["refresh_token"] == "refresh-1"));
+    }
 }
 
 #[test]

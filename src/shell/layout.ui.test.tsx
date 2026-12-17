@@ -114,11 +114,11 @@ describe("the sidebar with every stylesheet loaded (issue 123)", () => {
 });
 
 describe("scrolling pages and the window controls (issue 135)", () => {
-  /** Rules that scroll a whole page, not a box inside a dialog. */
+  /** Rules that scroll a whole page, not a box inside a dialog or the news column (#328), whose max-height keeps it under the tabs. */
   const pageScrollers = () =>
     sheets
       .flatMap((file) => rules(file).map((r) => ({ file, r })))
-      .filter(({ r }) => /auto|scroll/.test(r.style.overflowY || r.style.overflow) && !r.selectorText.includes(".dialog"));
+      .filter(({ r }) => /auto|scroll/.test(r.style.overflowY || r.style.overflow) && !r.selectorText.includes(".dialog") && r.selectorText !== ".side");
 
   it("the window controls are --titlebar-height tall", () => {
     const own = rules("src/shell/shell.css");

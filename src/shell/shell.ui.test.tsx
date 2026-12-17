@@ -91,23 +91,25 @@ describe("shell", () => {
     await loaded();
     await screen.findByText(/TCP\/IP co-op testing weekend/);
     const order: string[] = [];
-    for (let i = 0; i < 13; i++) {
+    for (let i = 0; i < 15; i++) {
       await user.tab();
       order.push(focused().getAttribute("aria-label") ?? focused().textContent!.replace(/\s+/g, " ").trim());
     }
-    expect(order.slice(0, 10)).toEqual([
+    expect(order.slice(0, 12)).toEqual([
       "Minimise",
       "Close",
       "Project Diablo 2: Resurrected",
+      "Sign in",
       "Settings",
       "GitHub",
       "Discord",
       "Ko-fi",
       "Overview",
+      "Play mode: Standard",
       "Play",
       "Manage PD2R",
     ]);
-    expect(order.slice(10).every((t) => /ago/.test(t))).toBe(true);
+    expect(order.slice(12).every((t) => /ago/.test(t))).toBe(true);
   });
 
   it("arrow keys move within the sidebar list; Enter activates", async () => {
@@ -380,7 +382,7 @@ describe("product page", () => {
 
   it("news: empty renders nothing; offline offers Retry", async () => {
     mount("ready", (a) => (a.scene.news.pd2r = { status: "ok", items: [] }));
-    await screen.findByRole("button", { name: /Play/ });
+    await screen.findByRole("button", { name: "Play" });
     // While news is still loading the section shows its heading; it must vanish once the empty list lands.
     await waitFor(() => expect(screen.queryByRole("region", { name: "News" })).toBeNull());
     expect(screen.queryByText("Nothing yet.")).toBeNull();

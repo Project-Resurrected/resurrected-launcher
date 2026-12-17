@@ -5,6 +5,9 @@
 // Every native type has one definition, in `src/ipc.ts`; these are type-only re-exports, so
 // nothing here loads `@tauri-apps/api`.
 import type {
+  AccountStatus,
+  AlphaAccess,
+  AlphaLeagueStatus,
   DiagnosticsPreview,
   Folder,
   GameLocation,
@@ -22,6 +25,12 @@ import type {
 } from "../ipc";
 
 export type {
+  AccountStatus,
+  AlphaAccess,
+  AlphaLeagueStatus,
+  AlphaStanding,
+  AlphaPublicStandings,
+  AlphaSync,
   CatalogState,
   DiagnosticsPreview,
   ErrorCode,
@@ -96,6 +105,17 @@ export interface LauncherApi {
   /** The project Discord (issue 135), from "Follow for updates on Discord" on products without a page. */
   openCommunityPage(): Promise<void>;
   openSocialLink(link: "github" | "discord" | "kofi"): Promise<void>;
+
+  // Project account (#327, #328)
+  getAccountStatus(): Promise<AccountStatus>;
+  signIn(): Promise<AccountStatus>;
+  cancelSignIn(): Promise<boolean>;
+  signOut(): Promise<AccountStatus>;
+  getAlphaAccess(): Promise<AlphaAccess>;
+
+  // Alpha League play (#329 contract; live answers "unavailable" until it is connected)
+  getAlphaLeagueStatus(): Promise<AlphaLeagueStatus>;
+  playAlpha(): Promise<RunningGame>;
 
   // Events
   onStateChanged(handler: () => void): Promise<Unlisten>;

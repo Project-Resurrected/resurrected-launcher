@@ -240,7 +240,7 @@
   animation: pop var(--dur-fast) var(--ease-out);
 }
 
-.menu [role="menuitem"] {
+.menu [role^="menuitem"] {
   width: 100%;
   text-align: left;
   padding: 10px 16px;
@@ -248,12 +248,12 @@
   transition: background var(--dur-fast) var(--ease-standard);
 }
 
-.menu [role="menuitem"]:hover,
-.menu [role="menuitem"]:focus-visible {
+.menu [role^="menuitem"]:hover,
+.menu [role^="menuitem"]:focus-visible {
   background: var(--line);
 }
 
-.menu [role="menuitem"]:focus-visible {
+.menu [role^="menuitem"]:focus-visible {
   outline-offset: -3px;
 }
 
@@ -265,6 +265,18 @@
 
 .menu .danger {
   color: var(--detail);
+}
+
+/* A checked choice (#328) shows a tick before its label. */
+.menu [role="menuitemradio"]::before {
+  content: "";
+  display: inline-block;
+  width: 18px;
+}
+
+.menu [role="menuitemradio"][aria-checked="true"]::before {
+  content: "✓";
+  color: var(--accent);
 }
 
 /* Unavailable items (issue 156) stay focusable and say why. */

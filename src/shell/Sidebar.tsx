@@ -6,6 +6,7 @@ import { useToast } from "../ui/Toast";
 import type { Badge } from "../product/journey";
 import { SettingsDot } from "../selfupdate/SettingsDot";
 import { arrowKeys } from "../ui/focus";
+import { AccountControl } from "./AccountControl";
 import { BRANDING } from "./branding";
 
 // Brand marks from Simple Icons (CC0), all on one 24x24 grid. The round GitHub mark fills the full
@@ -39,7 +40,7 @@ export interface SidebarProps {
   onSelect: (view: View) => void;
 }
 
-/** Branding, the products in spec order (arrow keys move between them), then Settings and the community links at the bottom. */
+/** Branding, the products in spec order (arrow keys move between them), then the optional Sign in, Settings and the community links at the bottom. */
 export function Sidebar({ view, badges, onSelect }: SidebarProps) {
   const api = useApi();
   const toast = useToast();
@@ -72,6 +73,7 @@ export function Sidebar({ view, badges, onSelect }: SidebarProps) {
           );
         })}
       </ul>
+      <AccountControl />
       <button
         type="button"
         className="item settings"
