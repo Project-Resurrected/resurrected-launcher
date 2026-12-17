@@ -32,6 +32,7 @@
 //! changing it later moves the per-user data directory.
 
 mod account;
+pub mod alpha;
 mod game;
 mod news;
 mod operations;

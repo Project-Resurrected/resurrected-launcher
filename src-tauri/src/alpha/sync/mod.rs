@@ -1,0 +1,1084 @@
+//! Automatic Alpha League save sync (#329).
+//!
+//! Before an Alpha launch [`AlphaSync::prepare`] recovers anything left by a
+//! crash or tray quit, uploads pending progress, then pulls both modes with
+//! `POST /v1/alpha/{season}/{mode}/launch` (idempotent enrollment), verifies
+//! every byte and publishes the profile into the one `PD2RLeague` save folder
+//! with an atomic folder swap. After a verified departure (`pd2r-session.json`)
+//! or process exit, [`AlphaSync::capture`] settles the complete save set into a
+//! durable outbox and [`AlphaSync::flush`] uploads it.
+//!
+//! Isolation: the save folder belongs to one profile, (account, season, build);
+//! another profile parks it whole in launcher data. Each upload is bound to the
+//! account that played it ([`Account::send_as`]) and is only committed on a
+//! matching receipt. Nothing is ever deleted: conflicts, refusals and loose files
+//! are kept beside the outbox. Standard's saves are never read or written.
+
+pub mod saves;
+#[cfg(test)]
+mod tests;
+pub mod wire;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::account::{Account, Limit, Method};
+use crate::contract::{ErrorCode, LauncherError};
+use saves::Unsettled;
+use wire::{content_digest, sha256_hex, Files, Mode, Snapshot, EMPTY_DIGEST};
+
+/// The Alpha season this build may join, fixed at build time; unset means this
+/// build cannot launch Alpha League.
+pub const SEASON: Option<&str> = option_env!("PROJECT_ALPHA_SEASON");
+
+/// How long an `eligible` answer counts: the service's own role cache.
+const ELIGIBLE_FOR: u64 = 300;
+/// Retry after an outage with no `Retry-After`, and the longest wait honoured.
+const RETRY_DEFAULT: u64 = 30;
+const RETRY_MAX: u64 = 300;
+/// Rows kept per standings tab.
+const TOP: usize = 5;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn err(code: ErrorCode, message: impl Into<String>) -> LauncherError {
+    LauncherError::new(code, message)
+}
+
+fn io_err(what: &str, e: io::Error) -> LauncherError {
+    err(ErrorCode::Internal, format!("Alpha saves: {what}: {e}"))
+}
+
+/// A random 128-bit lowercase hex value: request IDs and `PD2R_ALPHA_RUN`.
+pub fn random_hex() -> Result<String, LauncherError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| err(ErrorCode::Internal, "no system randomness"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Whose saves the folder holds: one account, season and mod build.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    pub account_id: String,
+    pub season: String,
+    pub build: String,
+}
+
+impl Profile {
+    fn id(&self) -> String {
+        sha256_hex(format!("{}\0{}\0{}", self.account_id, self.season, self.build).as_bytes())[..32]
+            .to_owned()
+    }
+}
+
+fn line_id(account_id: &str, season: &str, mode: Mode) -> String {
+    sha256_hex(format!("{account_id}\0{season}\0{}", mode.as_str()).as_bytes())[..32].to_owned()
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Owner {
+    current: Option<Profile>,
+    /// A swap in progress. Its line states apply only once the folder holds
+    /// exactly `files`, so a crash never pairs old files with a newer base.
+    next: Option<Swap>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Swap {
+    profile: Profile,
+    files: BTreeMap<String, String>,
+    lines: Vec<(String, Line)>,
+}
+
+/// The last verified server state of one (account, season, mode) line.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Line {
+    account_id: String,
+    season: String,
+    mode: Option<Mode>,
+    revision: u64,
+    digest: String,
+    content_digest: String,
+    committed_at: Option<u64>,
+    /// Local progress kept aside: a conflict, a refusal or files that went missing.
+    kept_local: bool,
+    /// The last upload was refused for lack of the Alpha role; it stays pending.
+    access_lost: bool,
+    /// Content digests already kept aside: never queued or sent again.
+    #[serde(default)]
+    kept: Vec<String>,
+}
+
+/// One durable pending upload: exactly the request that is (re)sent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Upload {
+    account_id: String,
+    season: String,
+    mode: Mode,
+    base_revision: u64,
+    request_id: String,
+    content_digest: String,
+    files: BTreeMap<String, String>,
+    /// Possibly sent: from now on only the identical request may go out.
+    attempted: bool,
+    retry_at: Option<u64>,
+}
+
+/// What the UI may know (`get_alpha_league_status`, docs/specs/alpha-play-ui.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum LeagueStatus {
+    Unavailable,
+    Available {
+        account_id: Option<String>,
+        eligible_until: Option<u64>,
+        sync: SyncState,
+        standings: Option<Standings>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SyncState {
+    None,
+    Pending { retry_after: Option<u64> },
+    Committed { at: u64 },
+    KeptLocal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Standings {
+    pub fetched_at: u64,
+    pub softcore: Vec<Standing>,
+    pub hardcore: Vec<Standing>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Standing {
+    pub rank: u32,
+    pub character: String,
+    pub class: String,
+    pub level: u32,
+    pub fallen: bool,
+    pub mine: bool,
+}
+
+/// Eligibility and standings, in memory only and for one account.
+#[derive(Default)]
+struct Cache {
+    account_id: Option<String>,
+    eligible_until: Option<u64>,
+    standings: Option<Standings>,
+}
+
+/// Both modes' verified heads, ready for [`AlphaSync::publish`].
+#[derive(Debug, Clone)]
+pub struct Pulled {
+    pub profile: Profile,
+    heads: Vec<(Mode, Snapshot)>,
+}
+
+/// Re-checks the departure hint after the save set settled; `false` abandons.
+pub type StillLeft<'a> = &'a dyn Fn() -> bool;
+
+/// The sync engine. One per launcher; every disk step runs under one lock.
+pub struct AlphaSync {
+    root: PathBuf,
+    live: PathBuf,
+    season: Option<String>,
+    lock: Mutex<()>,
+    cache: Mutex<Cache>,
+    settle: Duration,
+    notify: Box<dyn Fn() + Send + Sync>,
+}
+
+impl AlphaSync {
+    /// `root`: launcher-private data; `live`: the `PD2RLeague` save folder;
+    /// `season`: the pinned season ([`SEASON`]); `notify`: emits
+    /// `product-state-changed`.
+    pub fn new(
+        root: PathBuf,
+        live: PathBuf,
+        season: Option<String>,
+        notify: Box<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self {
+            root,
+            live,
+            season,
+            lock: Mutex::new(()),
+            cache: Mutex::new(Cache::default()),
+            settle: Duration::from_secs(2),
+            notify,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_settle(mut self, settle: Duration) -> Self {
+        self.settle = settle;
+        self
+    }
+
+    /// Makes every pending upload due now, as if its retry time had passed.
+    #[cfg(test)]
+    fn due_now(&self) {
+        for (path, mut u) in fs::read_dir(self.path(&["outbox"]))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| Some((e.path(), Self::read_json::<Upload>(&e.path()).ok()??)))
+        {
+            u.retry_at = None;
+            Self::write_json(&path, &u).unwrap();
+        }
+    }
+
+    pub fn available(&self) -> bool {
+        self.season.is_some()
+    }
+
+    pub fn save_folder(&self) -> &Path {
+        &self.live
+    }
+
+    fn season(&self) -> Result<&str, LauncherError> {
+        self.season.as_deref().ok_or_else(|| {
+            err(
+                ErrorCode::AccountUnavailable,
+                "this launcher build cannot launch Alpha League",
+            )
+        })
+    }
+
+    fn guard(&self) -> MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn cache(&self) -> MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // ---- durable files ----
+
+    fn path(&self, parts: &[&str]) -> PathBuf {
+        parts.iter().fold(self.root.clone(), |p, s| p.join(s))
+    }
+
+    fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, LauncherError> {
+        match fs::read(path) {
+            Ok(b) => serde_json::from_slice(&b)
+                .map(Some)
+                .map_err(|_| err(ErrorCode::Internal, "Alpha sync state is unreadable")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_err("reading sync state", e)),
+        }
+    }
+
+    fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), LauncherError> {
+        crate::state::write_atomic(path, &serde_json::to_vec(value).expect("serializable"))
+    }
+
+    fn owner(&self) -> Result<Owner, LauncherError> {
+        Ok(Self::read_json(&self.path(&["owner.json"]))?.unwrap_or_default())
+    }
+
+    fn line(&self, id: &str) -> Result<Option<Line>, LauncherError> {
+        Self::read_json(&self.path(&["lines", &format!("{id}.json")]))
+    }
+
+    fn set_line(&self, id: &str, line: &Line) -> Result<(), LauncherError> {
+        Self::write_json(&self.path(&["lines", &format!("{id}.json")]), line)
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        self.each_json("lines", |_| true)
+    }
+
+    fn uploads(&self) -> Vec<Upload> {
+        self.each_json("outbox", |n| !n.ends_with(".next.json"))
+    }
+
+    fn each_json<T: for<'de> Deserialize<'de>>(
+        &self,
+        dir: &str,
+        keep: impl Fn(&str) -> bool,
+    ) -> Vec<T> {
+        let Ok(entries) = fs::read_dir(self.path(&[dir])) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.ends_with(".json") && keep(n))
+            })
+            .filter_map(|e| Self::read_json(&e.path()).ok().flatten())
+            .collect()
+    }
+
+    fn outbox(&self, id: &str, next: bool) -> PathBuf {
+        let name = if next {
+            format!("{id}.next.json")
+        } else {
+            format!("{id}.json")
+        };
+        self.path(&["outbox", &name])
+    }
+
+    /// Copies `files` to `kept/<line>-<time>/`, the local copy of a conflict or
+    /// refusal. Returns once it is on disk.
+    fn keep(&self, id: &str, files: &Files) -> Result<(), LauncherError> {
+        let mut dir = self.path(&["kept", &format!("{id}-{}", now())]);
+        let mut n = 0;
+        while dir.exists() {
+            n += 1;
+            dir = self.path(&["kept", &format!("{id}-{}-{n}", now())]);
+        }
+        saves::write_files(&dir, files).map_err(|e| io_err("keeping local progress", e))
+    }
+
+    fn mark_kept(&self, id: &str) -> Result<(), LauncherError> {
+        if let Some(mut line) = self.line(id)? {
+            line.kept_local = true;
+            self.set_line(id, &line)?;
+        }
+        Ok(())
+    }
+
+    /// Keeps `files` aside once (a pull is about to replace them) and marks the line.
+    fn keep_once(&self, id: &str, files: &Files) -> Result<(), LauncherError> {
+        let digest = content_digest(files);
+        let mut line = self.line(id)?.unwrap_or_default();
+        if !line.kept.contains(&digest) {
+            self.keep(id, files)?;
+            line.kept.push(digest);
+        }
+        line.kept_local = true;
+        self.set_line(id, &line)
+    }
+
+    // ---- status and the eligibility cache ----
+
+    /// The league status for whoever is signed in now (`None`: nobody). Local only.
+    pub fn status(&self, signed_in: Option<&str>) -> LeagueStatus {
+        if !self.available() {
+            return LeagueStatus::Unavailable;
+        }
+        let owner = self
+            .owner()
+            .ok()
+            .and_then(|o| o.current)
+            .map(|p| p.account_id);
+        let (eligible_until, standings) = {
+            let mut c = self.cache();
+            let current = c.account_id.is_some()
+                && c.account_id.as_deref() == signed_in
+                && c.eligible_until.is_some_and(|t| t > now());
+            if !current && (c.account_id.is_some() || c.standings.is_some()) {
+                *c = Cache::default();
+            }
+            let shown = current && owner.as_deref() == signed_in;
+            (
+                c.eligible_until,
+                if shown { c.standings.clone() } else { None },
+            )
+        };
+        let sync = match signed_in.filter(|a| owner.as_deref() == Some(*a)) {
+            Some(a) => self.sync_of(a),
+            None => SyncState::None,
+        };
+        LeagueStatus::Available {
+            account_id: owner,
+            eligible_until,
+            sync,
+            standings,
+        }
+    }
+
+    fn sync_of(&self, account_id: &str) -> SyncState {
+        let season = self.season.as_deref().unwrap_or_default();
+        let lines: Vec<Line> = self
+            .lines()
+            .into_iter()
+            .filter(|l| l.account_id == account_id && l.season == season)
+            .collect();
+        let uploads: Vec<Upload> = self
+            .uploads()
+            .into_iter()
+            .filter(|u| u.account_id == account_id)
+            .collect();
+        if lines.iter().any(|l| l.kept_local || l.access_lost) {
+            return SyncState::KeptLocal;
+        }
+        if !uploads.is_empty() {
+            let t = now();
+            let retry_after = uploads
+                .iter()
+                .filter_map(|u| u.retry_at)
+                .max()
+                .map(|r| r.saturating_sub(t))
+                .filter(|s| *s > 0);
+            return SyncState::Pending { retry_after };
+        }
+        match lines.iter().filter_map(|l| l.committed_at).max() {
+            Some(at) => SyncState::Committed { at },
+            None => SyncState::None,
+        }
+    }
+
+    /// Records the answer of a role check for `account_id`: only `eligible` sets an
+    /// expiry; anything else clears the cache at once.
+    pub fn note_access(&self, account_id: Option<&str>, eligible: bool) {
+        let changed = {
+            let mut c = self.cache();
+            match (account_id, eligible) {
+                (Some(a), true) => {
+                    if c.account_id.as_deref() != Some(a) {
+                        *c = Cache::default();
+                    }
+                    c.account_id = Some(a.to_owned());
+                    c.eligible_until = Some(now() + ELIGIBLE_FOR);
+                    false
+                }
+                _ => {
+                    let had = c.account_id.is_some();
+                    *c = Cache::default();
+                    had
+                }
+            }
+        };
+        if changed {
+            (self.notify)();
+        }
+    }
+
+    // ---- access ----
+
+    /// The prelaunch role check: eligible now, for this pinned season and this
+    /// installed Alpha build, not frozen, with both modes.
+    pub fn check_access(
+        &self,
+        account: &Account,
+        account_id: &str,
+        build: &str,
+    ) -> Result<(), LauncherError> {
+        let season = self.season()?;
+        let reply = match account.send_as(
+            account_id,
+            Method::Get,
+            "/v1/alpha/access",
+            None,
+            Limit::Json,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                if e.code == ErrorCode::NotSignedIn {
+                    self.note_access(None, false);
+                }
+                return Err(e);
+            }
+        };
+        let access = match reply.status {
+            200 => serde_json::from_slice::<wire::Access>(&reply.body).ok(),
+            403 => Some(wire::Access {
+                eligible: false,
+                season: None,
+                build: None,
+                frozen: None,
+                modes: None,
+            }),
+            _ => None,
+        };
+        let Some(access) = access else {
+            return Err(err(
+                ErrorCode::AccountUnavailable,
+                "the Alpha League service did not answer",
+            ));
+        };
+        if !access.eligible {
+            self.note_access(None, false);
+            return Err(err(
+                ErrorCode::SignInRefused,
+                "this account doesn't have Alpha League access",
+            ));
+        }
+        self.note_access(Some(account_id), true);
+        let modes = access.modes.unwrap_or_default();
+        if access.season.as_deref() != Some(season)
+            || access.build.as_deref() != Some(build)
+            || access.frozen != Some(false)
+            || !Mode::BOTH
+                .iter()
+                .all(|m| modes.iter().any(|x| x == m.as_str()))
+        {
+            return Err(err(
+                ErrorCode::GameBuildUnsupported,
+                "the Alpha League season or build does not match this install",
+            ));
+        }
+        Ok(())
+    }
+
+    // ---- recovery and capture ----
+
+    /// Finishes or rolls back a swap a crash interrupted, then captures whatever
+    /// the owner played since (a tray quit or crash after the game). Call only when
+    /// no game runs.
+    pub fn recover(&self) -> Result<(), LauncherError> {
+        let _g = self.guard();
+        self.recover_locked()?;
+        // No game runs, so nothing is moving: one read is settled.
+        self.capture_locked(None, Duration::ZERO)
+    }
+
+    fn recover_locked(&self) -> Result<(), LauncherError> {
+        saves::repair_swap(&self.live).map_err(|e| io_err("repairing the save folder", e))?;
+        let mut owner = self.owner()?;
+        if let Some(swap) = owner.next.take() {
+            let now_there =
+                saves::fingerprint(&self.live).map_err(|e| io_err("reading saves", e))?;
+            if now_there == swap.files {
+                self.finish_swap(&mut owner, swap)?;
+            } else {
+                Self::write_json(&self.path(&["owner.json"]), &owner)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Settles the owner's save set for each mode and queues changed progress for
+    /// upload. `still_left` (after a departure hint) is asked after the files
+    /// settled; `false` (a rejoin) abandons the capture.
+    pub fn capture(&self, still_left: Option<StillLeft<'_>>) -> Result<(), LauncherError> {
+        let _g = self.guard();
+        self.capture_locked(still_left, self.settle)
+    }
+
+    fn capture_locked(
+        &self,
+        still_left: Option<StillLeft<'_>>,
+        pause: Duration,
+    ) -> Result<(), LauncherError> {
+        let Some(profile) = self.owner()?.current else {
+            return Ok(());
+        };
+        let mut settled = Vec::new();
+        for mode in Mode::BOTH {
+            let id = line_id(&profile.account_id, &profile.season, mode);
+            match saves::settled(&self.live, mode, pause) {
+                Ok(files) => settled.push((mode, id, files)),
+                Err(Unsettled::Moving) => return Ok(()),
+                Err(Unsettled::Io(e)) => return Err(io_err("reading saves", e)),
+                // Mid-session the game may still be writing a pair; exit decides.
+                Err(Unsettled::Set(wire::SetProblem::Incomplete(_))) if still_left.is_some() => {
+                    return Ok(())
+                }
+                // Incomplete at exit or unsendable: the files stay in place and are
+                // kept before any pull replaces them; never uploaded.
+                Err(Unsettled::Set(_)) => self.mark_kept(&id)?,
+            }
+        }
+        if still_left.is_some_and(|f| !f()) {
+            return Ok(());
+        }
+        for (mode, id, files) in settled {
+            self.queue(&profile, mode, &id, files)?;
+        }
+        Ok(())
+    }
+
+    fn queue(
+        &self,
+        profile: &Profile,
+        mode: Mode,
+        id: &str,
+        files: Files,
+    ) -> Result<(), LauncherError> {
+        let Some(mut line) = self.line(id)? else {
+            return Ok(());
+        };
+        let digest = content_digest(&files);
+        if digest == line.content_digest || line.kept.contains(&digest) {
+            return Ok(());
+        }
+        if files.is_empty() {
+            // Committed files vanished: keep the server copy, report, never "delete".
+            line.kept_local = true;
+            return self.set_line(id, &line);
+        }
+        let main: Option<Upload> = Self::read_json(&self.outbox(id, false))?;
+        let next = main.as_ref().is_some_and(|u| u.attempted);
+        if main.as_ref().is_some_and(|u| u.content_digest == digest) {
+            return Ok(());
+        }
+        let base = match &main {
+            // Played on from the possibly committed upload: it becomes the base.
+            Some(u) if u.attempted => u.base_revision + 1,
+            Some(u) => u.base_revision,
+            None => line.revision,
+        };
+        let upload = Upload {
+            account_id: profile.account_id.clone(),
+            season: profile.season.clone(),
+            mode,
+            base_revision: base,
+            request_id: random_hex()?,
+            content_digest: digest,
+            files: wire::encode(&files),
+            attempted: false,
+            retry_at: None,
+        };
+        Self::write_json(&self.outbox(id, next), &upload)
+    }
+
+    // ---- upload ----
+
+    /// Sends every due upload of the signed-in account, never another's. Returns
+    /// whether something is still pending for it.
+    pub fn flush(&self, account: &Account) -> bool {
+        let _g = self.guard();
+        let signed_in = match account.status() {
+            crate::account::AccountStatus::SignedIn { account_id } => account_id,
+            _ => return false,
+        };
+        let mut changed = false;
+        // A commit may promote a follow-up upload, which is then due at once.
+        let pending = loop {
+            let (mut pending, mut resolved) = (false, false);
+            for mut upload in self.uploads() {
+                if upload.account_id != signed_in {
+                    continue;
+                }
+                if upload.retry_at.is_some_and(|t| t > now()) {
+                    pending = true;
+                    continue;
+                }
+                match self.send(account, &mut upload) {
+                    Ok(done) => {
+                        changed = true;
+                        resolved |= done;
+                        pending |= !done;
+                    }
+                    Err(_) => {
+                        pending = true;
+                        break;
+                    }
+                }
+            }
+            if !resolved || pending {
+                break pending;
+            }
+        };
+        if changed {
+            (self.notify)();
+        }
+        pending
+    }
+
+    /// One upload. `Ok(true)`: resolved (committed or kept aside); `Ok(false)`:
+    /// pending with a retry time; `Err`: signed out, stop for now.
+    fn send(&self, account: &Account, upload: &mut Upload) -> Result<bool, LauncherError> {
+        let id = line_id(&upload.account_id, &upload.season, upload.mode);
+        let path = self.outbox(&id, false);
+        if !upload.attempted {
+            upload.attempted = true;
+            Self::write_json(&path, upload)?;
+        }
+        let route = format!(
+            "/v1/alpha/{}/{}/snapshot",
+            upload.season,
+            upload.mode.as_str()
+        );
+        let body = json!({
+            "base_revision": upload.base_revision,
+            "request_id": upload.request_id,
+            "content_digest": upload.content_digest,
+            "files": upload.files,
+        });
+        let reply = match account.send_as(
+            &upload.account_id,
+            Method::Put,
+            &route,
+            Some(&body),
+            Limit::Json,
+        ) {
+            Ok(r) => r,
+            Err(e) if e.code == ErrorCode::NotSignedIn => return Err(e),
+            Err(_) => return self.later(&path, upload, None).map(|()| false),
+        };
+        match reply.status {
+            200 => match wire::receipt(
+                &reply.body,
+                &upload.request_id,
+                upload.base_revision,
+                &upload.content_digest,
+            ) {
+                Some(r) => self.committed(&id, upload, r).map(|()| true),
+                // Not our receipt: never counted; the identical request goes again.
+                None => self.later(&path, upload, None).map(|()| false),
+            },
+            403 => {
+                if let Some(mut line) = self.line(&id)? {
+                    line.access_lost = true;
+                    self.set_line(&id, &line)?;
+                }
+                self.later(&path, upload, Some(RETRY_MAX)).map(|()| false)
+            }
+            401 => Err(err(ErrorCode::NotSignedIn, "the session ended")),
+            400 | 409 | 413 | 422 => {
+                self.set_aside(&id)?;
+                Ok(true)
+            }
+            _ => self.later(&path, upload, reply.retry_after).map(|()| false),
+        }
+    }
+
+    fn later(
+        &self,
+        path: &Path,
+        upload: &mut Upload,
+        hint: Option<u64>,
+    ) -> Result<(), LauncherError> {
+        upload.retry_at = Some(now() + hint.unwrap_or(RETRY_DEFAULT).clamp(1, RETRY_MAX));
+        Self::write_json(path, upload)
+    }
+
+    /// The server refused or conflicts: keep the local copy (and any later one),
+    /// leave the server copy alone, never resend these files.
+    fn set_aside(&self, id: &str) -> Result<(), LauncherError> {
+        let mut digests = Vec::new();
+        for next in [false, true] {
+            let path = self.outbox(id, next);
+            if let Some(u) = Self::read_json::<Upload>(&path)? {
+                self.keep(id, &decode_all(&u.files)?)?;
+                digests.push(u.content_digest);
+                fs::remove_file(&path).map_err(|e| io_err("clearing the outbox", e))?;
+            }
+        }
+        if let Some(mut line) = self.line(id)? {
+            line.kept_local = true;
+            line.kept.extend(digests);
+            self.set_line(id, &line)?;
+        }
+        Ok(())
+    }
+
+    fn committed(&self, id: &str, upload: &Upload, r: wire::Receipt) -> Result<(), LauncherError> {
+        let mut line = self.line(id)?.unwrap_or(Line {
+            account_id: upload.account_id.clone(),
+            season: upload.season.clone(),
+            mode: Some(upload.mode),
+            ..Line::default()
+        });
+        line.revision = r.revision;
+        line.digest = r.digest;
+        line.content_digest = r.content_digest;
+        line.committed_at = Some(now());
+        line.access_lost = false;
+        line.kept_local = false;
+        self.set_line(id, &line)?;
+        let main = self.outbox(id, false);
+        let next = self.outbox(id, true);
+        match Self::read_json::<Upload>(&next)? {
+            Some(mut n) => {
+                n.base_revision = r.revision;
+                Self::write_json(&main, &n)?;
+                fs::remove_file(&next).map_err(|e| io_err("clearing the outbox", e))
+            }
+            None => fs::remove_file(&main).map_err(|e| io_err("clearing the outbox", e)),
+        }
+    }
+
+    // ---- launch ----
+
+    /// The network half of an Alpha launch, for `account_id` (signed in, role
+    /// just checked) on the installed Alpha `build`; call with no game running.
+    /// Recovers and uploads pending progress, then enrolls and pulls both modes
+    /// and verifies every byte. Writes nothing to the save folder: [`publish`]
+    /// does, under the launcher's operation lock. Refuses on an outage or while
+    /// this account's progress cannot upload yet.
+    ///
+    /// [`publish`]: AlphaSync::publish
+    pub fn pull(
+        &self,
+        account: &Account,
+        account_id: &str,
+        build: &str,
+    ) -> Result<Pulled, LauncherError> {
+        let season = self.season()?.to_owned();
+        self.recover()?;
+        if self.flush(account) {
+            return Err(err(
+                ErrorCode::AccountUnavailable,
+                "Alpha progress on this PC has not uploaded yet",
+            ));
+        }
+        let mut heads = Vec::new();
+        for mode in Mode::BOTH {
+            let route = format!("/v1/alpha/{season}/{}/launch", mode.as_str());
+            let reply = account.send_as(
+                account_id,
+                Method::Post,
+                &route,
+                Some(&json!({})),
+                Limit::Snapshot,
+            )?;
+            match reply.status {
+                200 => {}
+                403 => {
+                    self.note_access(None, false);
+                    return Err(err(
+                        ErrorCode::SignInRefused,
+                        "this account doesn't have Alpha League access",
+                    ));
+                }
+                409 => {
+                    return Err(err(
+                        ErrorCode::AccountUnavailable,
+                        "the Alpha League season is closed",
+                    ))
+                }
+                _ => {
+                    return Err(err(
+                        ErrorCode::AccountUnavailable,
+                        "the Alpha League service did not answer",
+                    ))
+                }
+            }
+            let head = wire::snapshot(&reply.body, &season, mode)
+                .map_err(|m| err(ErrorCode::VerificationFailed, m))?;
+            heads.push((mode, head));
+        }
+        let profile = Profile {
+            account_id: account_id.to_owned(),
+            season,
+            build: build.to_owned(),
+        };
+        Ok(Pulled { profile, heads })
+    }
+
+    /// Puts a [`pull`](AlphaSync::pull)'s profile into the save folder in one swap;
+    /// call with no game running. Whatever the folder held that the server does not
+    /// have is kept first.
+    pub fn publish(&self, pulled: &Pulled) -> Result<(), LauncherError> {
+        {
+            let _g = self.guard();
+            self.recover_locked()?;
+            self.publish_locked(&pulled.profile, &pulled.heads)?;
+        }
+        (self.notify)();
+        Ok(())
+    }
+
+    fn publish_locked(
+        &self,
+        profile: &Profile,
+        heads: &[(Mode, Snapshot)],
+    ) -> Result<(), LauncherError> {
+        let mut owner = self.owner()?;
+        let parked = |p: &Profile| self.path(&["parked", &p.id()]);
+        let staged = saves::suffixed(&self.live, ".pd2r-staging");
+        let source = match &owner.current {
+            Some(cur) if cur == profile => self.live.clone(),
+            other => {
+                // Never reuse another profile's (or nobody's) files as this one.
+                let aside = match other {
+                    Some(cur) => parked(cur),
+                    None => self.path(&["loose", &format!("{}-{}", now(), random_hex()?)]),
+                };
+                if !saves::list(&self.live)
+                    .map_err(|e| io_err("reading saves", e))?
+                    .is_empty()
+                {
+                    saves::copy_flat(&self.live, &aside).map_err(|e| io_err("parking saves", e))?;
+                }
+                parked(profile)
+            }
+        };
+        saves::remove_dir(&staged).map_err(|e| io_err("staging", e))?;
+        saves::copy_flat(&source, &staged).map_err(|e| io_err("staging", e))?;
+        let mut lines = Vec::new();
+        for (mode, head) in heads {
+            let id = line_id(&profile.account_id, &profile.season, *mode);
+            let local = saves::read_mode(&staged, *mode).map_err(|e| io_err("staging", e))?;
+            let digest = content_digest(&local);
+            let line = self.line(&id)?;
+            // Pending uploads are safe in the outbox; committed and kept copies too.
+            let pending = [false, true].into_iter().try_fold(false, |found, next| {
+                Self::read_json::<Upload>(&self.outbox(&id, next))
+                    .map(|u| found || u.is_some_and(|u| u.content_digest == digest))
+            })?;
+            let known = digest == head.content_digest
+                || digest == EMPTY_DIGEST
+                || pending
+                || line
+                    .as_ref()
+                    .is_some_and(|l| l.content_digest == digest || l.kept.contains(&digest));
+            if !known {
+                self.keep_once(&id, &local)?;
+            }
+            for name in local.keys() {
+                fs::remove_file(staged.join(name)).map_err(|e| io_err("staging", e))?;
+            }
+            saves::write_files(&staged, &head.files).map_err(|e| io_err("staging", e))?;
+            // Re-read: keeping local files above may have marked it.
+            let mut line = self.line(&id)?.unwrap_or_default();
+            line.account_id.clone_from(&profile.account_id);
+            line.season.clone_from(&profile.season);
+            line.mode = Some(*mode);
+            line.revision = head.revision;
+            line.digest.clone_from(&head.digest);
+            line.content_digest.clone_from(&head.content_digest);
+            lines.push((id, line));
+        }
+        let files = saves::fingerprint(&staged).map_err(|e| io_err("staging", e))?;
+        let swap = Swap {
+            profile: profile.clone(),
+            files,
+            lines,
+        };
+        owner.next = Some(swap);
+        Self::write_json(&self.path(&["owner.json"]), &owner)?;
+        saves::swap(&self.live, &staged).map_err(|e| io_err("replacing the save folder", e))?;
+        let swap = owner.next.take().expect("set above");
+        self.finish_swap(&mut owner, swap)?;
+        saves::remove_dir(&parked(profile)).map_err(|e| io_err("unparking saves", e))
+    }
+
+    /// The folder now holds `swap`'s files: its lines and owner become current.
+    fn finish_swap(&self, owner: &mut Owner, swap: Swap) -> Result<(), LauncherError> {
+        for (id, line) in &swap.lines {
+            self.set_line(id, line)?;
+        }
+        owner.current = Some(swap.profile);
+        owner.next = None;
+        Self::write_json(&self.path(&["owner.json"]), owner)
+    }
+
+    // ---- standings ----
+
+    /// Fetches both provisional boards for the owner while it is eligible; marks
+    /// its own characters. Failures keep the last list.
+    pub fn refresh_standings(&self, account: &Account) {
+        let Some(season) = self.season.clone() else {
+            return;
+        };
+        let account_id = {
+            let c = self.cache();
+            match (&c.account_id, c.eligible_until) {
+                (Some(a), Some(t)) if t > now() => a.clone(),
+                _ => return,
+            }
+        };
+        let owner = self.owner().ok().and_then(|o| o.current);
+        if owner.as_ref().map(|p| p.account_id.as_str()) != Some(account_id.as_str()) {
+            return;
+        }
+        let mine: Vec<String> = saves::list(&self.live)
+            .unwrap_or_default()
+            .into_keys()
+            .filter_map(|n| n.strip_suffix(".d2s").map(str::to_owned))
+            .collect();
+        let mut boards = Vec::new();
+        for mode in Mode::BOTH {
+            let route = format!("/v1/alpha/{season}/{}/standings", mode.as_str());
+            let Ok(reply) = account.send_as(&account_id, Method::Get, &route, None, Limit::Json)
+            else {
+                return;
+            };
+            if reply.status == 403 {
+                self.note_access(None, false);
+                return;
+            }
+            let Some(rows) = (reply.status == 200)
+                .then(|| wire::standings(&reply.body, &season, mode, TOP))
+                .flatten()
+            else {
+                return;
+            };
+            boards.push(
+                rows.into_iter()
+                    .map(|r| Standing {
+                        mine: mine.contains(&r.name),
+                        rank: r.rank,
+                        character: r.name,
+                        class: r.class,
+                        level: r.level,
+                        fallen: r.fallen,
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let hardcore = boards.pop().unwrap_or_default();
+        let softcore = boards.pop().unwrap_or_default();
+        {
+            let mut c = self.cache();
+            if c.account_id.as_deref() != Some(account_id.as_str()) {
+                return;
+            }
+            c.standings = Some(Standings {
+                fetched_at: now(),
+                softcore,
+                hardcore,
+            });
+        }
+        (self.notify)();
+    }
+}
+
+fn decode_all(files: &BTreeMap<String, String>) -> Result<Files, LauncherError> {
+    use base64::Engine;
+    files
+        .iter()
+        .map(|(n, t)| {
+            base64::engine::general_purpose::STANDARD
+                .decode(t)
+                .map(|b| (n.clone(), b))
+                .map_err(|_| err(ErrorCode::Internal, "outbox entry unreadable"))
+        })
+        .collect()
+}
+
+/// `pd2r-session.json` as core-rules writes it (PD2R docs/alpha-session-hint.md).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hint {
+    pub version: u32,
+    pub run: String,
+    pub pid: u32,
+    pub generation: u64,
+    pub state: String,
+}
+
+impl Hint {
+    pub fn left(&self) -> bool {
+        self.state == "left"
+    }
+}
+
+/// The hint for launch `run` in `live`; `None` when missing, malformed, of another
+/// version or run, or in an unknown state.
+pub fn read_hint(live: &Path, run: &str) -> Option<Hint> {
+    let bytes = fs::read(live.join(saves::HINT)).ok()?;
+    if bytes.len() > 4096 {
+        return None;
+    }
+    let h: Hint = serde_json::from_slice(&bytes).ok()?;
+    (h.version == 1
+        && h.run == run
+        && h.generation >= 1
+        && matches!(h.state.as_str(), "in-game" | "left"))
+    .then_some(h)
+}

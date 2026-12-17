@@ -1,0 +1,292 @@
+//! The league service's Alpha snapshot wire format (#329), checked before
+//! anything is written: flat file names, canonical bounded base64, per-file and
+//! total size caps, complete character pairs of the right mode, and the
+//! `content_digest` recomputed from the decoded bytes.
+
+use std::collections::BTreeMap;
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+/// One save line's mode. Standard never has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Softcore,
+    Hardcore,
+}
+
+impl Mode {
+    pub const BOTH: [Mode; 2] = [Mode::Softcore, Mode::Hardcore];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Softcore => "softcore",
+            Mode::Hardcore => "hardcore",
+        }
+    }
+
+    /// The shared stash names this mode may hold: bank 3, then banks 1-2.
+    pub fn stashes(self) -> [&'static str; 2] {
+        match self {
+            Mode::Softcore => [
+                "ModernSharedStashSoftCoreV2.d2i",
+                "SharedStashSoftCoreV2.d2i",
+            ],
+            Mode::Hardcore => [
+                "ModernSharedStashHardCoreV2.d2i",
+                "SharedStashHardCoreV2.d2i",
+            ],
+        }
+    }
+}
+
+/// A whole profile for one mode: flat file name to bytes.
+pub type Files = BTreeMap<String, Vec<u8>>;
+
+pub const MAX_FILE: usize = 1024 * 1024;
+pub const MAX_TOTAL: usize = 8 * 1024 * 1024;
+pub const MAX_CHARACTERS: usize = 24;
+/// `sha256("[]")`: the empty profile.
+pub const EMPTY_DIGEST: &str = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
+
+/// Offset of the status byte in a `.d2s`; bit 2 is Hardcore.
+const STATUS: usize = 0x14;
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let d = Sha256::digest(bytes);
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The service's `content_digest`: SHA-256 of `[[name,size,sha256],...]` sorted by
+/// name, no whitespace.
+pub fn content_digest(files: &Files) -> String {
+    let list: Vec<(&str, usize, String)> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.len(), sha256_hex(b)))
+        .collect();
+    sha256_hex(&serde_json::to_vec(&list).expect("plain values serialize"))
+}
+
+/// `<name>.d2s` / `<name>.d2rl`: 2-15 characters, a letter first, then letters, `-`, `_`.
+fn character_stem(name: &str) -> Option<(&str, bool)> {
+    let (stem, save) = if let Some(s) = name.strip_suffix(".d2s") {
+        (s, true)
+    } else {
+        (name.strip_suffix(".d2rl")?, false)
+    };
+    let ok = (2..=15).contains(&stem.len())
+        && stem.as_bytes()[0].is_ascii_alphabetic()
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || b == b'-' || b == b'_');
+    ok.then_some((stem, save))
+}
+
+/// Whether `name` is a file of `mode`'s synced profile by name alone.
+pub fn synced_name(name: &str, mode: Mode) -> bool {
+    character_stem(name).is_some() || mode.stashes().contains(&name)
+}
+
+/// The mode a character save says it is, `None` when too short to tell.
+pub fn save_mode(d2s: &[u8]) -> Option<Mode> {
+    let status = *d2s.get(STATUS)?;
+    Some(if status & 4 != 0 {
+        Mode::Hardcore
+    } else {
+        Mode::Softcore
+    })
+}
+
+/// Why a file set is not one complete profile of its mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetProblem {
+    /// A name the service would refuse, or two names equal ignoring case.
+    Name(String),
+    /// A `.d2s` without its `.d2rl` or the other way round: not settled yet.
+    Incomplete(String),
+    /// A save of the other mode, or two stashes.
+    Mixed(String),
+    TooLarge,
+}
+
+/// Checks `files` is one complete profile of `mode` within the service's limits.
+pub fn check_set(files: &Files, mode: Mode) -> Result<(), SetProblem> {
+    let mut seen = std::collections::HashSet::new();
+    let (mut total, mut characters, mut stash) = (0usize, 0usize, None);
+    for (name, bytes) in files {
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(SetProblem::Name(name.clone()));
+        }
+        if bytes.len() > MAX_FILE {
+            return Err(SetProblem::TooLarge);
+        }
+        total += bytes.len();
+        if mode.stashes().contains(&name.as_str()) {
+            if stash.replace(name).is_some() {
+                return Err(SetProblem::Mixed(name.clone()));
+            }
+            continue;
+        }
+        let Some((stem, save)) = character_stem(name) else {
+            return Err(SetProblem::Name(name.clone()));
+        };
+        let partner = if save {
+            format!("{stem}.d2rl")
+        } else {
+            format!("{stem}.d2s")
+        };
+        if !files.contains_key(&partner) {
+            return Err(SetProblem::Incomplete(name.clone()));
+        }
+        if save {
+            characters += 1;
+            if save_mode(bytes) != Some(mode) {
+                return Err(SetProblem::Mixed(name.clone()));
+            }
+        }
+    }
+    if total > MAX_TOTAL || characters > MAX_CHARACTERS {
+        return Err(SetProblem::TooLarge);
+    }
+    Ok(())
+}
+
+/// A verified snapshot from `POST .../launch` or `GET .../snapshot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub revision: u64,
+    pub digest: String,
+    pub content_digest: String,
+    pub files: Files,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSnapshot {
+    season: String,
+    mode: String,
+    revision: u64,
+    digest: String,
+    content_digest: String,
+    files: BTreeMap<String, String>,
+}
+
+/// Base64 that decodes to at most [`MAX_FILE`] bytes and re-encodes to itself.
+fn decode(text: &str) -> Option<Vec<u8>> {
+    if text.len() > MAX_FILE.div_ceil(3) * 4 {
+        return None;
+    }
+    let bytes = STANDARD.decode(text).ok()?;
+    (STANDARD.encode(&bytes) == text).then_some(bytes)
+}
+
+pub fn encode(files: &Files) -> BTreeMap<String, String> {
+    files
+        .iter()
+        .map(|(n, b)| (n.clone(), STANDARD.encode(b)))
+        .collect()
+}
+
+/// Parses and verifies a snapshot of `season`/`mode`. Every check runs before the
+/// caller writes anything; any failure refuses the whole pull.
+pub fn snapshot(body: &[u8], season: &str, mode: Mode) -> Result<Snapshot, String> {
+    let raw: RawSnapshot =
+        serde_json::from_slice(body).map_err(|_| "malformed snapshot".to_owned())?;
+    if raw.season != season || raw.mode != mode.as_str() {
+        return Err("snapshot of another season or mode".into());
+    }
+    if raw.revision < 1 || !hex64(&raw.digest) || !hex64(&raw.content_digest) {
+        return Err("snapshot revision or digest malformed".into());
+    }
+    let mut files = Files::new();
+    for (name, text) in &raw.files {
+        let bytes = decode(text).ok_or("snapshot file not canonical bounded base64")?;
+        files.insert(name.clone(), bytes);
+    }
+    check_set(&files, mode).map_err(|p| format!("snapshot file set refused: {p:?}"))?;
+    if content_digest(&files) != raw.content_digest {
+        return Err("snapshot content digest mismatch".into());
+    }
+    Ok(Snapshot {
+        revision: raw.revision,
+        digest: raw.digest,
+        content_digest: raw.content_digest,
+        files,
+    })
+}
+
+/// A commit receipt from `PUT .../snapshot`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Receipt {
+    pub revision: u64,
+    pub request_id: String,
+    pub digest: String,
+    pub content_digest: String,
+}
+
+/// A receipt counts only when it names exactly the upload sent: request ID,
+/// content digest, the revision after its base, and a well-formed digest.
+pub fn receipt(body: &[u8], request_id: &str, base: u64, content_digest: &str) -> Option<Receipt> {
+    let r: Receipt = serde_json::from_slice(body).ok()?;
+    (r.request_id == request_id
+        && r.content_digest == content_digest
+        && Some(r.revision) == base.checked_add(1)
+        && hex64(&r.digest))
+    .then_some(r)
+}
+
+/// `{"error": code}` of a refusal, `""` when absent.
+pub fn error_code(body: &[u8]) -> String {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// `GET /v1/alpha/access` when eligible.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Access {
+    pub eligible: bool,
+    #[serde(default)]
+    pub season: Option<String>,
+    #[serde(default)]
+    pub build: Option<String>,
+    #[serde(default)]
+    pub frozen: Option<bool>,
+    #[serde(default)]
+    pub modes: Option<Vec<String>>,
+}
+
+/// One provisional standings row as the service sends it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Row {
+    pub rank: u32,
+    pub name: String,
+    pub class: String,
+    pub level: u32,
+    pub fallen: bool,
+}
+
+#[derive(Deserialize)]
+struct Board {
+    season: String,
+    mode: String,
+    status: String,
+    rows: Vec<Row>,
+}
+
+/// The top rows of `season`/`mode`'s provisional board, or `None` when malformed.
+pub fn standings(body: &[u8], season: &str, mode: Mode, top: usize) -> Option<Vec<Row>> {
+    let b: Board = serde_json::from_slice(body).ok()?;
+    (b.season == season && b.mode == mode.as_str() && b.status == "provisional")
+        .then(|| b.rows.into_iter().take(top).collect())
+}

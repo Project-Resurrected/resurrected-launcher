@@ -21,7 +21,7 @@
 pub mod loopback;
 pub mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,6 +51,10 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Access tokens are renewed this long before they expire.
 const RENEW_MARGIN: Duration = Duration::from_secs(60);
 const REPLY_LIMIT: u64 = 64 * 1024;
+/// Alpha snapshot replies (#329): a whole profile, at most 8 MiB of files in base64
+/// plus JSON, under the service's 12 MiB snapshot body limit. Only
+/// [`Account::send_as`] with [`Limit::Snapshot`] reads this much.
+pub const SNAPSHOT_LIMIT: u64 = 12 * 1024 * 1024;
 const TOKEN_LIMIT: usize = 4096;
 
 /// What the frontend may know about sign-in: never a token.
@@ -86,6 +90,15 @@ pub struct Reply {
     pub status: u16,
     pub retry_after: Option<u64>,
     pub body: Vec<u8>,
+}
+
+/// How many reply bytes [`Account::send_as`] reads before refusing the reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// The ordinary 64 KiB JSON limit.
+    Json,
+    /// [`SNAPSHOT_LIMIT`], for Alpha snapshot routes only.
+    Snapshot,
 }
 
 /// HTTP methods [`Account::send`] allows.
@@ -167,6 +180,7 @@ impl Service {
         path: &str,
         bearer: Option<&str>,
         body: Option<&Value>,
+        limit: u64,
     ) -> Result<Reply, LauncherError> {
         let method = match method {
             Method::Get => "GET",
@@ -201,7 +215,7 @@ impl Service {
         let body = response
             .body_mut()
             .with_config()
-            .limit(REPLY_LIMIT)
+            .limit(limit)
             .read_to_vec()
             .map_err(|_| unavailable())?;
         Ok(Reply {
@@ -218,7 +232,7 @@ impl Service {
         path: &str,
         body: Value,
     ) -> Result<T, LauncherError> {
-        let reply = self.call(Method::Post, path, None, Some(&body))?;
+        let reply = self.call(Method::Post, path, None, Some(&body), REPLY_LIMIT)?;
         match reply.status {
             200..=299 => serde_json::from_slice(&reply.body).map_err(|_| unavailable()),
             400 | 401 | 403 => Err(err(
@@ -428,6 +442,7 @@ impl Account {
                     "/v1/auth/logout",
                     None,
                     Some(&json!({ "refresh_token": session.refresh_token })),
+                    REPLY_LIMIT,
                 );
                 return Err(err(
                     ErrorCode::Internal,
@@ -511,6 +526,7 @@ impl Account {
                 "/v1/auth/logout",
                 None,
                 Some(&json!({ "refresh_token": session.refresh_token })),
+                REPLY_LIMIT,
             );
         }
         cleared.map_err(|_| err(ErrorCode::Internal, "could not remove the stored session"))?;
@@ -520,11 +536,18 @@ impl Account {
     /// A live access token. Renews it when it is missing, near expiry or equal to
     /// `stale` (the one a request was just refused with). The session lock is held
     /// across the renewal, so concurrent callers wait and reuse its result.
-    fn access_token(&self, stale: Option<&str>) -> Result<String, LauncherError> {
+    /// `expect` binds the token to one account: another signed-in account is
+    /// [`ErrorCode::NotSignedIn`], checked under the same lock that hands out the token.
+    fn access_token(
+        &self,
+        stale: Option<&str>,
+        expect: Option<&str>,
+    ) -> Result<String, LauncherError> {
         let service = self.service()?;
         let mut guard = self.session();
         let session = guard
             .as_mut()
+            .filter(|s| expect.is_none_or(|a| a == s.account_id))
             .ok_or_else(|| err(ErrorCode::NotSignedIn, "not signed in"))?;
         if let Some((token, until)) = &session.access {
             if Some(token.as_str()) != stale && Instant::now() + RENEW_MARGIN < *until {
@@ -574,6 +597,40 @@ impl Account {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Reply, LauncherError> {
+        self.send_inner(None, method, path, body, REPLY_LIMIT)
+    }
+
+    /// [`Account::send`] only as `account_id`: if another account (or none) is
+    /// signed in, also after a renewal, nothing is sent and it is
+    /// [`ErrorCode::NotSignedIn`]. So a pending Alpha upload is never sent as
+    /// someone else. [`Limit::Snapshot`] reads up to [`SNAPSHOT_LIMIT`] and only on
+    /// `/v1/alpha/` routes; sign-in routes keep their own limit.
+    pub fn send_as(
+        &self,
+        account_id: &str,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        limit: Limit,
+    ) -> Result<Reply, LauncherError> {
+        let limit = match limit {
+            Limit::Json => REPLY_LIMIT,
+            Limit::Snapshot if path.starts_with("/v1/alpha/") => SNAPSHOT_LIMIT,
+            Limit::Snapshot => {
+                return Err(err(ErrorCode::InvalidRequest, "not a snapshot route"));
+            }
+        };
+        self.send_inner(Some(account_id), method, path, body, limit)
+    }
+
+    fn send_inner(
+        &self,
+        expect: Option<&str>,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        limit: u64,
+    ) -> Result<Reply, LauncherError> {
         let safe = path.starts_with("/v1/")
             && !path.starts_with("/v1/auth/")
             && path.split('/').all(|seg| seg != "." && seg != "..")
@@ -588,13 +645,13 @@ impl Account {
             ));
         }
         let service = self.service()?;
-        let token = self.access_token(None)?;
-        let reply = service.call(method, path, Some(&token), body)?;
+        let token = self.access_token(None, expect)?;
+        let reply = service.call(method, path, Some(&token), body, limit)?;
         if reply.status != 401 {
             return Ok(reply);
         }
-        let token = self.access_token(Some(&token))?;
-        service.call(method, path, Some(&token), body)
+        let token = self.access_token(Some(&token), expect)?;
+        service.call(method, path, Some(&token), body, limit)
     }
 
     /// The Alpha Tester role check. Never changes the global sign-in except when the

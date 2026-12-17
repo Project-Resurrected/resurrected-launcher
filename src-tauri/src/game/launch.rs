@@ -32,6 +32,18 @@ pub fn play(
     readiness: &Readiness,
     host: &dyn GameHost,
 ) -> Result<RunningGame, LauncherError> {
+    play_env(location, manifest, readiness, host, &[])
+}
+
+/// [`play`] with `env` added to the game's environment ([`GameHost::spawn_env`]);
+/// empty `env` is exactly [`play`].
+pub fn play_env(
+    location: &GameLocation,
+    manifest: &ReleaseManifest,
+    readiness: &Readiness,
+    host: &dyn GameHost,
+    env: &[(String, String)],
+) -> Result<RunningGame, LauncherError> {
     if let Some(code) = readiness.play_refusal() {
         return Err(LauncherError::new(
             code,
@@ -48,7 +60,12 @@ pub fn play(
     }
     let exe = root.join("D2RLoader.exe");
     let args = ["-mod".to_owned(), manifest.mod_folder().to_owned()];
-    let pid = host.spawn(&exe, &args, root).map_err(|e| {
+    let spawned = if env.is_empty() {
+        host.spawn(&exe, &args, root)
+    } else {
+        host.spawn_env(&exe, &args, root, env)
+    };
+    let pid = spawned.map_err(|e| {
         LauncherError::new(
             ErrorCode::LaunchFailed,
             format!("starting {}: {e}", exe.display()),
@@ -78,11 +95,17 @@ pub fn play(
 /// No `DETACHED_PROCESS` or `CREATE_NEW_PROCESS_GROUP`: D2RLoader.exe is a GUI
 /// program (PE subsystem 2, checked on the owner's copy), so it never attaches to
 /// the launcher's console or receives its Ctrl+C.
-pub(super) fn system_spawn(exe: &Path, args: &[String], cwd: &Path) -> io::Result<u32> {
+pub(super) fn system_spawn(
+    exe: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+) -> io::Result<u32> {
     #[cfg(windows)]
     stop_inheriting_std_handles();
     let spawn = |flags: u32| {
         let mut cmd = game_command(exe, args, cwd);
+        cmd.envs(env.iter().map(|(k, v)| (k, v)));
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, flags);
         #[cfg(not(windows))]
