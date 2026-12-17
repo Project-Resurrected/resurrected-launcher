@@ -575,8 +575,7 @@ export async function getAlphaAccess(): Promise<AlphaAccess> {
   return current(await invoke<Versioned<AlphaAccess>>("get_alpha_access"));
 }
 
-// ---- Alpha League play (#329). Frontend contract only: no native command exists yet, so the live
-// adapter answers "unavailable" without calling native code. Spec: docs/specs/alpha-play-ui.md. ----
+// ---- Alpha League play (#329, connected in #330). Spec: docs/specs/alpha-play-ui.md. ----
 
 /** Alpha progress on this device against the league service. "committed" only after a matching server receipt. */
 export type AlphaSync =
@@ -625,3 +624,16 @@ export type AlphaLeagueStatus =
       sync: AlphaSync;
       public_standings: AlphaPublicStandings | null;
     };
+
+/** The local Alpha League status. Builds without a pinned season and account service answer "unavailable". */
+export async function getAlphaLeagueStatus(): Promise<AlphaLeagueStatus> {
+  return current(await invoke<Versioned<AlphaLeagueStatus>>("get_alpha_league_status"));
+}
+
+/**
+ * Starts D2R with the isolated Alpha League profile; never falls back to Standard. Rejects with `not_signed_in`
+ * (also when the account changed during the pull), `account_unavailable`, or a readiness or preflight code.
+ */
+export async function playAlpha(): Promise<RunningGame> {
+  return current(await invoke<Versioned<RunningGame>>("play_alpha"));
+}

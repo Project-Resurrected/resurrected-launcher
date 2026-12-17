@@ -75,8 +75,8 @@ pub fn run() {
         account.start_revocations();
         let account = Arc::new(account);
         app.manage(Arc::clone(&account));
-        // Alpha League sync (#329): inert unless this build pins a season and has
-        // the account service; its commands are not registered until #330.
+        // Alpha League sync (#329) and Play (#330): inert unless this build pins a
+        // season and has the account service.
         let events = app.handle().clone();
         let sync = Arc::new(crate::alpha::sync::AlphaSync::new(
             paths.app_local_data_dir()?.join("alpha"),

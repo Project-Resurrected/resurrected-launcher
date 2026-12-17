@@ -360,7 +360,7 @@ pub fn preflight(
 }
 
 /// [`preflight`] against `trusted`; only unit tests pass another loader build.
-fn preflight_with(
+pub(crate) fn preflight_with(
     d2r: &Path,
     alpha: &ReleaseManifest,
     standard: &ReleaseManifest,
@@ -759,4 +759,4 @@ pub fn check_game_build(d2r: &Path, alpha: &ReleaseManifest) -> Result<(), Refus
 
 pub mod sync;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

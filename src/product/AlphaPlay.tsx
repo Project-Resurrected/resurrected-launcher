@@ -1,6 +1,6 @@
 // Alpha League from the PD2R Play button (#328). Choosing a mode is local: it never launches,
 // checks access or prompts. Only Play in Alpha League checks the sign-in and the Alpha role, then
-// hands over to native Alpha play (#329), which fails closed until it is connected.
+// hands over to native Alpha play (#329, connected in #330); unconfigured builds answer "unavailable".
 import { useCallback, useEffect, useId, useState } from "react";
 import { useApi } from "../api/context";
 import { subscribe } from "../api/subscribe";
@@ -138,13 +138,14 @@ function Row({ s }: { s: AlphaStanding }) {
  * The current public league board (#328), always below the news on PD2R once the account service exists, in
  * either Play mode. Everyone sees the same rows: sign-in, eligibility, a refused role check, another account or a
  * role-service outage never change it, and nothing marks a row as the player's. A board for another season
- * than this build's never shows as active. Shows only what native fetched.
+ * than this build's, or while its season is unknown, never shows. Shows only what native fetched.
  */
 export function LeaguePanel({ league }: { league: AlphaLeagueStatus | null }) {
   const [ladder, setLadder] = useState<"softcore" | "hardcore">("softcore");
   const available = league?.state === "available" ? league : null;
   const pub = available?.public_standings ?? null;
-  const board = pub && (!available?.season || pub.season === available.season) ? pub : null;
+  // Only a board of this build's own, known season: an unknown season never shows any rows.
+  const board = pub && available?.season && pub.season === available.season ? pub : null;
   const season = board?.season ?? available?.season ?? null;
   const rows = board?.[ladder] ?? [];
   const title = useId();

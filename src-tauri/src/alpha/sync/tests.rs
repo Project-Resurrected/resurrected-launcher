@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
@@ -11,13 +12,13 @@ use serde_json::{json, Value};
 
 use super::wire::*;
 use super::*;
-use crate::account::tests::{Answer, Hit, Memory, Mock};
+use crate::account::tests::{browser, Answer, Hit, Memory, Mock};
 
-const S1: &str = "s1";
+pub(crate) const S1: &str = "s1";
 const BUILD: &str = "pd2r-alpha-0.8.1-alpha";
 
 #[derive(Clone)]
-struct Rev {
+pub(crate) struct Rev {
     files: Files,
     content_digest: String,
     digest: String,
@@ -25,7 +26,7 @@ struct Rev {
 
 /// The service's snapshot store, enough of it to test the client.
 #[derive(Default)]
-struct League {
+pub(crate) struct League {
     lines: HashMap<(String, String, String), Vec<Rev>>,
     receipts: HashMap<String, (u64, String, Value)>,
     eligible: HashSet<String>,
@@ -37,7 +38,9 @@ struct League {
     /// 404 (`None`: any season, access says `S1`).
     active: Option<String>,
     /// The build access confirms (`None`: `BUILD`).
-    build: Option<String>,
+    pub(crate) build: Option<String>,
+    /// Who a browser sign-in signs in as.
+    pub(crate) sign_in_as: String,
     frozen: bool,
     /// The public board answers this season instead of the active one.
     board_season: Option<String>,
@@ -76,6 +79,22 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
         let body = json!({"season": season, "frozen": l.frozen, "status": "provisional",
             "softcore": rows, "hardcore": rows});
         return Answer::new(200, body.to_string());
+    }
+    if hit.path == "/v1/auth/start" {
+        let url = "https://discord.com/oauth2/authorize?client_id=1&state=srv";
+        return Answer::new(
+            200,
+            json!({"authorization_url": url, "state": "st-1"}).to_string(),
+        );
+    }
+    if hit.path == "/v1/auth/exchange" {
+        let acct = l.sign_in_as.clone();
+        let body = json!({"account_id": acct, "access_token": format!("at-{acct}"),
+            "refresh_token": format!("rt-{acct}"), "expires_in": 900});
+        return Answer::new(200, body.to_string());
+    }
+    if hit.path == "/v1/auth/logout" {
+        return Answer::new(204, "");
     }
     if hit.path == "/v1/auth/refresh" {
         let rt = hit.body["refresh_token"].as_str().unwrap_or("");
@@ -163,39 +182,74 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
     }
 }
 
-struct World {
-    mock: Mock,
-    league: Arc<Mutex<League>>,
-    dir: tempfile::TempDir,
+/// A request the league mock holds once: (path, entered, released).
+type Gate = (String, Sender<()>, Receiver<()>);
+
+pub(crate) struct World {
+    pub(crate) mock: Mock,
+    pub(crate) league: Arc<Mutex<League>>,
+    pub(crate) dir: tempfile::TempDir,
     notified: Arc<AtomicUsize>,
+    redirect: Arc<Mutex<String>>,
+    gate: Arc<Mutex<Option<Gate>>>,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let league = Arc::new(Mutex::new(League::default()));
-        let l2 = league.clone();
-        let mock = Mock::serve_with(move |hit| handle(&l2, hit));
+        let redirect = Arc::new(Mutex::new(String::new()));
+        let gate = Arc::new(Mutex::new(None::<Gate>));
+        let (l2, r2, g2) = (league.clone(), redirect.clone(), gate.clone());
+        let mock = Mock::serve_with(move |hit| {
+            if hit.path == "/v1/auth/start" {
+                *r2.lock().unwrap() = hit.body["redirect_uri"].as_str().unwrap().to_owned();
+            }
+            let held = g2.lock().unwrap().take_if(|(p, ..)| *p == hit.path);
+            if let Some((_, entered, released)) = held {
+                entered.send(()).unwrap();
+                released.recv().unwrap();
+            }
+            handle(&l2, hit)
+        });
         for a in ["a", "b"] {
             league.lock().unwrap().eligible.insert(a.into());
         }
+        league.lock().unwrap().sign_in_as = "b".into();
         Self {
             mock,
             league,
             dir: tempfile::tempdir().unwrap(),
             notified: Arc::new(AtomicUsize::new(0)),
+            redirect,
+            gate,
         }
     }
 
-    fn account(&self, id: &str) -> Account {
+    /// Holds the next request to `path` until the returned sender is used; the
+    /// receiver hears when it arrived.
+    pub(crate) fn hold(&self, path: &str) -> (Receiver<()>, Sender<()>) {
+        let (entered_tx, entered) = channel();
+        let (release, released) = channel();
+        *self.gate.lock().unwrap() = Some((path.into(), entered_tx, released));
+        (entered, release)
+    }
+
+    /// `id`'s stored device session; a browser sign-in signs in as
+    /// [`League::sign_in_as`].
+    pub(crate) fn account(&self, id: &str) -> Account {
         Account::new(
             Some(self.mock.service()),
             Box::new(Memory::signed_in(id, &format!("rt-{id}"))),
             Box::new(Memory::default()),
-            Box::new(|_| Ok(())),
+            browser(
+                self.redirect.clone(),
+                "state=st-1&code=code-1",
+                Arc::default(),
+            ),
         )
     }
 
-    fn sync_for(&self, season: &str) -> AlphaSync {
+    pub(crate) fn sync_for(&self, season: &str) -> AlphaSync {
         let n = self.notified.clone();
         AlphaSync::new(
             self.dir.path().join("data"),
@@ -208,11 +262,11 @@ impl World {
         .with_settle(Duration::from_millis(5))
     }
 
-    fn sync(&self) -> AlphaSync {
+    pub(crate) fn sync(&self) -> AlphaSync {
         self.sync_for(S1)
     }
 
-    fn live(&self) -> PathBuf {
+    pub(crate) fn live(&self) -> PathBuf {
         self.dir.path().join("saves").join("PD2RLeague")
     }
 
@@ -243,7 +297,7 @@ impl World {
             .push((prefix.into(), answer));
     }
 
-    fn server(&self, acct: &str, mode: &str) -> Vec<Rev> {
+    pub(crate) fn server(&self, acct: &str, mode: &str) -> Vec<Rev> {
         self.league
             .lock()
             .unwrap()
@@ -253,7 +307,7 @@ impl World {
             .unwrap_or_default()
     }
 
-    fn play(&self, files: &[(&str, Vec<u8>)]) {
+    pub(crate) fn play(&self, files: &[(&str, Vec<u8>)]) {
         for (n, b) in files {
             fs::write(self.live().join(n), b).unwrap();
         }
@@ -278,7 +332,7 @@ fn pair(name: &str, hardcore: bool, tag: u8) -> [(String, Vec<u8>); 2] {
     ]
 }
 
-fn session(tag: u8) -> Vec<(&'static str, Vec<u8>)> {
+pub(crate) fn session(tag: u8) -> Vec<(&'static str, Vec<u8>)> {
     let [s, r] = pair("Amazona", false, tag);
     vec![
         (Box::leak(s.0.into_boxed_str()), s.1),

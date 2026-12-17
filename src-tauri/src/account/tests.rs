@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::AtomicUsize;
+use std::sync::Barrier;
 
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use ureq::tls::{Certificate, RootCerts};
@@ -296,7 +297,7 @@ fn identity(
 
 /// A fake system browser: checks the page and plays Discord + the backend
 /// callback by sending `query` to the loopback URI.
-fn browser(
+pub(crate) fn browser(
     redirect: Arc<Mutex<String>>,
     query: &'static str,
     opened: Arc<Mutex<Vec<String>>>,
@@ -787,6 +788,110 @@ fn send_as_is_bound_to_one_account_and_snapshot_limits_to_alpha_routes() {
         .send_as("acct-1", Method::Get, "/v1/other", None, Limit::Snapshot)
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidRequest);
+}
+
+#[test]
+fn a_handoff_runs_only_as_its_account_and_holds_off_sign_out() {
+    let w = signed_in();
+    let ran = AtomicBool::new(false);
+    let e = w
+        .account
+        .while_signed_in_as("acct-2", || {
+            ran.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotSignedIn);
+    assert!(
+        !ran.load(Ordering::SeqCst),
+        "never runs for another account"
+    );
+
+    // #330 after #334: sign-out only takes `epoch`, so the handoff must hold it too.
+    // The sign-out starts once the handoff is inside `f`; it must not return
+    // before `f` has committed, nor clear the session file meanwhile.
+    let committed = AtomicBool::new(false);
+    let inside = Barrier::new(2);
+    std::thread::scope(|s| {
+        let out = s.spawn(|| {
+            inside.wait();
+            w.account.sign_out().unwrap();
+            committed.load(Ordering::SeqCst)
+        });
+        w.account
+            .while_signed_in_as("acct-1", || {
+                inside.wait();
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(!out.is_finished(), "sign-out waited");
+                assert!(w.store.stored().is_some(), "session kept until committed");
+                committed.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
+        assert!(out.join().unwrap(), "sign-out ran after the handoff");
+    });
+    assert_eq!(w.account.status(), AccountStatus::SignedOut);
+    assert!(w.store.stored().is_none());
+    // Signed out before the handoff: nothing runs, and nothing comes back.
+    let e = w
+        .account
+        .while_signed_in_as("acct-1", || {
+            ran.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotSignedIn);
+    assert!(!ran.load(Ordering::SeqCst));
+    w.account.revocations.pass(revoke::now());
+    assert_eq!(w.logouts(), ["refresh-1"]);
+}
+
+/// #330: a handoff queued behind a slow renewal never runs once a sign-out lands
+/// during that renewal, the sign-out stays immediate, and nothing deadlocks.
+#[test]
+fn a_handoff_behind_a_slow_renewal_is_refused_after_a_sign_out() {
+    let w = Arc::new(signed_in());
+    w.account.session().as_mut().unwrap().access = None;
+    w.slow_exchange.store(true, Ordering::SeqCst); // refresh answers after 1 s
+    let a = w.clone();
+    let renewal = std::thread::spawn(move || a.account.alpha_access());
+    while w.mock.hits("/v1/auth/refresh").is_empty() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ran = Arc::new(AtomicBool::new(false));
+    let (a, r) = (w.clone(), ran.clone());
+    let handoff = std::thread::spawn(move || {
+        a.account.while_signed_in_as("acct-1", || {
+            r.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+    });
+    let started = Instant::now();
+    assert_eq!(w.account.sign_out().unwrap(), AccountStatus::SignedOut);
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "did not wait"
+    );
+    assert_eq!(renewal.join().unwrap(), AlphaAccess::SignedOut);
+    let e = handoff.join().unwrap().unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotSignedIn);
+    assert!(!ran.load(Ordering::SeqCst), "never published or spawned");
+    assert_eq!(w.account.status(), AccountStatus::SignedOut);
+    assert!(w.store.stored().is_none(), "no stale session comes back");
+}
+
+#[test]
+fn an_unconfigured_build_never_hands_off() {
+    let account = Account::new(
+        None,
+        Box::new(Memory::signed_in("acct-1", "rt-1")),
+        Box::new(Memory::default()),
+        Box::new(|_| Ok(())),
+    );
+    let e = account
+        .while_signed_in_as("acct-1", || -> Result<(), _> { unreachable!() })
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::AccountUnavailable);
 }
 
 /// #334: sign-out never touches the network; `logout` is queued apart from the

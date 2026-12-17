@@ -1,7 +1,6 @@
 //! Alpha League Play and automatic save sync (#329) on the existing launch and
-//! exit-watch lifecycle. Native only: the commands here are not registered and
-//! have no ACL entry until the Play UI (#328, #330) is approved; nothing changes
-//! for Standard.
+//! exit-watch lifecycle, behind the Play UI (#328) since #330. Builds without a
+//! pinned season and account service stay inert; nothing changes for Standard.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -105,23 +104,33 @@ impl Launcher {
                 "the Alpha install changed; try again",
             ));
         }
-        // Again under the lock, right before the save folder is replaced: a game
-        // (or a Play in its loader hand-off) may have started since the pull.
-        self.refuse_running_game(&root)?;
-        sync.publish(&pulled)?;
         let run = random_hex()?;
-        let env = [("PD2R_ALPHA_RUN".to_owned(), run.clone())];
-        let game = launch::play_env(
-            &location,
-            &installed.manifest,
-            &a.readiness,
-            &*self.game,
-            &env,
-        )
-        .map_err(|e| match e.code {
-            ErrorCode::Internal => LauncherError::new(ErrorCode::GameRunning, e.message),
-            _ => e,
+        // The sync lock before the account's (#337): an upload holds sync, then
+        // takes session to send; the reverse order here could deadlock with it.
+        let handoff = sync.handoff();
+        // The pull ran unlocked, so the account may have changed since (#330): the
+        // profile is published and the game spawned only while the pulling account
+        // is still signed in, and no sign-out or switch lands until both are done.
+        let game = account.while_signed_in_as(&account_id, || {
+            // Again under the lock, right before the save folder is replaced: a game
+            // (or a Play in its loader hand-off) may have started since the pull.
+            self.refuse_running_game(&root)?;
+            // Refuses if a capture or upload since the pull made it stale.
+            handoff.publish(&pulled)?;
+            let env = [("PD2R_ALPHA_RUN".to_owned(), run.clone())];
+            launch::play_env(
+                &location,
+                &installed.manifest,
+                &a.readiness,
+                &*self.game,
+                &env,
+            )
+            .map_err(|e| match e.code {
+                ErrorCode::Internal => LauncherError::new(ErrorCode::GameRunning, e.message),
+                _ => e,
+            })
         })?;
+        drop(handoff);
         let alive = Arc::new(AtomicBool::new(true));
         let after_exit = after_alpha_exit(Arc::clone(sync), Arc::clone(account), alive.clone());
         let mut tracked = Tracked {
@@ -192,12 +201,17 @@ impl Launcher {
             self.releases.installed(&mut state, &record)?
         };
         alpha::check_game_build(&location.path, &installed.manifest).map_err(refused)?;
-        alpha::preflight(
+        #[cfg(not(test))]
+        let trusted = &alpha::ALPHA_LOADER;
+        #[cfg(test)]
+        let trusted = self.alpha_loader;
+        alpha::preflight_with(
             &location.path,
             &installed.manifest,
             &standard.manifest,
             &a.readiness,
             &self.state,
+            trusted,
         )
         .map_err(refused)?;
         Ok((location.path, installed.manifest))
@@ -314,7 +328,7 @@ fn after_alpha_exit(
     })
 }
 
-/// `get_alpha_league_status` (#330, not registered yet): local only, no network,
+/// `get_alpha_league_status`: local only, no network,
 /// no access check; another account sees no progress. The public board is the
 /// same for everyone, signed out included.
 #[tauri::command]
@@ -329,10 +343,11 @@ pub fn get_alpha_league_status(
     Versioned::new(sync.status(me.as_deref()))
 }
 
-/// The role check that also feeds the eligibility cache (#330 binds
-/// `get_alpha_access` to this): only `eligible` for the signed-in account sets it.
+/// `get_alpha_access`: the Alpha Tester role check, which also feeds the
+/// eligibility cache: only `eligible` for the signed-in account sets it. Never
+/// signs the player out for not being eligible or for an outage.
 #[tauri::command]
-pub async fn get_alpha_access_noted(
+pub async fn get_alpha_access(
     account: State<'_, Arc<Account>>,
     sync: State<'_, Arc<AlphaSync>>,
 ) -> Result<Versioned<AlphaAccess>, LauncherError> {
@@ -348,7 +363,7 @@ pub async fn get_alpha_access_noted(
     .map_err(|e| LauncherError::new(ErrorCode::Internal, e.to_string()))
 }
 
-/// `play_alpha` (#330, not registered yet): see [`Launcher::play_alpha`].
+/// `play_alpha`: see [`Launcher::play_alpha`].
 #[tauri::command]
 pub async fn play_alpha<R: Runtime>(
     app: AppHandle<R>,
@@ -394,3 +409,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "alpha_play_tests.rs"]
+mod play_tests;

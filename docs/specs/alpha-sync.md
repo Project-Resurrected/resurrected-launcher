@@ -2,7 +2,7 @@
 
 Issue [#329](https://github.com/synpoox/resurrected-launcher/issues/329), part of [#325](https://github.com/synpoox/resurrected-launcher/issues/325). Code: `src-tauri/src/alpha/sync/`, `src-tauri/src/app/alpha.rs`. Profile checks: [alpha-profile.md](alpha-profile.md). Account: [project-account.md](project-account.md). UI contract: `docs/specs/alpha-play-ui.md` in #333 (held for owner approval).
 
-Status: native layer and tests. **No command is registered** and no UI calls it until the Play UI is approved (#330 wiring, below). Standard play, its saves and its readiness are unchanged.
+Status: connected to the Play UI (#330): `get_alpha_league_status`, `get_alpha_access` and `play_alpha` are registered and allowed (build.rs, `capabilities/default.json`), and `src/api/live.ts` calls them. Shipped builds pin no season and no service, so Alpha stays `unavailable` and Play refuses before any account, network or disk step. Standard play, its saves and its readiness are unchanged.
 
 ## Build pins
 
@@ -17,7 +17,11 @@ Status: native layer and tests. **No command is registered** and no UI calls it 
 2. Readiness of the installed `pd2r-alpha` record from the app's own assessment, the game build stamp, then `alpha::preflight` with that readiness and the installed Standard manifest.
 3. The role and metadata check above, as the signed-in account. Selecting the mode checks nothing.
 4. `AlphaSync::pull`, with no game running and no exit watch: recover, upload this account's pending progress of this season and build (one that cannot go yet refuses the launch: `account_unavailable`; another season's or build's never blocks it), then `POST /v1/alpha/{season}/{mode}/launch` for Softcore and Hardcore (idempotent enrollment) and verify both before anything is written.
-5. Under the operation lock, readiness again, then the running check again right before the folder is replaced (any exit watch, which covers a Play's loader hand-off, or a process under the root; a listing failure refuses: `game_running`), then `AlphaSync::publish` and D2RLoader with `-mod PD2RLeague` and a fresh 32-hex `PD2R_ALPHA_RUN` in the game's environment (`GameHost::spawn_env`; a host that cannot pass it refuses). The existing exit watcher runs the final sync before it announces the exit. If the watch fails (the process list can't be read), it still stops the departure watcher and captures nothing; the background loop recovers once nothing runs.
+5. Under the operation lock, readiness again, then the running check again right before the folder is replaced (any exit watch, which covers a Play's loader hand-off, or a process under the root; a listing failure refuses: `game_running`), then, only while the account that pulled is still signed in (`Account::while_signed_in_as`, below), `AlphaSync::publish` and D2RLoader with `-mod PD2RLeague` and a fresh 32-hex `PD2R_ALPHA_RUN` in the game's environment (`GameHost::spawn_env`; a host that cannot pass it refuses). The existing exit watcher runs the final sync before it announces the exit. If the watch fails (the process list can't be read), it still stops the departure watcher and captures nothing; the background loop recovers once nothing runs.
+
+**Account handoff (#330).** The pull runs outside the operation lock, so the account can sign out or switch meanwhile. Publish and spawn run inside `Account::while_signed_in_as(account_id, ..)`, which holds the session lock and then the sign-out (epoch) lock, the order a renewal takes them, and checks the session is still current: since #334 a sign-out takes only the epoch lock, so the session lock alone would not hold it off. If anyone else (or no one) is signed in, nothing is published or launched and Play answers `not_signed_in`; a sign-out, sign-in or renewal that starts during the handoff waits until the game is spawned; it never waits on the pull or a renewal, which run before the handoff. A build without the account service never hands off (`account_unavailable`). The pulled snapshots were only verified in memory, so a refused handoff leaves the save folder, the outbox, parked and kept copies exactly as the pull left them.
+
+**Lock order and stale pulls (#337).** Every path takes the operation lock, then the sync lock, then the session lock, then the epoch lock, never the reverse: Play takes the sync lock (`AlphaSync::handoff`) before `while_signed_in_as`, as an upload holds sync and then takes session to send. So a capture or upload finishing as a new Play starts only delays that Play, and a sign-out never waits on it. Under those locks, before the folder is replaced, the handoff settles the save folder (no game runs) and refuses (`account_unavailable`, nothing published or launched) if this account has a pending upload of this season and build, or if either mode's committed revision moved past the pulled one: a capture or upload since the pull made the pulled bytes stale. The next Play uploads first and pulls the new revision.
 
 ## Verification before publication
 
@@ -59,10 +63,28 @@ Local only: it reads the in-memory cache and the launcher's sync files, never th
 
 **Public board dropped** (emits `product-state-changed`): any failure (transport, non-200, 429 or 503, malformed), a freeze, a board of another season (an old one, or a rollover past this build's pin) or one not provisional sets it to `null`; the getter also hides one older than 600 s. A `Retry-After` only lengthens the next wait, up to 300 s.
 
-**Eligibility cleared** (each emits `product-state-changed`): sign-out, an account switch or expiry (within 5 s); a refusal (`eligible: false` or 403), an outage (transport error, 5xx, unreadable answer) or a lost session. The UI rereads the status on the event. `get_alpha_access_noted` clears the cache on every answer but `eligible`, an outage included.
+**Eligibility cleared** (each emits `product-state-changed`): sign-out, an account switch or expiry (within 5 s); a refusal (`eligible: false` or 403), an outage (transport error, 5xx, unreadable answer) or a lost session. The UI rereads the status on the event. `get_alpha_access` clears the cache on every answer but `eligible`, an outage included.
 
-## Remaining wiring for #330
+## Integration evidence (#330)
 
-- Register `app::alpha::{get_alpha_league_status, play_alpha}` and bind `get_alpha_access` to `get_alpha_access_noted` (build.rs, capabilities, `COMMANDS`, `src/api/live.ts`); the #333 UI is merged. `live.ts` maps the status as is (it matches `AlphaLeagueStatus` in `src/ipc.ts`, `public_standings` included): `season` fills the panel heading, and `account_id` is now always the signed-in account (the UI's owner checks then hold for its own progress only). The background loop already starts with the app (`run_alpha_sync`); nothing else to wire.
-- Pick the production season and service host; stage the Alpha release so the `pd2r-alpha` record exists.
-- Runtime evidence in a disposable install: `PD2R_ALPHA_RUN` reaching the game through D2RLoader, the hint, saves landing in `PD2RLeague`, a second PC.
+Unit tests on disposable fixtures (`src-tauri/src/app/alpha_play_tests.rs`): verified Alpha and Standard install records in one root and state store, D2R 3.4.95032 by stamp, the loopback HTTPS league mock with the real `Account` client, a fake game host, and the real `Launcher::play_alpha` from readiness and preflight to publish, spawn, departure and exit. The only test substitutes are the injected game host and the fixture loader bytes, trusted through a `#[cfg(test)]` field; release builds always check `alpha::ALPHA_LOADER`.
+
+- Commands over the registered handler and capability ACL: status, the noting role check, signed-out board, signed-out Play and an inert build.
+- Play: automatic pull of both modes, one spawn of `D2RLoader.exe -mod PD2RLeague` with a 32-hex `PD2R_ALPHA_RUN`, a second Play refused while it runs, a departure hint upload, a process-exit upload, the committed status and an untouched Standard tree and record.
+- A pull held at the service while account A signs out, or signs out and B signs in: `not_signed_in`, nothing spawned, and the whole launcher data and save folder byte-identical to what the pull left.
+- Restart, outage, receipt-only commits, rejoin, conflicts and second-account isolation are covered at the sync layer (`alpha/sync/tests.rs`).
+
+## Private staging
+
+- **Build.** Set `PROJECT_ACCOUNT_URL` and `PROJECT_ALPHA_SEASON` at build time for a private staging build only. Both unset (every shipped build) keeps Alpha inert.
+- **Hidden record.** `pd2r-alpha` is never listed (`known_products`), so the Play UI cannot install it. Staging provisions it with the ordinary install transaction (`install::ops::run`) on the staged Alpha manifest beside an installed Standard, in the launcher's own state store, as `tests/alpha_profile.rs` and the #330 offline check (launcher cd9b8e61, staging 7f90fc58) did. The record then counts only after readiness, the 3.4.95032 stamp and every preflight check pass on the player's machine.
+- **Service.** The staged release id must equal the `build` that `GET /v1/alpha/access` confirms for the pinned season.
+
+## Remaining real gates
+
+No real game, loader, service, Discord sign-in or second PC was used. Before inviting players:
+
+- A player-facing way to provision the hidden `pd2r-alpha` record; until then staging installs it as above.
+- The production season and service host, and an Alpha release staged after PD2R's departure hint (the 7f90fc58 staging predates it).
+- Runtime on a disposable install with the official D2RLoader 1.4.0-beta: `PD2R_ALPHA_RUN` reaching the game, the hint written in order with the saves, saves landing in `PD2RLeague`, Debug settings and extension isolation as observed at runtime, and Standard's profile unchanged.
+- Live Discord sign-in, an automatic sync to the real service, and a second PC restoring the same characters.
