@@ -338,7 +338,11 @@
   gap: 4px 12px;
 }
 
+/* A long season label ends in an ellipsis inside the column; the full name is the heading's title. */
 .standings-head h2 {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 14px;
   letter-spacing: 0.5px;
@@ -392,10 +396,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 700;
-}
-
-.standing.mine .standing-name {
-  color: var(--accent);
 }
 
 .standing-meta {

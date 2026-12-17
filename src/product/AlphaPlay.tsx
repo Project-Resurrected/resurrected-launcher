@@ -64,7 +64,6 @@ export function useCountdown(total: number, key: unknown): number {
 /**
  * Alpha Play: sign-in, then the Alpha role, then native Alpha play. Never falls back to Standard.
  * A lost session refreshes the shared account (#328), so the Sign in row and notice agree.
- * `denied` is the account the role check last refused, so its standings hide before native catches up.
  */
 export function useAlphaPlay(
   league: AlphaLeagueStatus | null,
@@ -74,7 +73,6 @@ export function useAlphaPlay(
 ) {
   const api = useApi();
   const [block, setBlock] = useState<AlphaBlock | null>(null);
-  const [denied, setDenied] = useState<string | null>(null);
   const play = useCallback(async () => {
     setBlock(null);
     const lost = async () => {
@@ -85,7 +83,6 @@ export function useAlphaPlay(
       const account = await refreshAccount();
       if (account?.state !== "signed_in") return setBlock({ kind: "sign_in" });
       const access = await api.getAlphaAccess();
-      setDenied(access.status === "not_eligible" ? account.account_id : null);
       if (access.status === "signed_out") return await lost();
       if (access.status === "not_eligible") return setBlock({ kind: "not_eligible" });
       if (access.status === "unavailable") return setBlock({ kind: "outage", secs: retryAfter(access.retry_after) });
@@ -99,26 +96,14 @@ export function useAlphaPlay(
       else fail(e);
     }
   }, [api, league, onLaunched, fail, refreshAccount]);
-  return { block, denied, play, clear: useCallback(() => setBlock(null), []) };
+  return { block, play, clear: useCallback(() => setBlock(null), []) };
 }
 
-/** Whether the signed-in account `accountId` owns this PC's Alpha data and its eligibility is confirmed and current. */
-export function alphaEligible(league: AlphaLeagueStatus | null, accountId: string | null, denied: string | null, nowS: number): boolean {
-  return (
-    league?.state === "available" &&
-    accountId !== null &&
-    league.account_id === accountId &&
-    denied !== accountId &&
-    league.eligible_until !== null &&
-    league.eligible_until > nowS
-  );
-}
-
-/** The league as this player may see it: sync only for its owner, standings only while eligible. */
-export function visibleLeague(league: AlphaLeagueStatus | null, accountId: string | null, eligible: boolean): AlphaLeagueStatus | null {
+/** The league as this player may see it: sync only for its owner. The public board needs no account. */
+export function visibleLeague(league: AlphaLeagueStatus | null, accountId: string | null): AlphaLeagueStatus | null {
   if (league?.state !== "available") return league;
   const own = accountId !== null && league.account_id === accountId;
-  return { ...league, sync: own ? league.sync : { state: "none" }, standings: eligible ? league.standings : null };
+  return own ? league : { ...league, sync: { state: "none" } };
 }
 
 /** The status line beside Play in Alpha League. */
@@ -138,12 +123,9 @@ export const keepsLocal = (league: AlphaLeagueStatus | null) =>
 
 function Row({ s }: { s: AlphaStanding }) {
   return (
-    <li className={`standing${s.fallen ? " fallen" : ""}${s.mine ? " mine" : ""}`}>
+    <li className={`standing${s.fallen ? " fallen" : ""}`}>
       <span className="standing-rank">{s.rank}</span>
-      <span className="standing-name">
-        {s.character}
-        {s.mine && <span className="sr-only"> (yours)</span>}
-      </span>
+      <span className="standing-name">{s.character}</span>
       <span className="standing-meta">
         {s.class} · {s.level}
       </span>
@@ -152,34 +134,27 @@ function Row({ s }: { s: AlphaStanding }) {
   );
 }
 
-/** Why the league panel shows no rows: one plain line, never account details. */
-export function panelNote(league: AlphaLeagueStatus | null, signedIn: boolean, denied: boolean, eligible: boolean): string | null {
-  if (!league) return null;
-  if (league.state === "unavailable") return "Alpha League isn't available in this launcher build yet.";
-  if (!signedIn) return "Sign in to see the Alpha League standings. Invite only.";
-  if (denied) return "Alpha League is invite only. This account doesn't have access.";
-  if (!eligible) return "Standings show once your Alpha League invite is confirmed: choose Alpha League, then Play.";
-  return null;
-}
-
 /**
- * The active league (#328), always below the news on PD2R once the account service exists, in either
- * Play mode. Rows show only to the confirmed eligible owner (`league` is already filtered by
- * `visibleLeague`); everyone else gets one placeholder line. Shows only what native received.
+ * The current public league board (#328), always below the news on PD2R once the account service exists, in
+ * either Play mode. Everyone sees the same rows: sign-in, eligibility, a refused role check, another account or a
+ * role-service outage never change it, and nothing marks a row as the player's. A board for another season
+ * than this build's never shows as active. Shows only what native fetched.
  */
-export function LeaguePanel({ league, note }: { league: AlphaLeagueStatus | null; note: string | null }) {
+export function LeaguePanel({ league }: { league: AlphaLeagueStatus | null }) {
   const [ladder, setLadder] = useState<"softcore" | "hardcore">("softcore");
-  const season = league?.state === "available" ? league.season ?? null : null;
-  const standings = league?.state === "available" && note === null ? league.standings : null;
-  const rows = standings?.[ladder] ?? [];
+  const available = league?.state === "available" ? league : null;
+  const pub = available?.public_standings ?? null;
+  const board = pub && (!available?.season || pub.season === available.season) ? pub : null;
+  const season = board?.season ?? available?.season ?? null;
+  const rows = board?.[ladder] ?? [];
   const title = useId();
   return (
     <section className="standings" aria-labelledby={title}>
       <div className="standings-head">
-        <h2 id={title}>
+        <h2 id={title} title={season ? `Alpha League · ${season}` : undefined}>
           Alpha League{season && <span className="standings-season"> · {season}</span>}
         </h2>
-        {standings && (
+        {board && (
           <div role="tablist" aria-label="Ladder" className="standings-tabs" onKeyDown={arrowKeys("[role=tab]", "horizontal", true)}>
             {(["softcore", "hardcore"] as const).map((l) => (
               <button
@@ -196,7 +171,7 @@ export function LeaguePanel({ league, note }: { league: AlphaLeagueStatus | null
           </div>
         )}
       </div>
-      {standings ? (
+      {board ? (
         <div role="tabpanel" aria-label={ladder === "softcore" ? "Softcore" : "Hardcore"} className="standings-body">
           {rows.length === 0 ? (
             <p className="standings-empty">No characters yet.</p>
@@ -210,11 +185,11 @@ export function LeaguePanel({ league, note }: { league: AlphaLeagueStatus | null
         </div>
       ) : (
         <p className="standings-empty">
-          {note ?? (league?.state === "available" ? "Standings appear after your first Alpha League upload." : "")}
+          {league?.state === "unavailable" ? "Alpha League isn't available in this launcher build yet." : league ? "No current Alpha League standings." : ""}
         </p>
       )}
       <p className="standings-note">
-        Provisional · not official{standings ? ` · updated ${startedAgo(standings.fetched_at)}` : ""}
+        Provisional · not official{board ? ` · updated ${startedAgo(board.fetched_at)}` : ""}
       </p>
     </section>
   );

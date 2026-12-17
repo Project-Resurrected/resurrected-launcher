@@ -29,7 +29,7 @@ export type {
   AlphaAccess,
   AlphaLeagueStatus,
   AlphaStanding,
-  AlphaStandings,
+  AlphaPublicStandings,
   AlphaSync,
   CatalogState,
   DiagnosticsPreview,

@@ -33,7 +33,7 @@ import { rememberSaveBreakingAck, saveBreakingAcked } from "./saveAck";
 import { progressStats } from "./stats";
 import { PLAY_CHECK_MS, refreshCatalogWithin, type ProductData } from "./store";
 import { useAccount } from "../account/account";
-import { alphaEligible, alphaLine, keepsLocal, LeaguePanel, MODE_NAME, panelNote, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
+import { alphaLine, keepsLocal, LeaguePanel, MODE_NAME, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
 
 export type Tab = "overview" | "notes";
 
@@ -277,16 +277,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   const alpha = useAlphaPlay(nativeLeague, refresh, fail, account.refresh);
   const signedIn = account.status?.state === "signed_in";
   const accountId = account.status?.state === "signed_in" ? account.status.account_id : null;
-  // Standings need the signed-in owner with confirmed, current eligibility; re-render when it expires.
-  const [nowS, setNowS] = useState(() => Date.now() / 1000);
-  const until = nativeLeague?.state === "available" ? nativeLeague.eligible_until : null;
-  useEffect(() => {
-    if (until === null) return;
-    const t = setTimeout(() => setNowS(Date.now() / 1000), Math.max(0, until * 1000 - Date.now()) + 50);
-    return () => clearTimeout(t);
-  }, [until]);
-  const eligible = alphaEligible(nativeLeague, accountId, alpha.denied, nowS);
-  const league = visibleLeague(nativeLeague, accountId, eligible);
+  const league = visibleLeague(nativeLeague, accountId);
   // A sign-in prompt is stale once the player has signed in.
   const alphaBlock = alpha.block?.kind === "sign_in" && signedIn ? null : alpha.block;
   const retryIn = useCountdown(alphaBlock?.kind === "outage" ? alphaBlock.secs : 0, alphaBlock);
@@ -1069,7 +1060,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
               // #328: news first, then the active league, in either Play mode; the column scrolls when short.
               <div className="side">
                 <NewsFeed news={feed.news} onOpen={feed.open} onRetry={feed.retry} retrying={feed.retrying} failedAt={feed.failedAt} />
-                <LeaguePanel league={league} note={panelNote(league, signedIn, accountId !== null && alpha.denied === accountId, eligible)} />
+                <LeaguePanel league={league} />
               </div>
             ) : (
               <NewsFeed news={feed.news} onOpen={feed.open} onRetry={feed.retry} retrying={feed.retrying} failedAt={feed.failedAt} />

@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiContext } from "../api/context";
-import { createFixtureApi, FIXTURE_SEASON, type AccountFixture, type FixtureApi } from "../api/fixtures";
+import { createFixtureApi, FIXTURE_LONG_SEASON, FIXTURE_SEASON, type AccountFixture, type FixtureApi } from "../api/fixtures";
 import { Shell } from "../shell/Shell";
 import { violations } from "../gate/gate";
 import { ToastProvider } from "../ui/Toast";
@@ -33,8 +33,16 @@ const blocked = (b: HTMLElement) => b.getAttribute("aria-disabled") === "true";
 const sidebar = () => screen.getByRole("navigation", { name: "Launcher" });
 /** The active league panel: always there on PD2R with the account service. */
 const panel = () => screen.getByRole("region", { name: /^Alpha League/ });
-/** Its rows, which only the confirmed eligible owner sees. */
+/** Its rows: the public board, the same for everyone. */
 const standings = () => within(panel()).queryByRole("list", { name: "Standings" });
+/** The public board with both tabs and nothing personal on it. */
+function sameBoard() {
+  const list = standings();
+  expect(list?.textContent).toMatch(/Ashwalker.*Quietbolt.*Moorlight/);
+  expect(within(panel()).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Softcore", "Hardcore"]);
+  expect(panel().textContent).not.toMatch(/yours|fixture-account|sign in/i);
+  expect(panel().querySelector(".mine")).toBeNull();
+}
 
 async function choose(user: ReturnType<typeof userEvent.setup>, mode: "Standard" | "Alpha League") {
   await user.click(await toggle());
@@ -165,7 +173,7 @@ describe("the Play mode", () => {
     expect(why.textContent).toMatch(/isn't available in this launcher build yet/);
     await user.click(p);
     expect(accountCalls(api)).toEqual([]);
-    // The league panel stays, with a placeholder and no rows.
+    // The league panel stays, with a neutral placeholder and no rows.
     expect(standings()).toBeNull();
     expect(within(panel()).getByText(/isn't available in this launcher build yet/)).toBeTruthy();
   });
@@ -178,7 +186,7 @@ describe("Alpha League Play", () => {
     await user.click(await play());
     const notice = await screen.findByText(/Alpha League needs a Project account/);
     expect(accountCalls(api)).toEqual([]);
-    expect(standings()).toBeNull();
+    sameBoard();
     await user.click(within(notice.closest(".notice") as HTMLElement).getByRole("button", { name: "Sign in" }));
     expect(await within(sidebar()).findByText("Finish in browser")).toBeTruthy();
     api.finishSignIn(true);
@@ -206,7 +214,7 @@ describe("Alpha League Play", () => {
     const { api, user } = mount({ account: "signed_in", access: "not_eligible", league: "pending" });
     await choose(user, "Alpha League");
     expect(screen.getByText(/progress saved on this PC · uploads automatically/)).toBeTruthy();
-    expect(standings()).toBeNull();
+    sameBoard();
     await user.click(await play());
     expect(await screen.findByText(/doesn't have Alpha League access/)).toBeTruthy();
     expect(screen.getByText(/progress on this PC is kept/)).toBeTruthy();
@@ -221,8 +229,8 @@ describe("Alpha League Play", () => {
     await user.click(await play());
     expect(await screen.findByText(/can't be reached/)).toBeTruthy();
     expect(screen.getByText(/Try again in 30 s/)).toBeTruthy();
-    // Unknown eligibility: no standings.
-    expect(standings()).toBeNull();
+    // A role-service outage leaves the public board alone.
+    sameBoard();
     expect(blocked(await play())).toBe(true);
     await user.click(await play());
     expect(accountCalls(api)).toEqual(["getAlphaAccess"]);
@@ -244,60 +252,57 @@ describe("Alpha League Play", () => {
 });
 
 describe("who sees Alpha League data", () => {
-  it("standings hide when the role check refuses an account that was eligible", async () => {
+  it("a refused role check after Play keeps the same board and only the owner's pending notice", async () => {
     const { api, user } = mount({ account: "signed_in", league: "pending" });
     await choose(user, "Alpha League");
-    expect(standings()).toBeTruthy();
+    sameBoard();
     api.setAccess("not_eligible");
     await user.click(await play());
     expect(await screen.findByText(/doesn't have Alpha League access/)).toBeTruthy();
-    expect(standings()).toBeNull();
-    // Its own pending progress is still mentioned.
+    sameBoard();
     expect(screen.getByText(/progress on this PC is kept/)).toBeTruthy();
   });
 
-  it("standings hide on sign-out, and the next sign-in shows them only once eligible again", async () => {
+  it("sign-out keeps the board but hides cached progress", async () => {
     const { user } = mount({ account: "signed_in", league: "committed" });
     await choose(user, "Alpha League");
-    expect(standings()).toBeTruthy();
+    sameBoard();
     await user.click(await within(sidebar()).findByRole("button", { name: "Sign out" }));
     await within(sidebar()).findByRole("button", { name: "Sign in" });
-    expect(standings()).toBeNull();
-    // Signed out sees no cached progress either.
+    sameBoard();
     expect(screen.queryByText(/progress uploaded/)).toBeNull();
     expect(screen.getByText(/Alpha League · sign in to play/)).toBeTruthy();
   });
 
-  it("another account's cached progress and standings stay hidden", async () => {
+  it("another account's cached progress stays hidden; the board does not", async () => {
     const { user } = mount({ account: "signed_in", league: "pending", cache: "other" });
     await choose(user, "Alpha League");
-    expect(standings()).toBeNull();
+    sameBoard();
     expect(screen.queryByText(/progress saved on this PC/)).toBeNull();
     expect(screen.getByText(/Alpha League · invite only/)).toBeTruthy();
   });
 
-  it("an expired eligibility hides standings but keeps the owner's pending notice", async () => {
+  it("an expired eligibility keeps the board and the owner's pending notice", async () => {
     const { user } = mount({ account: "signed_in", league: "pending", cache: "expired" });
     await choose(user, "Alpha League");
-    expect(standings()).toBeNull();
+    sameBoard();
     expect(screen.getByText(/progress saved on this PC · uploads automatically/)).toBeTruthy();
   });
 
-  it("a lost session refreshes the shared account, asks for a sign-in and hides standings", async () => {
+  it("a lost session refreshes the shared account and asks for a sign-in; the board stays", async () => {
     const { api, user } = mount({ account: "signed_in", league: "committed" });
     await choose(user, "Alpha League");
-    expect(standings()).toBeTruthy();
     expect(await within(sidebar()).findByText("Signed in")).toBeTruthy();
     api.loseSession();
     await user.click(await play());
     expect(await screen.findByText(/Alpha League needs a Project account/)).toBeTruthy();
     expect(await within(sidebar()).findByRole("button", { name: "Sign in" })).toBeTruthy();
-    expect(standings()).toBeNull();
+    sameBoard();
     expect(accountCalls(api)).toEqual(["getAlphaAccess"]);
   });
 
-  it("standings show in Standard too, below the news, without choosing a mode or calling the account", async () => {
-    const { api, user } = mount({ account: "signed_in", league: "committed" });
+  it("Standard and Alpha League show the same board below the news, without calling the account", async () => {
+    const { api, user } = mount({ account: "signed_out", league: "committed" });
     await waitFor(() => expect(standings()).toBeTruthy());
     expect((await toggle()).getAttribute("aria-label")).toBe("Play mode: Standard");
     expect(within(panel()).getByRole("heading").textContent).toBe(`Alpha League · ${FIXTURE_SEASON}`);
@@ -305,42 +310,61 @@ describe("who sees Alpha League data", () => {
     const news = await waitFor(() => side.querySelector<HTMLElement>(".feed-item")!);
     // News first, then the league.
     expect(news.compareDocumentPosition(panel()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const before = panel().innerHTML;
     await choose(user, "Alpha League");
-    expect(standings()).toBeTruthy();
+    expect(panel().innerHTML).toBe(before);
     await choose(user, "Standard");
-    expect(standings()).toBeTruthy();
+    sameBoard();
     expect(accountCalls(api)).toEqual([]);
   });
 
-  it("everyone else sees one placeholder line in the panel, never rows, tabs or account details", async () => {
+  it("the board is the same for every account state", async () => {
+    const fixtures: AccountFixture[] = [
+      { account: "signed_out", league: "none" },
+      { account: "signed_in", league: "committed" },
+      { account: "signed_in", access: "not_eligible", league: "committed" },
+      { account: "signed_in", access: "unavailable", league: "committed" },
+      { account: "signed_in", league: "committed", cache: "expired" },
+      { account: "signed_in", league: "committed", cache: "other" },
+    ];
+    const boards = [];
+    for (const fixture of fixtures) {
+      const { api } = mount(fixture);
+      await waitFor(() => expect(standings()).toBeTruthy());
+      sameBoard();
+      boards.push(panel().textContent);
+      cleanup();
+      api.dispose();
+    }
+    expect(new Set(boards).size).toBe(1);
+  });
+
+  it("no board, an old season's board or no league build: one neutral line, never a sign-in ask", async () => {
     const cases: [AccountFixture, RegExp][] = [
-      [{ account: "signed_out", league: "committed" }, /Sign in to see the Alpha League standings/],
-      [{ account: "signed_in", league: "committed", cache: "expired" }, /once your Alpha League invite is confirmed/],
-      [{ account: "signed_in", league: "committed", cache: "other" }, /once your Alpha League invite is confirmed/],
+      [{ account: "signed_out", league: "committed", board: "none" }, /No current Alpha League standings/],
+      [{ account: "signed_out", league: "committed", board: "old" }, /No current Alpha League standings/],
       [{ account: "signed_in", league: "unavailable" }, /isn't available in this launcher build yet/],
-      [{ account: "signed_in", league: "none", board: "none" }, /appear after your first Alpha League upload/],
-      [{ account: "signed_in", league: "committed", board: "empty" }, /No characters yet/],
+      [{ account: "signed_out", league: "committed", board: "empty" }, /No characters yet/],
     ];
     for (const [fixture, text] of cases) {
       const { api } = mount(fixture);
       expect(await within(await screen.findByRole("region", { name: /^Alpha League/ })).findByText(text)).toBeTruthy();
       expect(standings()).toBeNull();
       if (fixture.board !== "empty") expect(within(panel()).queryByRole("tab")).toBeNull();
-      expect(panel().textContent).not.toMatch(/fixture-account|Quietbolt|Thornreach/);
+      expect(panel().textContent).not.toMatch(/sign in|invite|alpha-0|fixture-account/i);
       expect(accountCalls(api)).toEqual([]);
       cleanup();
       api.dispose();
     }
   });
 
-  it("a refused role check turns the panel's rows into the invite-only line", async () => {
-    const { api, user } = mount({ account: "signed_in", league: "committed" });
-    await choose(user, "Alpha League");
-    expect(standings()).toBeTruthy();
-    api.setAccess("not_eligible");
-    await user.click(await play());
-    expect(await within(panel()).findByText(/This account doesn't have access/)).toBeTruthy();
-    expect(standings()).toBeNull();
+  it("a long season label stays one ellipsized line with its full name as the title", async () => {
+    mount({ account: "signed_out", league: "committed", board: "long" });
+    await waitFor(() => expect(standings()).toBeTruthy());
+    const h = within(panel()).getByRole("heading");
+    expect(h.getAttribute("title")).toBe(`Alpha League · ${FIXTURE_LONG_SEASON}`);
+    const css = readFileSync("src/product/product.css", "utf8");
+    expect(css).toMatch(/\.standings-head h2 \{\s*max-width: 100%;\s*overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/);
   });
 });
 
@@ -392,7 +416,7 @@ describe("axe-core (#328)", () => {
     await user.click(screen.getByRole("menuitemradio", { name: "Alpha League" }));
     await user.click(await play());
     await screen.findByText(/Alpha League needs a Project account/);
-    expect(standings()).toBeNull();
+    sameBoard();
     expect(await violations()).toEqual([]);
     await user.click(within(sidebar()).getByRole("button", { name: "Sign in" }));
     await within(sidebar()).findByText("Finish in browser");
@@ -402,7 +426,7 @@ describe("axe-core (#328)", () => {
     expect(await violations()).toEqual([]);
   });
 
-  it("signed-in eligible standings have no violations", async () => {
+  it("the board has no violations", async () => {
     const { user } = mount({ account: "signed_in", league: "committed" });
     await choose(user, "Alpha League");
     expect(standings()).toBeTruthy();

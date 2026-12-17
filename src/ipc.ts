@@ -585,19 +585,21 @@ export type AlphaSync =
   | { state: "committed"; at: number }
   | { state: "kept_local" };
 
-/** One provisional standings row. `fallen`: a Hardcore character that died; it stays listed. */
+/** One provisional standings row. `fallen`: a Hardcore character that died; it stays listed. No ownership: the board is public. */
 export interface AlphaStanding {
   rank: number;
   character: string;
   class: string;
   level: number;
   fallen: boolean;
-  /** One of this account's characters. */
-  mine: boolean;
 }
 
-/** The last standings native received, never computed locally. `fetched_at` is unix seconds. */
-export interface AlphaStandings {
+/**
+ * The public, account-free current board (#328), from the league service's `GET /v1/alpha/standings`;
+ * never computed locally. `season` is the board's own season; `fetched_at` is unix seconds.
+ */
+export interface AlphaPublicStandings {
+  season: string;
   fetched_at: number;
   softcore: AlphaStanding[];
   hardcore: AlphaStanding[];
@@ -605,12 +607,13 @@ export interface AlphaStandings {
 
 /**
  * `get_alpha_league_status` (#329): local only, no network, no access check.
- * `season`: the one season this build may join (#329 pins `PROJECT_ALPHA_SEASON`); standings are only ever that
- * season's. Absent or null: not known, and the panel shows "Alpha League" alone.
- * `account_id`: the account whose Alpha progress and standings this PC holds (null: none).
+ * `season`: the one season this build may join (#329 pins `PROJECT_ALPHA_SEASON`). Absent or null: not known,
+ * and the panel shows "Alpha League" alone.
+ * `account_id`: the account whose Alpha progress this PC holds (null: none).
  * `eligible_until`: unix s until which that account's last "eligible" answer counts; null when unknown,
- * expired, denied, signed out or another account. The UI shows sync only to `account_id` and standings
- * only while it is signed in and eligible; native withholds them the same way.
+ * expired, denied, signed out or another account. The UI shows sync only to `account_id`; native withholds it the same way.
+ * `public_standings`: the last public board native fetched, independent of `account_id`, sign-in and eligibility;
+ * null when none is known or the league service has no active board.
  */
 export type AlphaLeagueStatus =
   | { state: "unavailable" }
@@ -620,5 +623,5 @@ export type AlphaLeagueStatus =
       account_id: string | null;
       eligible_until: number | null;
       sync: AlphaSync;
-      standings: AlphaStandings | null;
+      public_standings: AlphaPublicStandings | null;
     };

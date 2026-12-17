@@ -5,7 +5,7 @@ import type {
   AccountStatus,
   AlphaAccess,
   AlphaLeagueStatus,
-  AlphaStandings,
+  AlphaPublicStandings,
   AlphaSync,
   GameLocation,
   Inspection,
@@ -485,18 +485,21 @@ export interface AccountFixture {
   league?: "unavailable" | AlphaSync["state"];
   /** Whose Alpha data this PC holds and whether its eligibility is current: "own" (default), "other" account, or "expired". */
   cache?: "own" | "other" | "expired";
-  /** The standings native last received: "rows" (default), "empty" ladders, or "none" yet. */
-  board?: "rows" | "empty" | "none";
+  /** The public board native last fetched, the same for every account: "rows" (default), "empty" ladders,
+   *  "none" (no active board), "old" (a previous season's board) or "long" (a long season label). */
+  board?: "rows" | "empty" | "none" | "old" | "long";
 }
 
 export const ACCOUNT_STATES = ["unavailable", "signed_out", "signed_in"] as const;
 export const ACCESS_STATES = ["eligible", "not_eligible", "unavailable"] as const;
 export const LEAGUE_STATES = ["unavailable", "none", "pending", "committed", "kept_local"] as const;
 export const CACHE_STATES = ["own", "other", "expired"] as const;
-export const BOARD_STATES = ["rows", "empty", "none"] as const;
+export const BOARD_STATES = ["rows", "empty", "none", "old", "long"] as const;
 const FIXTURE_ACCOUNT = "fixture-account";
 /** Illustrative season id, like the one a #329 build pins. */
 export const FIXTURE_SEASON = "alpha-1";
+/** A season label far wider than the news column (`board=long`). */
+export const FIXTURE_LONG_SEASON = "alpha-1-extended-winter-preseason-provisional-ladder-test";
 
 export interface FixtureOptions {
   /** Milliseconds between progress events (default 1000). */
@@ -506,22 +509,23 @@ export interface FixtureOptions {
   signInMs?: number | null;
 }
 
-/** Illustrative provisional standings; every name is made up. */
-const STANDINGS: AlphaStandings = {
+/** Illustrative public provisional standings; every name is made up. */
+const STANDINGS: Omit<AlphaPublicStandings, "season"> = {
   fetched_at: Math.floor(NOW / 1000) - 300,
   softcore: [
-    { rank: 1, character: "Ashwalker", class: "Sorceress", level: 84, fallen: false, mine: false },
-    { rank: 2, character: "Quietbolt", class: "Amazon", level: 81, fallen: false, mine: true },
-    { rank: 3, character: "Moorlight", class: "Druid", level: 77, fallen: false, mine: false },
+    { rank: 1, character: "Ashwalker", class: "Sorceress", level: 84, fallen: false },
+    { rank: 2, character: "Quietbolt", class: "Amazon", level: 81, fallen: false },
+    { rank: 3, character: "Moorlight", class: "Druid", level: 77, fallen: false },
   ],
   hardcore: [
-    { rank: 1, character: "Grimvale", class: "Paladin", level: 72, fallen: false, mine: false },
-    { rank: 2, character: "Thornreach", class: "Barbarian", level: 69, fallen: true, mine: true },
-    { rank: 3, character: "Emberwake", class: "Necromancer", level: 64, fallen: false, mine: false },
+    { rank: 1, character: "Grimvale", class: "Paladin", level: 72, fallen: false },
+    { rank: 2, character: "Thornreach", class: "Barbarian", level: 69, fallen: true },
+    { rank: 3, character: "Emberwake", class: "Necromancer", level: 64, fallen: false },
   ],
 };
 
-/** Like native: the cache owner, and an eligibility that counts only while that account is signed in and eligible. */
+/** Like native: the cache owner, an eligibility that counts only while that account is signed in and eligible,
+ *  and the public board, which never depends on either. */
 function leagueStatus({ league, cache, board }: AccountFixture, eligibleNow: boolean): AlphaLeagueStatus {
   const sync: Record<AlphaSync["state"], AlphaSync> = {
     none: { state: "none" },
@@ -533,13 +537,15 @@ function leagueStatus({ league, cache, board }: AccountFixture, eligibleNow: boo
   const nowS = Math.floor(Date.now() / 1000);
   const eligible_until = cache === "expired" ? nowS - 60 : cache !== "other" && eligibleNow ? nowS + 3600 : null;
   const account_id = cache === "other" ? "other-fixture-account" : FIXTURE_ACCOUNT;
+  const season = board === "long" ? FIXTURE_LONG_SEASON : FIXTURE_SEASON;
+  const rows = board === "empty" ? { softcore: [], hardcore: [] } : structuredClone(STANDINGS);
   return {
     state: "available",
-    season: FIXTURE_SEASON,
+    season,
     account_id,
     eligible_until,
     sync: sync[league],
-    standings: board === "none" ? null : board === "empty" ? { ...STANDINGS, softcore: [], hardcore: [] } : structuredClone(STANDINGS),
+    public_standings: board === "none" ? null : { ...rows, season: board === "old" ? "alpha-0" : season, fetched_at: STANDINGS.fetched_at },
   };
 }
 
