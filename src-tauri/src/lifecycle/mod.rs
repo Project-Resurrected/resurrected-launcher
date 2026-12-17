@@ -61,19 +61,19 @@ pub fn run() {
             Box::new(SystemUpdateHost),
         )));
         // Optional Project account (#327): the session is sealed in per-user app data.
+        // Unconfirmed sign-outs live apart from it and are retried in the background (#334).
         let desktop = SystemDesktop(app.handle().clone());
         let saved_games = desktop.saved_games().ok();
         let saved_games_known = saved_games.is_some();
-        let account = Arc::new(crate::account::Account::new(
+        let account_dir = paths.app_local_data_dir()?.join("account");
+        let account = crate::account::Account::new(
             crate::account::Service::production(),
-            Box::new(crate::account::DpapiFile(
-                paths
-                    .app_local_data_dir()?
-                    .join("account")
-                    .join("session.bin"),
-            )),
+            Box::new(crate::account::DpapiFile(account_dir.join("session.bin"))),
+            Box::new(crate::account::DpapiFile(account_dir.join("logout.bin"))),
             Box::new(move |url| desktop.open_link(url)),
-        ));
+        );
+        account.start_revocations();
+        let account = Arc::new(account);
         app.manage(Arc::clone(&account));
         // Alpha League sync (#329): inert unless this build pins a season and has
         // the account service; its commands are not registered until #330.

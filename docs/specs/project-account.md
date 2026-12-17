@@ -20,9 +20,20 @@ A sign-in ends after 10 minutes (the service's state lifetime) or when `cancel_s
 
 - **At rest**: only `{account_id, refresh_token}`, sealed with Windows DPAPI for the current user (`CRYPTPROTECT_UI_FORBIDDEN`, purpose entropy) in `<app local data>/account/session.bin`, written by temp file and rename. DPAPI's MAC refuses tampered bytes; an unreadable file counts as signed out.
 - **In memory**: the access token and its expiry. It is renewed 60 seconds before it ends, when missing (after a restart), or once when the service answers 401.
-- **Rotation**: every refresh stores the newest refresh token before it is used again. Renewal holds the session lock across the request, so concurrent callers share one rotation and never present a retired token.
-- **Sign-out** is device-local: the session is forgotten and the file removed first, then `logout` is sent best-effort. An outage does not block it; other devices stay signed in.
+- **Rotation**: every refresh stores the newest refresh token before it is used again. Renewal holds the session lock across the request, so concurrent callers share one rotation and never present a retired token. Sign-out does not wait for that lock (below).
+- **Sign-out** is device-local and makes no network call: the session is forgotten at once and `logout` is queued (below). An outage does not block it; other devices stay signed in.
 - **Losing the session**: only a refused refresh (400/401/403: revoked, replaced) signs the device out. Outages, 503 and malformed answers keep the session and report `unavailable`.
+
+## Pending sign-outs (#334)
+
+Sign-out, a cancelled late exchange and a session that could not be sealed all queue the retired refresh token for `logout`, so an outage or throttle cannot leave the session alive at the service.
+
+- **At rest**: `<app local data>/account/logout.bin`, a separate file sealed the same way (current-user DPAPI). It is queued before `session.bin` is removed. If a crash leaves both, the session whose token is pending loads as signed out and its file is removed. Neither file parses as the other.
+- **Use**: a pending token is only ever sent to `logout`. It never signs in, renews or authorizes a request, and a new sign-in or another device's session is never in the queue.
+- **Retries**: a background worker, started only when the build has a service, sends due entries without holding the session or sign-in locks. Only 204 confirms: the service answers 204 for an ended or unknown session, so any other answer (outage, lost answer, 429, 5xx, other 2xx, 400/401/403) is no proof and is retried. It waits `Retry-After` when given, else 30 s doubling per failure, never more than 1 hour; a clock set back cannot push a due time or the worker's sleep past that hour. Entries survive restarts and are dropped only after 30 days by the local clock, a client-side cap since the service does not state refresh lifetimes (a clock set far ahead drops them early).
+- **Bound**: nothing is evicted. With 32 or more pending, sign-in answers `unavailable` before it starts a new session, so the file stays at about 32 entries (a sign-out, a renewal and an open exchange can each add one).
+- **Durability**: a pending entry is written before `session.bin` is removed. If that write fails, sign-out still clears the session at once; the entry is retried from memory and the worker rewrites the file every 30 s until it succeeds. A crash before then loses the retry, and the session then lives at the service until it expires. A write that fails after a 204 can leave a confirmed entry on disk; it is only re-sent.
+- **Contention**: sign-out never waits for a renewal in flight. It queues the sealed token and forgets the session at once; the renewal, seeing the sign-out, never stores its rotated token and queues it (or the old one, if the renewal failed) instead.
 
 ## Alpha access
 
