@@ -324,7 +324,7 @@ pub struct Launcher {
     /// The staged Alpha manifest hash provisioning trusts (#338): always
     /// `PROJECT_ALPHA_MANIFEST_SHA256` outside unit tests.
     #[cfg(test)]
-    pub(super) alpha_manifest: std::sync::OnceLock<crate::contract::Sha256Digest>,
+    pub(super) alpha_manifest: Mutex<Option<crate::contract::Sha256Digest>>,
     /// Recent operation errors, oldest first, for diagnostics.
     pub(super) recent_errors: Mutex<Vec<LauncherError>>,
     /// The last previewed and the last saved diagnostics report.
@@ -499,7 +499,7 @@ impl Launcher {
             #[cfg(test)]
             alpha_loader: &crate::alpha::ALPHA_LOADER,
             #[cfg(test)]
-            alpha_manifest: std::sync::OnceLock::new(),
+            alpha_manifest: Mutex::new(None),
             recent_errors: Mutex::default(),
             exported: Mutex::default(),
         }

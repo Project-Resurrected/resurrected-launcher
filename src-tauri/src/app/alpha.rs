@@ -28,7 +28,7 @@ const ACCESS_POLL: Duration = Duration::from_secs(120);
 /// How often the background loop notices a sign-in, sign-out, switch or expiry.
 const ACCOUNT_POLL: Duration = Duration::from_secs(5);
 
-fn refused(r: Refusal) -> LauncherError {
+pub(super) fn refused(r: Refusal) -> LauncherError {
     let code = match &r {
         Refusal::GameBuildUnsupported(_) => ErrorCode::GameBuildUnsupported,
         Refusal::LoaderUnsupported(_) => ErrorCode::LoaderNotReady,
@@ -78,17 +78,61 @@ impl Launcher {
         };
         let product = ProductId(ALPHA_PRODUCT.to_owned());
         // First eligible Play provisions the hidden profile (#338), and a Play on
-        // a build pinning another Alpha manifest updates it; a Play on the pinned
-        // profile reads no staging input and never reinstalls it.
+        // a build pinning another distinct Alpha release updates it; a healthy
+        // Play on the pinned profile reads no staging input and never reinstalls,
+        // while a current record with a pending journal (e.g. a crash after
+        // InstalledRecordCommitted before CleanedUp) recovers from its trusted
+        // cached manifest without staging files.
         #[cfg(not(test))]
         let pin = super::alpha_install::pinned();
         #[cfg(test)]
-        let pin = self.alpha_manifest.get().copied();
-        let current = locked(&self.state)?
-            .installed_release(&product)
-            .map(|r| pin.is_none() || Some(r.manifest_sha256) == pin);
-        if current != Some(true) {
-            self.provision_alpha(pin, account, sync, &account_id)?;
+        let pin = *self
+            .alpha_manifest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        enum Provision {
+            Current,
+            RecoverCurrent,
+            Provision,
+        }
+        let action = {
+            let mut state = locked(&self.state)?;
+            match state.installed_release(&product).cloned() {
+                Some(r) if pin.is_none() || Some(r.manifest_sha256) == pin => {
+                    let pending = state
+                        .preferences()
+                        .d2r_location
+                        .clone()
+                        .filter(|p| super::game::refuse_linked_root(p).is_ok())
+                        .and_then(|d2r| {
+                            self.releases
+                                .installed(&mut state, &r)
+                                .ok()
+                                .map(|rel| (d2r, rel.manifest))
+                        })
+                        .is_some_and(|(d2r, m)| {
+                            crate::install::journal::refuse_pending_journal(
+                                &crate::install::plan::product_root(&d2r, &m),
+                            )
+                            .is_err()
+                        });
+                    if pending {
+                        Provision::RecoverCurrent
+                    } else {
+                        Provision::Current
+                    }
+                }
+                _ => Provision::Provision,
+            }
+        };
+        match action {
+            Provision::Current => {}
+            Provision::RecoverCurrent => {
+                self.recover_current_alpha(account, sync, &account_id)?;
+            }
+            Provision::Provision => {
+                self.provision_alpha(pin, account, sync, &account_id)?;
+            }
         }
         // Checked without the operation lock: preflight hashes and the network are slow.
         let (root, alpha_manifest) = self.alpha_ready(&product)?;
