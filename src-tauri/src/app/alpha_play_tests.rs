@@ -122,12 +122,25 @@ impl Releases for Installed {
     fn recommended(&self, _: &mut StateStore, p: &ProductId) -> Result<Release, LauncherError> {
         self.find(|m| &m.product_id == p)
     }
+    /// The fixture's two manifests, else the cache, as the real source reads it
+    /// (an Alpha update records a release the fixture never published).
     fn installed(
         &self,
-        _: &mut StateStore,
+        state: &mut StateStore,
         r: &InstalledRelease,
     ) -> Result<Release, LauncherError> {
-        self.find(|m| m.release_id == r.release_id)
+        self.find(|m| m.release_id == r.release_id).or_else(|e| {
+            let c = state
+                .cached(&crate::catalog::manifest_identity(
+                    &r.product_id,
+                    &r.release_id,
+                ))
+                .ok_or(e)?;
+            Ok(Release {
+                manifest: ReleaseManifest::parse(&c.bytes)?,
+                sha256: c.sha256,
+            })
+        })
     }
 }
 
@@ -531,6 +544,12 @@ fn the_alpha_commands_are_registered_and_allowed() {
 /// #338: turns the rig into a Standard-only install whose private staging inputs
 /// hold the Alpha profile, pinned for this launcher. Returns the pin.
 fn stage(r: &Rig) -> Sha256Digest {
+    stage_as(r, None)
+}
+
+/// [`stage`]; with `update`, the installed Alpha stays and the staged manifest is
+/// that profile as release `update`, which the league then serves.
+fn stage_as(r: &Rig, update: Option<&str>) -> Sha256Digest {
     use sha2::{Digest, Sha256};
     let hex = |b: &[u8]| -> String {
         Sha256::digest(b)
@@ -541,6 +560,8 @@ fn stage(r: &Rig) -> Sha256Digest {
     let staging = r.sync.staging_dir();
     fs::create_dir_all(&staging).unwrap();
     let archive = staging.join(super::super::alpha_install::STAGED_ARCHIVE);
+    // The real stager's layout (PD2R tools/alpha_stage.py, package_release.write_7z):
+    // `7z a` run in the folder's parent, so `PD2RLeague/` is the archive's one top folder.
     let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/7zip/7za.exe");
     let ok = std::process::Command::new(exe)
         .current_dir(r.root.join("mods"))
@@ -551,13 +572,20 @@ fn stage(r: &Rig) -> Sha256Digest {
         .unwrap()
         .success();
     assert!(ok, "7-Zip packed the fixture");
-    fs::remove_dir_all(r.root.join("mods").join(ALPHA_FOLDER_NAME)).unwrap();
-    locked(&r.launcher.state)
-        .unwrap()
-        .remove_installed(&ProductId(ALPHA_PRODUCT.into()))
-        .unwrap();
     let bytes = fs::read(&archive).unwrap();
-    let manifest = crate::alpha::tests::staged_manifest(bytes.len() as u64, &hex(&bytes));
+    let mut manifest = crate::alpha::tests::staged_manifest(bytes.len() as u64, &hex(&bytes));
+    if let Some(id) = update {
+        let mut m: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        m["release_id"] = id.into();
+        manifest = serde_json::to_vec(&m).unwrap();
+        r.world.league.lock().unwrap().build = Some(id.into());
+    } else {
+        fs::remove_dir_all(r.root.join("mods").join(ALPHA_FOLDER_NAME)).unwrap();
+        locked(&r.launcher.state)
+            .unwrap()
+            .remove_installed(&ProductId(ALPHA_PRODUCT.into()))
+            .unwrap();
+    }
     fs::write(
         staging.join(super::super::alpha_install::STAGED_MANIFEST),
         &manifest,
@@ -641,7 +669,7 @@ fn tampered_or_missing_staging_inputs_refuse_before_any_write() {
                 let mut b = fs::read(&p).unwrap();
                 b.push(b' ');
                 fs::write(p, b).unwrap();
-                Some(ErrorCode::VerificationFailed)
+                ErrorCode::VerificationFailed
             }
             "archive" => {
                 let p = staging.join("archive.7z");
@@ -649,17 +677,15 @@ fn tampered_or_missing_staging_inputs_refuse_before_any_write() {
                 let last = b.len() - 1;
                 b[last] ^= 1;
                 fs::write(p, b).unwrap();
-                Some(ErrorCode::VerificationFailed)
+                ErrorCode::VerificationFailed
             }
             _ => {
                 fs::remove_file(staging.join("archive.7z")).unwrap();
-                None
+                ErrorCode::ProductNotInstalled
             }
         };
         let err = r.play().unwrap_err();
-        if let Some(code) = code {
-            assert_eq!(err.code, code, "{case}: {err:?}");
-        }
+        assert_eq!(err.code, code, "{case}: {err:?}");
         r.untouched(&standard);
         assert_eq!(r.launches(), 0, "{case}");
     }
@@ -749,5 +775,95 @@ fn an_interrupted_provisioning_is_recovered_on_the_next_play() {
     r.play().unwrap();
     assert!(r.alpha_record().is_some_and(|a| a.verified));
     assert_eq!(r.standard(), standard, "Standard untouched");
+    r.end_game();
+}
+
+/// Standard can't start an operation or recovery while Alpha is provisioning:
+/// provisioning reads Standard's install (#338).
+#[test]
+fn alpha_provisioning_blocks_standard_operations() {
+    let r = rig();
+    let standard = ProductId(STANDARD_PRODUCT.into());
+    assert!(r.launcher.running().refuse(&standard).is_ok());
+    r.launcher.running().ops.insert(
+        ProductId(ALPHA_PRODUCT.into()),
+        (
+            Arc::new(AtomicBool::new(false)),
+            crate::contract::OperationKind::Install,
+        ),
+    );
+    let err = r.launcher.running().refuse(&standard).unwrap_err();
+    assert_eq!(err.code, ErrorCode::OperationInProgress);
+}
+
+/// A build pinning another Alpha release updates the installed profile from the
+/// staged inputs with the ordinary transaction, also after an interrupted
+/// update; later Plays need no staging input.
+#[test]
+fn a_new_pin_updates_the_installed_alpha_and_recovers_an_interrupted_update() {
+    use crate::contract::{Boundary, FailAt, FaultPoint, OperationKind};
+    use crate::install::ops::{self, Env};
+    use crate::install::plan::Request;
+    let r = rig();
+    let old = r.alpha_record().expect("the rig installs Alpha");
+    let pin = stage_as(&r, Some("pd2r-alpha-0.4.0-alpha.2"));
+    let standard = r.standard();
+    let staging = r.sync.staging_dir();
+    let bytes = fs::read(staging.join("manifest.json")).unwrap();
+    let manifest = ReleaseManifest::parse(&bytes).unwrap();
+    let installed = {
+        let mut state = locked(&r.launcher.state).unwrap();
+        r.launcher
+            .releases
+            .installed(&mut state, &old)
+            .unwrap()
+            .manifest
+    };
+    locked(&r.launcher.state)
+        .unwrap()
+        .put_cached(
+            &crate::catalog::manifest_identity(&manifest.product_id, &manifest.release_id),
+            &bytes,
+        )
+        .unwrap();
+    let downloader = Downloader::local(staging.join("archive.7z"));
+    let cancel = AtomicBool::new(false);
+    let crash = FailAt {
+        boundary: Boundary::StagedMovedToLive,
+        point: FaultPoint::BeforeStep,
+    };
+    let env = Env {
+        downloader: &downloader,
+        seven_zip: &r.launcher.seven_zip,
+        state: &r.launcher.state,
+        host: &SystemHost,
+        injector: &crash,
+        cancel: &cancel,
+    };
+    let req = Request {
+        kind: OperationKind::Update,
+        d2r: &r.root,
+        release: &manifest,
+        release_sha256: pin,
+        installed: Some(&installed),
+        earlier: &[],
+        history: &[],
+        acknowledge_save_breaking: false,
+        consent_clean_install: false,
+    };
+    assert!(ops::run(&env, &req).is_err(), "the simulated crash");
+    assert_eq!(r.alpha_record().map(|a| a.release_id), Some(old.release_id));
+
+    r.play().unwrap();
+    let record = r.alpha_record().expect("Alpha updated");
+    assert!(record.verified);
+    assert_eq!(record.manifest_sha256, pin);
+    assert_eq!(record.release_id, "pd2r-alpha-0.4.0-alpha.2");
+    assert_eq!(r.standard(), standard, "Standard untouched");
+    r.end_game();
+
+    fs::remove_dir_all(&staging).unwrap();
+    r.play().unwrap();
+    assert_eq!(r.alpha_record(), Some(record));
     r.end_game();
 }

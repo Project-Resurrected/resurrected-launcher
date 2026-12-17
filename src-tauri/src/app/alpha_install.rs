@@ -1,5 +1,5 @@
-//! First eligible Alpha Play provisions the hidden `pd2r-alpha` profile (#338)
-//! from private staging inputs in the launcher's own data, with the ordinary
+//! First eligible Alpha Play provisions (or, on a new pin, updates) the hidden
+//! `pd2r-alpha` profile (#338) from private staging inputs in the launcher's own data, with the ordinary
 //! install transaction. Builds without a pinned manifest hash provision nothing.
 
 use std::fs;
@@ -70,12 +70,13 @@ fn read_manifest(path: &Path, pin: &Sha256Digest) -> Result<Vec<u8>, LauncherErr
 }
 
 impl Launcher {
-    /// Installs `pd2r-alpha` beside the verified Standard when it has no record.
-    /// Before any write: the pinned manifest, the matching Standard release, the
+    /// Installs `pd2r-alpha` beside the verified Standard when it has no record,
+    /// or updates it when its record is not the pinned manifest. Before any write: the pinned manifest, the matching Standard release, the
     /// Alpha game build and the account's eligibility for that release. Then,
     /// with no other operation (Standard's included) and no game running: the
-    /// hidden product's journal is recovered and the ordinary install runs from
-    /// the staged archive, copied and verified before extraction. No download.
+    /// hidden product's journal is recovered and the ordinary install or update
+    /// runs from the staged archive, copied and verified before extraction. No
+    /// download.
     pub(super) fn provision_alpha(
         self: &Arc<Self>,
         pin: Option<Sha256Digest>,
@@ -106,6 +107,10 @@ impl Launcher {
         alpha::check_release(&manifest, &standard).map_err(refused)?;
         alpha::check_game_build(&d2r, &manifest).map_err(refused)?;
         sync.check_access(account, account_id, &manifest.release_id)?;
+        let archive = staging.join(STAGED_ARCHIVE);
+        if !fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file()) {
+            return Err(not_installed("no staged archive"));
+        }
 
         let cancel = Arc::new(AtomicBool::new(false));
         let _reserved = {
@@ -125,7 +130,7 @@ impl Launcher {
             game: &*self.game,
             d2r: &d2r,
         };
-        let downloader = Downloader::local(staging.join(STAGED_ARCHIVE));
+        let downloader = Downloader::local(archive);
         let env = Env {
             downloader: &downloader,
             seven_zip: &self.seven_zip,
@@ -140,17 +145,28 @@ impl Launcher {
         // Readiness and preflight read the installed manifest from the cache.
         locked(&self.state)?
             .put_cached(&manifest_identity(&product, &manifest.release_id), &bytes)?;
-        if locked(&self.state)?.installed_release(&product).is_some() {
-            return Ok(()); // rolled forward
-        }
+        // Read after recovery: an interrupted update rolls back to the old record
+        // or forward to the pinned one.
+        let installed = {
+            let mut state = locked(&self.state)?;
+            match state.installed_release(&product).cloned() {
+                Some(r) if r.manifest_sha256 == pin => return Ok(()), // rolled forward
+                Some(r) => Some(self.releases.installed(&mut state, &r)?.manifest),
+                None => None,
+            }
+        };
         ops::run(
             &env,
             &Request {
-                kind: OperationKind::Install,
+                kind: if installed.is_some() {
+                    OperationKind::Update
+                } else {
+                    OperationKind::Install
+                },
                 d2r: &d2r,
                 release: &manifest,
                 release_sha256: pin,
-                installed: None,
+                installed: installed.as_ref(),
                 earlier: &[],
                 history: &[],
                 acknowledge_save_breaking: false,

@@ -77,13 +77,17 @@ impl Launcher {
             ));
         };
         let product = ProductId(ALPHA_PRODUCT.to_owned());
-        // First eligible Play provisions the hidden profile (#338); later Plays
-        // never reinstall it.
-        if locked(&self.state)?.installed_release(&product).is_none() {
-            #[cfg(not(test))]
-            let pin = super::alpha_install::pinned();
-            #[cfg(test)]
-            let pin = self.alpha_manifest.get().copied();
+        // First eligible Play provisions the hidden profile (#338), and a Play on
+        // a build pinning another Alpha manifest updates it; a Play on the pinned
+        // profile reads no staging input and never reinstalls it.
+        #[cfg(not(test))]
+        let pin = super::alpha_install::pinned();
+        #[cfg(test)]
+        let pin = self.alpha_manifest.get().copied();
+        let current = locked(&self.state)?
+            .installed_release(&product)
+            .map(|r| pin.is_none() || Some(r.manifest_sha256) == pin);
+        if current != Some(true) {
             self.provision_alpha(pin, account, sync, &account_id)?;
         }
         // Checked without the operation lock: preflight hashes and the network are slow.
