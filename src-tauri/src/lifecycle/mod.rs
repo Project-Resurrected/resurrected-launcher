@@ -53,7 +53,8 @@ pub fn run() {
             std::process::exit(code);
         }
     }
-    let autostart = !private && std::env::args().skip(1).any(|a| a == AUTOSTART_FLAG);
+    let autostart = std::env::args().skip(1).any(|a| a == AUTOSTART_FLAG);
+    let autostart = autostart && !private;
     let app = builder(tauri::Builder::default(), move |app| {
         let paths = app.path();
         let seven_zip = paths.resolve("resources/7zip/7za.exe", BaseDirectory::Resource)?;

@@ -33,7 +33,7 @@ use crate::contract::{
     ErrorCode, FaultInjector, LauncherError, NoFaults, OperationKind, ProductId, Sha256Digest,
 };
 use crate::install::download::{io_error, Downloader};
-use crate::install::journal::{refuse_pending_journal, write_atomic, Journal};
+use crate::install::journal::{canonical_root, refuse_pending_journal, write_atomic, Journal};
 use crate::install::ops::{self, Env};
 use crate::install::plan::{self, Request};
 use crate::install::transaction::RecordChange;
@@ -195,7 +195,9 @@ fn own_journal(
             ),
         )
     };
-    let journal = Journal::load(root)?.ok_or_else(|| foreign("no readable journal"))?;
+    // Journals record the canonical root, as the transaction spells it.
+    let journal =
+        Journal::load(&canonical_root(root)?)?.ok_or_else(|| foreign("no readable journal"))?;
     let claim: Claim = fs::read(claim)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
