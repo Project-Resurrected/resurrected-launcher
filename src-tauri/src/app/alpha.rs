@@ -77,6 +77,15 @@ impl Launcher {
             ));
         };
         let product = ProductId(ALPHA_PRODUCT.to_owned());
+        // First eligible Play provisions the hidden profile (#338); later Plays
+        // never reinstall it.
+        if locked(&self.state)?.installed_release(&product).is_none() {
+            #[cfg(not(test))]
+            let pin = super::alpha_install::pinned();
+            #[cfg(test)]
+            let pin = self.alpha_manifest.get().copied();
+            self.provision_alpha(pin, account, sync, &account_id)?;
+        }
         // Checked without the operation lock: preflight hashes and the network are slow.
         let (root, alpha_manifest) = self.alpha_ready(&product)?;
         sync.check_access(account, &account_id, &alpha_manifest.release_id)?;
@@ -150,7 +159,7 @@ impl Launcher {
     /// `game_running` while an exit watch runs (a Play may be in its loader
     /// hand-off with nothing listed yet) or a process runs under `root`. A listing
     /// failure refuses too.
-    fn refuse_running_game(&self, root: &Path) -> Result<(), LauncherError> {
+    pub(super) fn refuse_running_game(&self, root: &Path) -> Result<(), LauncherError> {
         if self.exit_watches.load(Ordering::SeqCst) > 0 || !self.games_under(root)?.is_empty() {
             return Err(LauncherError::new(
                 ErrorCode::GameRunning,

@@ -419,3 +419,227 @@ fn the_alpha_commands_are_registered_and_allowed() {
     );
     assert!(!r.world.dir.path().join("inert").exists());
 }
+
+/// #338: turns the rig into a Standard-only install whose private staging inputs
+/// hold the Alpha profile, pinned for this launcher. Returns the pin.
+fn stage(r: &Rig) -> Sha256Digest {
+    use sha2::{Digest, Sha256};
+    let hex = |b: &[u8]| -> String {
+        Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect()
+    };
+    let staging = r.sync.staging_dir();
+    fs::create_dir_all(&staging).unwrap();
+    let archive = staging.join(super::super::alpha_install::STAGED_ARCHIVE);
+    let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/7zip/7za.exe");
+    let ok = std::process::Command::new(exe)
+        .current_dir(r.root.join("mods"))
+        .args(["a", "-t7z", "-bso0", "-bsp0"])
+        .arg(&archive)
+        .arg(ALPHA_FOLDER_NAME)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "7-Zip packed the fixture");
+    fs::remove_dir_all(r.root.join("mods").join(ALPHA_FOLDER_NAME)).unwrap();
+    locked(&r.launcher.state)
+        .unwrap()
+        .remove_installed(&ProductId(ALPHA_PRODUCT.into()))
+        .unwrap();
+    let bytes = fs::read(&archive).unwrap();
+    let manifest = crate::alpha::tests::staged_manifest(bytes.len() as u64, &hex(&bytes));
+    fs::write(
+        staging.join(super::super::alpha_install::STAGED_MANIFEST),
+        &manifest,
+    )
+    .unwrap();
+    let pin: Sha256Digest = hex(&manifest).parse().unwrap();
+    r.launcher.alpha_manifest.set(pin).unwrap();
+    pin
+}
+
+impl Rig {
+    fn alpha_record(&self) -> Option<InstalledRelease> {
+        locked(&self.launcher.state)
+            .unwrap()
+            .installed_release(&ProductId(ALPHA_PRODUCT.into()))
+            .cloned()
+    }
+
+    /// Nothing of Alpha was written: no folder, no record, Standard as before.
+    fn untouched(&self, standard: &(BTreeMap<PathBuf, Vec<u8>>, Option<InstalledRelease>)) {
+        assert!(!self.root.join("mods").join(ALPHA_FOLDER_NAME).exists());
+        assert!(self.alpha_record().is_none());
+        assert_eq!(&self.standard(), standard, "Standard untouched");
+        assert!(self.host.spawned.lock().unwrap().is_empty());
+    }
+
+    fn end_game(&self) {
+        self.host.processes.lock().unwrap().clear();
+        wait_until("the exit watch", || {
+            self.launcher.exit_watches.load(Ordering::SeqCst) == 0
+        });
+    }
+}
+
+#[test]
+fn first_alpha_play_provisions_from_standard_only_and_never_reinstalls() {
+    let r = rig();
+    let pin = stage(&r);
+    let standard = r.standard();
+    r.play().unwrap();
+    let record = r.alpha_record().expect("Alpha provisioned");
+    assert!(record.verified);
+    assert_eq!(record.manifest_sha256, pin);
+    assert_eq!(record.d2r_location.as_deref(), Some(r.root.as_path()));
+    assert_eq!(r.host.spawned.lock().unwrap().len(), 1);
+    assert_eq!(r.standard(), standard, "Standard untouched");
+    r.end_game();
+
+    // Repeated Play: no staged inputs are needed, nothing is reinstalled.
+    fs::remove_dir_all(r.sync.staging_dir()).unwrap();
+    r.play().unwrap();
+    assert_eq!(r.alpha_record(), Some(record));
+    assert_eq!(r.host.spawned.lock().unwrap().len(), 2);
+    r.end_game();
+}
+
+#[test]
+fn an_unpinned_build_never_provisions() {
+    let r = rig();
+    let standard = r.standard();
+    locked(&r.launcher.state)
+        .unwrap()
+        .remove_installed(&ProductId(ALPHA_PRODUCT.into()))
+        .unwrap();
+    fs::remove_dir_all(r.root.join("mods").join(ALPHA_FOLDER_NAME)).unwrap();
+    assert_eq!(r.play().unwrap_err().code, ErrorCode::ProductNotInstalled);
+    r.untouched(&standard);
+    assert_eq!(r.launches(), 0);
+}
+
+#[test]
+fn tampered_or_missing_staging_inputs_refuse_before_any_write() {
+    for case in ["manifest", "archive", "missing"] {
+        let r = rig();
+        stage(&r);
+        let standard = r.standard();
+        let staging = r.sync.staging_dir();
+        let code = match case {
+            "manifest" => {
+                let p = staging.join("manifest.json");
+                let mut b = fs::read(&p).unwrap();
+                b.push(b' ');
+                fs::write(p, b).unwrap();
+                Some(ErrorCode::VerificationFailed)
+            }
+            "archive" => {
+                let p = staging.join("archive.7z");
+                let mut b = fs::read(&p).unwrap();
+                let last = b.len() - 1;
+                b[last] ^= 1;
+                fs::write(p, b).unwrap();
+                Some(ErrorCode::VerificationFailed)
+            }
+            _ => {
+                fs::remove_file(staging.join("archive.7z")).unwrap();
+                None
+            }
+        };
+        let err = r.play().unwrap_err();
+        if let Some(code) = code {
+            assert_eq!(err.code, code, "{case}: {err:?}");
+        }
+        r.untouched(&standard);
+        assert_eq!(r.launches(), 0, "{case}");
+    }
+}
+
+#[test]
+fn a_denied_account_or_a_running_game_provisions_nothing() {
+    for case in ["denied", "running"] {
+        let r = rig();
+        stage(&r);
+        let standard = r.standard();
+        match case {
+            "denied" => r.world.league.lock().unwrap().build = Some("another".into()),
+            _ => r.host.processes.lock().unwrap().push(RunningGame {
+                pid: 7,
+                image: r.root.join("D2R.exe"),
+                since: 1,
+            }),
+        }
+        let err = r.play().unwrap_err();
+        if case == "running" {
+            assert_eq!(err.code, ErrorCode::GameRunning);
+        }
+        r.untouched(&standard);
+    }
+}
+
+#[test]
+fn an_operation_on_standard_blocks_provisioning() {
+    let r = rig();
+    stage(&r);
+    let standard = r.standard();
+    r.launcher.running().ops.insert(
+        ProductId(STANDARD_PRODUCT.into()),
+        (
+            Arc::new(AtomicBool::new(false)),
+            crate::contract::OperationKind::Repair,
+        ),
+    );
+    assert_eq!(r.play().unwrap_err().code, ErrorCode::OperationInProgress);
+    r.untouched(&standard);
+}
+
+/// A provisioning interrupted mid-activation (a simulated crash leaves the
+/// hidden product's journal) is recovered by the next eligible Play, which then
+/// installs; Standard stays untouched throughout.
+#[test]
+fn an_interrupted_provisioning_is_recovered_on_the_next_play() {
+    use crate::contract::{Boundary, FailAt, FaultPoint, OperationKind};
+    use crate::install::ops::{self, Env};
+    use crate::install::plan::Request;
+    let r = rig();
+    let pin = stage(&r);
+    let standard = r.standard();
+    let staging = r.sync.staging_dir();
+    let bytes = fs::read(staging.join("manifest.json")).unwrap();
+    let manifest = ReleaseManifest::parse(&bytes).unwrap();
+    let downloader = Downloader::local(staging.join("archive.7z"));
+    let cancel = AtomicBool::new(false);
+    let crash = FailAt {
+        boundary: Boundary::StagedMovedToLive,
+        point: FaultPoint::BeforeStep,
+    };
+    let env = Env {
+        downloader: &downloader,
+        seven_zip: &r.launcher.seven_zip,
+        state: &r.launcher.state,
+        host: &SystemHost,
+        injector: &crash,
+        cancel: &cancel,
+    };
+    let req = Request {
+        kind: OperationKind::Install,
+        d2r: &r.root,
+        release: &manifest,
+        release_sha256: pin,
+        installed: None,
+        earlier: &[],
+        history: &[],
+        acknowledge_save_breaking: false,
+        consent_clean_install: false,
+    };
+    assert!(ops::run(&env, &req).is_err(), "the simulated crash");
+    assert!(r.alpha_record().is_none());
+    assert_eq!(r.standard(), standard);
+
+    r.play().unwrap();
+    assert!(r.alpha_record().is_some_and(|a| a.verified));
+    assert_eq!(r.standard(), standard, "Standard untouched");
+    r.end_game();
+}

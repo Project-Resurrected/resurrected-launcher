@@ -33,6 +33,7 @@
 
 mod account;
 pub mod alpha;
+mod alpha_install;
 mod game;
 mod news;
 mod operations;

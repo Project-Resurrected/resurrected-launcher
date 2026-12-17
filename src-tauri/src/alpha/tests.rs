@@ -92,6 +92,25 @@ fn manifest_with(
     ReleaseManifest::parse(&serde_json::to_vec(&m).unwrap()).unwrap()
 }
 
+/// The bytes of [`playable`]'s Alpha manifest naming a staged `.7z` archive of
+/// `size` bytes and SHA-256 `sha256` (#338).
+pub(crate) fn staged_manifest(size: u64, sha256: &str) -> Vec<u8> {
+    let mut bytes = None;
+    manifest_with(ALPHA_FOLDER, ALPHA_FOLDER, &alpha_files(MOD_CONFIG), |m| {
+        pin_build(m);
+        m["archive"]["format"] = json!("7z");
+        m["archive"]["size"] = json!(size);
+        m["archive"]["sha256"] = json!(sha256);
+        bytes = Some(serde_json::to_vec(m).unwrap());
+    });
+    bytes.unwrap()
+}
+
+fn pin_build(m: &mut Json) {
+    m["compatibility"]["game_builds"][0]["build"] = json!("3.4.95032");
+    m["compatibility"]["game_builds"][0]["pe_timestamp"] = json!(0x6ad8_1202u32);
+}
+
 fn manifest(folder: &str, saves: &str, files: &Files) -> ReleaseManifest {
     manifest_with(folder, saves, files, |_| {})
 }
@@ -225,10 +244,7 @@ fn install() -> Install {
 /// with its stamp, and `D2R.exe` carries that stamp.
 pub(crate) fn playable() -> Install {
     let mut i = install();
-    let pin = |m: &mut Json| {
-        m["compatibility"]["game_builds"][0]["build"] = json!("3.4.95032");
-        m["compatibility"]["game_builds"][0]["pe_timestamp"] = json!(0x6ad8_1202u32);
-    };
+    let pin = pin_build;
     i.alpha = manifest_with(ALPHA_FOLDER, ALPHA_FOLDER, &alpha_files(MOD_CONFIG), pin);
     i.standard = manifest_with(
         STANDARD_FOLDER,
