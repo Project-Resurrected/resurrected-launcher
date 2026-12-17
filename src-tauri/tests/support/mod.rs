@@ -93,7 +93,16 @@ pub const PD2R_3: &str = "pd2r-fixture-3";
 pub const FOREVER_1: &str = "forever-fixture-1";
 /// PD2R with the published PD2Resurrected archive layout and fake bytes.
 pub const PD2R_REAL_LAYOUT: &str = "pd2r-real-layout-1";
-pub const ALL_RELEASES: [&str; 5] = [PD2R_1, PD2R_2, PD2R_3, FOREVER_1, PD2R_REAL_LAYOUT];
+/// The Alpha League profile's release (#326): `mods/PD2RLeague`, its own saves.
+pub const PD2R_LEAGUE_1: &str = "pd2r-league-fixture-1";
+pub const ALL_RELEASES: [&str; 6] = [
+    PD2R_1,
+    PD2R_2,
+    PD2R_3,
+    FOREVER_1,
+    PD2R_REAL_LAYOUT,
+    PD2R_LEAGUE_1,
+];
 
 /// Shipped default loot filter of the PD2R fixture releases.
 pub const LOOT_FILTER: &str = "lootfilter/default.filter";

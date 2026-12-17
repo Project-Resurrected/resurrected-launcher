@@ -78,6 +78,7 @@ src-tauri/           Tauri app and Rust native core
   src/catalog/       release feed and manifest validation
   src/install/       download, extract, install transactions, recovery
   src/game/          D2R detection, readiness, launch, process tracking
+  src/alpha/         Alpha League profile checks and preflight
   src/state/         preferences, cached metadata, diagnostics
   src/contract/      types shared with the frontend
   resources/7zip/    bundled 7-Zip console
