@@ -626,8 +626,9 @@ impl Launcher {
             if let Some(t) = &mut tracked {
                 // Stop the optional reads before advertising the game as exited.
                 drop(t.read_ahead.take());
-                if let Some(after) = t.after_exit.take().filter(|_| exited.is_some()) {
-                    after();
+                // Always run: a failed watch must still stop what the Play started.
+                if let Some(after) = t.after_exit.take() {
+                    after(exited.is_some());
                 }
             }
             launcher.exit_watches.fetch_sub(1, Ordering::SeqCst);
@@ -801,8 +802,9 @@ pub(super) struct Tracked {
     pub(super) started: Instant,
     pub(super) process: Option<ProcessHandle>,
     pub(super) read_ahead: Option<read_ahead::ReadAhead>,
-    /// Runs once the game is gone, before the exit is announced (Alpha sync, #329).
-    pub(super) after_exit: Option<Box<dyn FnOnce() + Send>>,
+    /// Runs once the watch ends, before the exit is announced (Alpha sync, #329):
+    /// `true` once the game is gone, `false` when the watch failed (it may still run).
+    pub(super) after_exit: Option<Box<dyn FnOnce(bool) + Send>>,
 }
 
 /// `get_product_state`: installed and recommended releases, the running operation,

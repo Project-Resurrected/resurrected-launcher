@@ -32,6 +32,14 @@ struct League {
     /// (method + " " + path prefix, answer) used once, before the real handler.
     forced: Vec<(String, Answer)>,
     rows: Vec<Value>,
+    /// A single-season service: its season, and every other season's route is
+    /// 404 (`None`: any season, access says `S1`).
+    active: Option<String>,
+    /// The build access confirms (`None`: `BUILD`).
+    build: Option<String>,
+    frozen: bool,
+    /// Boards answer this season instead of the route's.
+    board_season: Option<String>,
 }
 
 fn rev_digest(n: u64, c: &str) -> String {
@@ -71,8 +79,9 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
         .to_owned();
     if hit.path == "/v1/alpha/access" {
         let body = if l.eligible.contains(&acct) {
-            json!({"eligible": true, "season": S1, "build": BUILD, "tables": "t",
-                "frozen": false, "modes": ["softcore", "hardcore"]})
+            json!({"eligible": true, "season": l.active.as_deref().unwrap_or(S1),
+                "build": l.build.as_deref().unwrap_or(BUILD), "tables": "t",
+                "frozen": l.frozen, "modes": ["softcore", "hardcore"]})
         } else {
             json!({"eligible": false})
         };
@@ -83,6 +92,9 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
     }
     let parts: Vec<&str> = hit.path.split('/').collect();
     let (season, mode, what) = (parts[3].to_owned(), parts[4].to_owned(), parts[5]);
+    if l.active.as_ref().is_some_and(|a| *a != season) {
+        return Answer::new(404, r#"{"error":"not_found"}"#);
+    }
     let line = (acct.clone(), season.clone(), mode.clone());
     match (hit.method.as_str(), what) {
         ("POST", "launch") => {
@@ -135,6 +147,7 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
             Answer::new(200, receipt.to_string())
         }
         ("GET", "standings") => {
+            let season = l.board_season.clone().unwrap_or(season);
             let body =
                 json!({"season": season, "mode": mode, "status": "provisional", "rows": l.rows});
             Answer::new(200, body.to_string())
@@ -604,7 +617,7 @@ fn another_account_never_sends_sees_or_inherits_progress() {
             standings,
             ..
         } => {
-            assert_eq!(account_id.as_deref(), Some("a"));
+            assert_eq!(account_id.as_deref(), Some("b"), "never A's id");
             assert_eq!(sync, SyncState::None);
             assert_eq!(standings, None);
         }
@@ -819,70 +832,235 @@ fn the_departure_hint_must_be_this_runs() {
     );
 }
 
+fn shown(sync: &AlphaSync, me: Option<&str>) -> (Option<String>, Option<Standings>) {
+    match sync.status(me) {
+        LeagueStatus::Available {
+            season, standings, ..
+        } => (season, standings),
+        LeagueStatus::Unavailable => panic!("unavailable"),
+    }
+}
+
+impl World {
+    fn set(&self, f: impl FnOnce(&mut League)) {
+        f(&mut self.league.lock().unwrap());
+    }
+
+    fn notes(&self) -> usize {
+        self.notified.load(Ordering::SeqCst)
+    }
+
+    fn outbox_len(&self) -> usize {
+        fs::read_dir(self.dir.path().join("data").join("outbox")).map_or(0, |d| d.count())
+    }
+}
+
 #[test]
-fn standings_show_only_to_the_eligible_owner() {
+fn boards_show_before_any_play_and_mark_only_matching_local_progress() {
     let w = World::new();
     let (sync, a) = (w.sync(), w.account("a"));
-    w.league.lock().unwrap().rows = vec![
-        json!({"rank": 1, "name": "Amazona", "class": "Amazon", "level": 9, "experience": 9, "fallen": false}),
-        json!({"rank": 2, "name": "Dead", "class": "Necromancer", "level": 3, "experience": 3, "fallen": true}),
-    ];
-    sync.check_access(&a, "a", BUILD).unwrap();
+    w.set(|l| {
+        l.rows = vec![
+            json!({"rank": 1, "name": "Amazona", "class": "Amazon", "level": 9, "experience": 9, "fallen": false}),
+            json!({"rank": 2, "name": "Dead", "class": "Necromancer", "level": 3, "experience": 3, "fallen": true}),
+        ]
+    });
+    // Signed in and eligible, Standard selected, never launched Alpha: no profile.
+    assert_eq!(
+        shown(&sync, Some("a")),
+        (None, None),
+        "nothing before a refresh"
+    );
+    sync.refresh_standings(&a);
+    let (season, Some(s)) = shown(&sync, Some("a")) else {
+        panic!("boards without a launch")
+    };
+    assert_eq!(season.as_deref(), Some(S1));
+    assert!(s.softcore[1].fallen && s.softcore.iter().all(|r| !r.mine));
+    assert_eq!(sync_state(&sync, "a"), SyncState::None);
+    assert!(!w.live().exists(), "no save folder made");
+    assert!(w.mock.hits_all().is_empty(), "no upload");
+    // After a play, own characters of this season are marked.
     w.launch(&sync, &a, "a", BUILD).unwrap();
     w.play(&session(1));
     sync.refresh_standings(&a);
-    let LeagueStatus::Available {
-        standings: Some(s),
-        eligible_until: Some(_),
-        ..
-    } = sync.status(Some("a"))
-    else {
-        panic!("owner sees standings")
+    let (_, Some(s)) = shown(&sync, Some("a")) else {
+        panic!()
     };
-    assert!(s.softcore[0].mine && !s.softcore[1].mine && s.softcore[1].fallen);
-    assert!(matches!(
-        sync.status(Some("b")),
-        LeagueStatus::Available {
-            standings: None,
-            eligible_until: None,
-            ..
-        }
-    ));
-    // Seen by another account once: cleared for everyone until the next eligible answer.
-    assert!(matches!(
-        sync.status(Some("a")),
-        LeagueStatus::Available {
-            standings: None,
-            ..
-        }
-    ));
-    sync.note_access(Some("a"), true);
+    assert!(s.softcore[0].mine && !s.softcore[1].mine);
+    // B on the same PC sees the boards, never A's characters or id.
+    let b = w.account("b");
+    sync.refresh_standings(&b);
+    let LeagueStatus::Available {
+        account_id,
+        standings: Some(s),
+        sync: st,
+        ..
+    } = sync.status(Some("b"))
+    else {
+        panic!()
+    };
+    assert_eq!(account_id.as_deref(), Some("b"));
+    assert!(s.softcore.iter().all(|r| !r.mine) && st == SyncState::None);
+    assert_eq!(
+        shown(&sync, Some("a")),
+        (None, None),
+        "A's view needs A's answer"
+    );
+}
+
+#[test]
+fn every_loss_of_access_or_season_clears_the_boards_and_emits() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    let fresh = |sync: &AlphaSync| {
+        sync.refresh_standings(&a);
+        assert!(shown(sync, Some("a")).1.is_some());
+    };
+    let cleared = |sync: &AlphaSync, before: usize, why: &str| {
+        assert_eq!(shown(sync, Some("a")).1, None, "{why}");
+        assert!(w.notes() > before, "{why} emits");
+    };
+    // Switch, sign-out and expiry (the background loop's forget_unless).
+    for (who, why) in [(Some("b"), "switch"), (None, "sign-out")] {
+        fresh(&sync);
+        let n = w.notes();
+        sync.forget_unless(who);
+        cleared(&sync, n, why);
+    }
+    fresh(&sync);
+    let n = w.notes();
+    sync.forget_unless(Some("a"));
+    assert_eq!(w.notes(), n, "still current: nothing happens");
+    sync.expire_now();
+    assert_eq!(
+        shown(&sync, Some("a")),
+        (None, None),
+        "the getter hides it at once"
+    );
+    sync.forget_unless(Some("a"));
+    cleared(&sync, n, "expiry");
+    // Role loss, outage, a lost board, a freeze.
+    fresh(&sync);
+    let n = w.notes();
+    w.set(|l| {
+        l.eligible.remove("a");
+    });
     sync.refresh_standings(&a);
-    assert!(matches!(
-        sync.status(Some("a")),
-        LeagueStatus::Available {
-            standings: Some(_),
-            ..
-        }
-    ));
-    let before = w.notified.load(Ordering::SeqCst);
-    sync.note_access(Some("a"), false);
-    assert!(w.notified.load(Ordering::SeqCst) > before, "clearing emits");
-    assert!(matches!(
-        sync.status(Some("a")),
-        LeagueStatus::Available {
-            standings: None,
-            eligible_until: None,
-            ..
-        }
-    ));
-    assert!(matches!(
-        sync.status(None),
-        LeagueStatus::Available {
-            sync: SyncState::None,
-            ..
-        }
-    ));
+    cleared(&sync, n, "role loss");
+    w.set(|l| {
+        l.eligible.insert("a".into());
+    });
+    fresh(&sync);
+    let n = w.notes();
+    w.force("GET /v1/alpha/access", Answer::new(503, "{}"));
+    sync.refresh_standings(&a);
+    cleared(&sync, n, "outage");
+    fresh(&sync);
+    let n = w.notes();
+    w.force(
+        "GET /v1/alpha/s1/hardcore/standings",
+        Answer::new(500, "{}"),
+    );
+    sync.refresh_standings(&a);
+    cleared(&sync, n, "a failed board");
+    fresh(&sync);
+    let n = w.notes();
+    w.set(|l| l.board_season = Some("s0".into()));
+    sync.refresh_standings(&a);
+    cleared(&sync, n, "a board of another season");
+    w.set(|l| l.board_season = None);
+    fresh(&sync);
+    let n = w.notes();
+    w.set(|l| l.frozen = true);
+    sync.refresh_standings(&a);
+    cleared(&sync, n, "freeze");
+    w.set(|l| l.frozen = false);
+    // The service moves to s2: its season and its boards, nothing of s1's.
+    fresh(&sync);
+    w.set(|l| l.active = Some("s2".into()));
+    sync.refresh_standings(&a);
+    assert_eq!(shown(&sync, Some("a")).0.as_deref(), Some("s2"));
+    assert!(w.mock.hits("/v1/alpha/s2/softcore/standings").len() == 1);
+    // The getter never calls the service.
+    let hits = w.mock.hits("/v1/alpha/access").len();
+    for _ in 0..3 {
+        sync.status(Some("a"));
+    }
+    assert_eq!(w.mock.hits("/v1/alpha/access").len(), hits);
+}
+
+#[test]
+fn old_season_uploads_never_block_a_rollover_on_a_single_season_server() {
+    let w = World::new();
+    let a = w.account("a");
+    w.set(|l| l.active = Some("s0".into()));
+    let s0 = w.sync_for("s0");
+    w.launch(&s0, &a, "a", BUILD).unwrap();
+    w.play(&session(1));
+    s0.capture(None).unwrap();
+    w.force("PUT", Answer::new(503, "{}"));
+    assert!(s0.flush(&a), "s0 progress pending");
+    let old_puts = || w.mock.hits("/v1/alpha/s0/softcore/snapshot").len();
+    assert_eq!(old_puts(), 1);
+    // A launcher pinned to s1 against a service that only serves s1.
+    w.set(|l| l.active = Some(S1.into()));
+    let s1 = w.sync();
+    s0.due_now();
+    s1.check_access(&a, "a", BUILD).unwrap();
+    w.launch(&s1, &a, "a", BUILD).unwrap();
+    assert!(w.live_files().is_empty(), "s1 starts fresh");
+    assert!(!s1.flush(&a), "nothing of s1's pending");
+    assert_eq!(old_puts(), 1, "s0's upload is never sent to the s1 service");
+    assert_eq!(w.outbox_len(), 1, "and kept");
+    assert_eq!(sync_state(&s1, "a"), SyncState::KeptLocal);
+    // s1 progress, then the service rolls to s2 while the confirmation is cached.
+    w.play(&session(2));
+    s1.capture(None).unwrap();
+    w.force("PUT /v1/alpha/s1", Answer::new(503, "{}"));
+    assert!(s1.flush(&a));
+    w.set(|l| l.active = Some("s2".into()));
+    s1.due_now();
+    let n = w.notes();
+    assert!(s1.flush(&a), "404: kept pending");
+    assert!(w.notes() > n, "the stale confirmation is dropped");
+    let s1_puts = || w.mock.hits("/v1/alpha/s1/softcore/snapshot").len();
+    assert_eq!(s1_puts(), 2);
+    s1.due_now();
+    assert!(!s1.flush(&a), "out of scope once s2 is confirmed");
+    assert_eq!(s1_puts(), 2, "no retry loop against the old season");
+    assert_eq!(w.outbox_len(), 2, "both seasons' progress kept");
+    assert_eq!(sync_state(&s1, "a"), SyncState::KeptLocal);
+    // The s1 build stays pinned; an s2 build launches past both old uploads.
+    assert_eq!(
+        s1.check_access(&a, "a", BUILD).unwrap_err().code,
+        ErrorCode::GameBuildUnsupported
+    );
+    let s2 = w.sync_for("s2");
+    w.launch(&s2, &a, "a", BUILD).unwrap();
+    assert!(w.live_files().is_empty());
+    assert_eq!(old_puts() + s1_puts(), 3);
+}
+
+#[test]
+fn uploads_are_bound_to_the_build_they_were_played_on() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    w.play(&session(1));
+    sync.capture(None).unwrap();
+    w.force("PUT", Answer::new(503, "{}"));
+    assert!(sync.flush(&a));
+    const NEXT: &str = "pd2r-alpha-0.8.2-alpha";
+    w.set(|l| l.build = Some(NEXT.into()));
+    sync.check_access(&a, "a", NEXT).unwrap();
+    sync.due_now();
+    assert!(!sync.flush(&a), "another build's upload is not sent");
+    assert_eq!(w.puts().len(), 1);
+    assert_eq!(sync_state(&sync, "a"), SyncState::KeptLocal);
+    w.launch(&sync, &a, "a", NEXT).unwrap();
+    assert_eq!(w.puts().len(), 1, "and does not block the new build");
+    assert_eq!(w.outbox_len(), 1);
 }
 
 #[test]

@@ -125,6 +125,10 @@ struct Line {
 struct Upload {
     account_id: String,
     season: String,
+    /// The Alpha release id it was played on; sent only while the service
+    /// confirms this season and build (empty: never in scope).
+    #[serde(default)]
+    build: String,
     mode: Mode,
     base_revision: u64,
     request_id: String,
@@ -141,6 +145,10 @@ struct Upload {
 pub enum LeagueStatus {
     Unavailable,
     Available {
+        /// The active season the service confirmed for the signed-in account;
+        /// `None` until a current `eligible` answer.
+        season: Option<String>,
+        /// The signed-in account the rest is about; never another account.
         account_id: Option<String>,
         eligible_until: Option<u64>,
         sync: SyncState,
@@ -174,12 +182,23 @@ pub struct Standing {
     pub mine: bool,
 }
 
-/// Eligibility and standings, in memory only and for one account.
-#[derive(Default)]
+/// Eligibility, the service's active metadata and standings, in memory only and
+/// for one account.
+#[derive(Default, PartialEq)]
 struct Cache {
     account_id: Option<String>,
     eligible_until: Option<u64>,
+    season: Option<String>,
+    build: Option<String>,
+    frozen: bool,
+    /// Always `season`'s boards.
     standings: Option<Standings>,
+}
+
+impl Cache {
+    fn current(&self, me: &str) -> bool {
+        self.account_id.as_deref() == Some(me) && self.eligible_until.is_some_and(|t| t > now())
+    }
 }
 
 /// Both modes' verified heads, ready for [`AlphaSync::publish`].
@@ -198,6 +217,8 @@ pub struct AlphaSync {
     live: PathBuf,
     season: Option<String>,
     lock: Mutex<()>,
+    /// Held for a whole Alpha launch, so two launches never pull and publish at once.
+    launching: Mutex<()>,
     cache: Mutex<Cache>,
     settle: Duration,
     notify: Box<dyn Fn() + Send + Sync>,
@@ -218,6 +239,7 @@ impl AlphaSync {
             live,
             season,
             lock: Mutex::new(()),
+            launching: Mutex::new(()),
             cache: Mutex::new(Cache::default()),
             settle: Duration::from_secs(2),
             notify,
@@ -241,6 +263,21 @@ impl AlphaSync {
         {
             u.retry_at = None;
             Self::write_json(&path, &u).unwrap();
+        }
+    }
+
+    /// Expires the eligibility answer, as if its 300 s had passed.
+    #[cfg(test)]
+    fn expire_now(&self) {
+        self.cache().eligible_until = Some(now().saturating_sub(1));
+    }
+
+    /// The Alpha launch gate: `None` while another Alpha launch runs.
+    pub fn try_launch(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.launching.try_lock() {
+            Ok(g) => Some(g),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
         }
     }
 
@@ -371,55 +408,57 @@ impl AlphaSync {
 
     // ---- status and the eligibility cache ----
 
-    /// The league status for whoever is signed in now (`None`: nobody). Local only.
+    /// The league status for whoever is signed in now (`None`: nobody). Local
+    /// only, no network: the background refresh keeps the cache.
     pub fn status(&self, signed_in: Option<&str>) -> LeagueStatus {
         if !self.available() {
             return LeagueStatus::Unavailable;
         }
-        let owner = self
-            .owner()
-            .ok()
-            .and_then(|o| o.current)
-            .map(|p| p.account_id);
-        let (eligible_until, standings) = {
-            let mut c = self.cache();
-            let current = c.account_id.is_some()
-                && c.account_id.as_deref() == signed_in
-                && c.eligible_until.is_some_and(|t| t > now());
-            if !current && (c.account_id.is_some() || c.standings.is_some()) {
-                *c = Cache::default();
+        let (season, eligible_until, standings, scope) = {
+            let c = self.cache();
+            match signed_in.filter(|me| c.current(me)) {
+                Some(_) => (
+                    c.season.clone(),
+                    c.eligible_until,
+                    c.standings.clone().filter(|_| !c.frozen),
+                    c.season.clone().zip(c.build.clone()),
+                ),
+                None => (None, None, None, None),
             }
-            let shown = current && owner.as_deref() == signed_in;
-            (
-                c.eligible_until,
-                if shown { c.standings.clone() } else { None },
-            )
         };
-        let sync = match signed_in.filter(|a| owner.as_deref() == Some(*a)) {
-            Some(a) => self.sync_of(a),
-            None => SyncState::None,
-        };
+        let sync = signed_in.map_or(SyncState::None, |me| self.sync_of(me, scope));
         LeagueStatus::Available {
-            account_id: owner,
+            season,
+            account_id: signed_in.map(str::to_owned),
             eligible_until,
             sync,
             standings,
         }
     }
 
-    fn sync_of(&self, account_id: &str) -> SyncState {
+    /// Whether `u` may be sent now: the service confirmed its season and build
+    /// (`scope`), or, unconfirmed, it is this build's pinned season.
+    fn in_scope(&self, u: &Upload, scope: Option<&(String, String)>) -> bool {
+        match scope {
+            Some((season, build)) => &u.season == season && &u.build == build,
+            None => Some(u.season.as_str()) == self.season.as_deref(),
+        }
+    }
+
+    fn sync_of(&self, account_id: &str, scope: Option<(String, String)>) -> SyncState {
         let season = self.season.as_deref().unwrap_or_default();
         let lines: Vec<Line> = self
             .lines()
             .into_iter()
             .filter(|l| l.account_id == account_id && l.season == season)
             .collect();
-        let uploads: Vec<Upload> = self
+        let (uploads, out): (Vec<Upload>, Vec<Upload>) = self
             .uploads()
             .into_iter()
             .filter(|u| u.account_id == account_id)
-            .collect();
-        if lines.iter().any(|l| l.kept_local || l.access_lost) {
+            .partition(|u| self.in_scope(u, scope.as_ref()));
+        // Another season's or build's upload is kept here, never sent to this one.
+        if !out.is_empty() || lines.iter().any(|l| l.kept_local || l.access_lost) {
             return SyncState::KeptLocal;
         }
         if !uploads.is_empty() {
@@ -438,58 +477,93 @@ impl AlphaSync {
         }
     }
 
-    /// Records the answer of a role check for `account_id`: only `eligible` sets an
-    /// expiry; anything else clears the cache at once.
-    pub fn note_access(&self, account_id: Option<&str>, eligible: bool) {
+    /// Changes the cache and emits `product-state-changed` if that changed it.
+    fn update_cache(&self, f: impl FnOnce(&mut Cache)) {
         let changed = {
             let mut c = self.cache();
-            match (account_id, eligible) {
-                (Some(a), true) => {
-                    if c.account_id.as_deref() != Some(a) {
-                        *c = Cache::default();
-                    }
-                    c.account_id = Some(a.to_owned());
-                    c.eligible_until = Some(now() + ELIGIBLE_FOR);
-                    false
-                }
-                _ => {
-                    let had = c.account_id.is_some();
-                    *c = Cache::default();
-                    had
-                }
-            }
+            let before = (
+                c.account_id.clone(),
+                c.season.clone(),
+                c.frozen,
+                c.standings.clone(),
+            );
+            f(&mut c);
+            before
+                != (
+                    c.account_id.clone(),
+                    c.season.clone(),
+                    c.frozen,
+                    c.standings.clone(),
+                )
         };
         if changed {
             (self.notify)();
         }
     }
 
+    /// Clears everything: sign-out, another account, a refusal, an outage.
+    fn forget(&self) {
+        self.update_cache(|c| *c = Cache::default());
+    }
+
+    /// Clears the cache once it is not `signed_in`'s or its eligibility expired.
+    /// The background loop calls it often, so expiry is announced promptly.
+    pub fn forget_unless(&self, signed_in: Option<&str>) {
+        let stale = {
+            let c = self.cache();
+            c.account_id.is_some() && !signed_in.is_some_and(|me| c.current(me))
+        };
+        if stale {
+            self.forget();
+        }
+    }
+
+    /// Records the answer of a role check for `account_id`: only `eligible` sets an
+    /// expiry; anything else clears the cache at once.
+    pub fn note_access(&self, account_id: Option<&str>, eligible: bool) {
+        match (account_id, eligible) {
+            (Some(a), true) => self.update_cache(|c| {
+                if c.account_id.as_deref() != Some(a) {
+                    *c = Cache::default();
+                }
+                c.account_id = Some(a.to_owned());
+                c.eligible_until = Some(now() + ELIGIBLE_FOR);
+            }),
+            _ => self.forget(),
+        }
+    }
+
+    /// An `eligible` answer with the service's active metadata. Another season
+    /// or a freeze drops the boards.
+    fn note_confirmed(&self, me: &str, access: &wire::Access) {
+        self.update_cache(|c| {
+            if c.account_id.as_deref() != Some(me) {
+                *c = Cache::default();
+            }
+            if c.season != access.season || access.frozen != Some(false) {
+                c.standings = None;
+            }
+            c.account_id = Some(me.to_owned());
+            c.eligible_until = Some(now() + ELIGIBLE_FOR);
+            c.season.clone_from(&access.season);
+            c.build.clone_from(&access.build);
+            c.frozen = access.frozen != Some(false);
+        });
+    }
+
     // ---- access ----
 
-    /// The prelaunch role check: eligible now, for this pinned season and this
-    /// installed Alpha build, not frozen, with both modes.
-    pub fn check_access(
+    /// `GET /v1/alpha/access` as `me`, noted in the cache: `Some` when eligible
+    /// (with the service's season, build and freeze), `None` when refused. An
+    /// outage or a lost session clears the cache and is an error.
+    fn fetch_access(
         &self,
         account: &Account,
-        account_id: &str,
-        build: &str,
-    ) -> Result<(), LauncherError> {
-        let season = self.season()?;
-        let reply = match account.send_as(
-            account_id,
-            Method::Get,
-            "/v1/alpha/access",
-            None,
-            Limit::Json,
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                if e.code == ErrorCode::NotSignedIn {
-                    self.note_access(None, false);
-                }
-                return Err(e);
-            }
-        };
+        me: &str,
+    ) -> Result<Option<wire::Access>, LauncherError> {
+        let reply = account
+            .send_as(me, Method::Get, "/v1/alpha/access", None, Limit::Json)
+            .inspect_err(|_| self.forget())?;
         let access = match reply.status {
             200 => serde_json::from_slice::<wire::Access>(&reply.body).ok(),
             403 => Some(wire::Access {
@@ -502,19 +576,35 @@ impl AlphaSync {
             _ => None,
         };
         let Some(access) = access else {
+            self.forget();
             return Err(err(
                 ErrorCode::AccountUnavailable,
                 "the Alpha League service did not answer",
             ));
         };
         if !access.eligible {
-            self.note_access(None, false);
+            self.forget();
+            return Ok(None);
+        }
+        self.note_confirmed(me, &access);
+        Ok(Some(access))
+    }
+
+    /// The prelaunch role check: eligible now, for this pinned season and this
+    /// installed Alpha build, not frozen, with both modes.
+    pub fn check_access(
+        &self,
+        account: &Account,
+        account_id: &str,
+        build: &str,
+    ) -> Result<(), LauncherError> {
+        let season = self.season()?;
+        let Some(access) = self.fetch_access(account, account_id)? else {
             return Err(err(
                 ErrorCode::SignInRefused,
                 "this account doesn't have Alpha League access",
             ));
-        }
-        self.note_access(Some(account_id), true);
+        };
         let modes = access.modes.unwrap_or_default();
         if access.season.as_deref() != Some(season)
             || access.build.as_deref() != Some(build)
@@ -632,6 +722,7 @@ impl AlphaSync {
         let upload = Upload {
             account_id: profile.account_id.clone(),
             season: profile.season.clone(),
+            build: profile.build.clone(),
             mode,
             base_revision: base,
             request_id: random_hex()?,
@@ -645,20 +736,48 @@ impl AlphaSync {
 
     // ---- upload ----
 
-    /// Sends every due upload of the signed-in account, never another's. Returns
-    /// whether something is still pending for it.
+    /// Sends every due upload of the signed-in account, never another's, whose
+    /// season and build the service confirms now; any other stays kept. Returns
+    /// whether something sendable is still pending for it (unconfirmed: any).
     pub fn flush(&self, account: &Account) -> bool {
-        let _g = self.guard();
-        let signed_in = match account.status() {
+        let me = match account.status() {
             crate::account::AccountStatus::SignedIn { account_id } => account_id,
             _ => return false,
         };
+        if !self.uploads().iter().any(|u| u.account_id == me) {
+            return false;
+        }
+        let cached = {
+            let c = self.cache();
+            c.season
+                .clone()
+                .zip(c.build.clone())
+                .filter(|_| c.current(&me))
+        };
+        let scope = match cached {
+            Some(s) => Some(s),
+            None => self
+                .fetch_access(account, &me)
+                .ok()
+                .flatten()
+                .and_then(|a| a.season.zip(a.build)),
+        };
+        match scope {
+            Some((season, build)) => self.flush_in(account, &me, &season, &build),
+            None => true,
+        }
+    }
+
+    /// [`flush`](AlphaSync::flush) of `me`'s uploads for exactly `season` and `build`.
+    fn flush_in(&self, account: &Account, me: &str, season: &str, build: &str) -> bool {
+        let _g = self.guard();
+        let scope = (season.to_owned(), build.to_owned());
         let mut changed = false;
         // A commit may promote a follow-up upload, which is then due at once.
         let pending = loop {
             let (mut pending, mut resolved) = (false, false);
             for mut upload in self.uploads() {
-                if upload.account_id != signed_in {
+                if upload.account_id != me || !self.in_scope(&upload, Some(&scope)) {
                     continue;
                 }
                 if upload.retry_at.is_some_and(|t| t > now()) {
@@ -737,6 +856,12 @@ impl AlphaSync {
                 self.later(&path, upload, Some(RETRY_MAX)).map(|()| false)
             }
             401 => Err(err(ErrorCode::NotSignedIn, "the session ended")),
+            // The service no longer serves this season: its confirmation is stale,
+            // so nothing goes there again until a fresh answer brings it back.
+            404 => {
+                self.forget();
+                self.later(&path, upload, Some(RETRY_MAX)).map(|()| false)
+            }
             400 | 409 | 413 | 422 => {
                 self.set_aside(&id)?;
                 Ok(true)
@@ -819,7 +944,8 @@ impl AlphaSync {
     ) -> Result<Pulled, LauncherError> {
         let season = self.season()?.to_owned();
         self.recover()?;
-        if self.flush(account) {
+        // Only this season's and build's progress can block this launch.
+        if self.flush_in(account, account_id, &season, build) {
             return Err(err(
                 ErrorCode::AccountUnavailable,
                 "Alpha progress on this PC has not uploaded yet",
@@ -838,7 +964,7 @@ impl AlphaSync {
             match reply.status {
                 200 => {}
                 403 => {
-                    self.note_access(None, false);
+                    self.forget();
                     return Err(err(
                         ErrorCode::SignInRefused,
                         "this account doesn't have Alpha League access",
@@ -969,44 +1095,49 @@ impl AlphaSync {
 
     // ---- standings ----
 
-    /// Fetches both provisional boards for the owner while it is eligible; marks
-    /// its own characters. Failures keep the last list.
+    /// Asks the service for `me`'s access and active season, then both of that
+    /// season's provisional boards, independent of any launch or local profile.
+    /// Own characters are marked only from this account's local profile of that
+    /// season. A refusal, outage, freeze, lost session or a board of another
+    /// season clears the rows (and emits); nothing stale survives a failure.
     pub fn refresh_standings(&self, account: &Account) {
-        let Some(season) = self.season.clone() else {
-            return;
-        };
-        let account_id = {
-            let c = self.cache();
-            match (&c.account_id, c.eligible_until) {
-                (Some(a), Some(t)) if t > now() => a.clone(),
-                _ => return,
-            }
-        };
-        let owner = self.owner().ok().and_then(|o| o.current);
-        if owner.as_ref().map(|p| p.account_id.as_str()) != Some(account_id.as_str()) {
+        if !self.available() {
             return;
         }
-        let mine: Vec<String> = saves::list(&self.live)
-            .unwrap_or_default()
-            .into_keys()
-            .filter_map(|n| n.strip_suffix(".d2s").map(str::to_owned))
-            .collect();
+        let me = match account.status() {
+            crate::account::AccountStatus::SignedIn { account_id } => account_id,
+            _ => return self.forget(),
+        };
+        let Ok(Some(access)) = self.fetch_access(account, &me) else {
+            return;
+        };
+        let Some(season) = access.season.filter(|_| access.frozen == Some(false)) else {
+            return;
+        };
+        let drop_rows = || self.update_cache(|c| c.standings = None);
+        let mine: Vec<String> = match self.owner().ok().and_then(|o| o.current) {
+            Some(p) if p.account_id == me && p.season == season => saves::list(&self.live)
+                .unwrap_or_default()
+                .into_keys()
+                .filter_map(|n| n.strip_suffix(".d2s").map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut boards = Vec::new();
         for mode in Mode::BOTH {
             let route = format!("/v1/alpha/{season}/{}/standings", mode.as_str());
-            let Ok(reply) = account.send_as(&account_id, Method::Get, &route, None, Limit::Json)
-            else {
-                return;
+            let reply = match account.send_as(&me, Method::Get, &route, None, Limit::Json) {
+                Ok(r) => r,
+                Err(_) => return self.forget(),
             };
             if reply.status == 403 {
-                self.note_access(None, false);
-                return;
+                return self.forget();
             }
             let Some(rows) = (reply.status == 200)
                 .then(|| wire::standings(&reply.body, &season, mode, TOP))
                 .flatten()
             else {
-                return;
+                return drop_rows();
             };
             boards.push(
                 rows.into_iter()
@@ -1023,18 +1154,16 @@ impl AlphaSync {
         }
         let hardcore = boards.pop().unwrap_or_default();
         let softcore = boards.pop().unwrap_or_default();
-        {
-            let mut c = self.cache();
-            if c.account_id.as_deref() != Some(account_id.as_str()) {
-                return;
+        self.update_cache(|c| {
+            // Bound to the account and season they were fetched for.
+            if c.current(&me) && c.season.as_deref() == Some(season.as_str()) && !c.frozen {
+                c.standings = Some(Standings {
+                    fetched_at: now(),
+                    softcore,
+                    hardcore,
+                });
             }
-            c.standings = Some(Standings {
-                fetched_at: now(),
-                softcore,
-                hardcore,
-            });
-        }
-        (self.notify)();
+        });
     }
 }
 

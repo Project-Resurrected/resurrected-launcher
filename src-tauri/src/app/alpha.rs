@@ -23,6 +23,11 @@ use crate::game::{launch, read_ahead};
 const HINT_POLL: Duration = Duration::from_secs(2);
 /// How often pending uploads are retried and crash leftovers recovered.
 const RETRY_POLL: Duration = Duration::from_secs(30);
+/// How often the signed-in account's access and standings are refreshed; well
+/// inside the 300 s an `eligible` answer counts.
+const STANDINGS_POLL: Duration = Duration::from_secs(120);
+/// How often the background loop notices a sign-in, sign-out, switch or expiry.
+const ACCOUNT_POLL: Duration = Duration::from_secs(5);
 
 fn refused(r: Refusal) -> LauncherError {
     let code = match &r {
@@ -65,16 +70,18 @@ impl Launcher {
             ));
         }
         let account_id = signed_in(account)?;
+        // One Alpha launch at a time, from the first check to the exit watch.
+        let Some(_launching) = sync.try_launch() else {
+            return Err(LauncherError::new(
+                ErrorCode::OperationInProgress,
+                "Alpha League is already starting",
+            ));
+        };
         let product = ProductId(ALPHA_PRODUCT.to_owned());
         // Checked without the operation lock: preflight hashes and the network are slow.
         let (root, alpha_manifest) = self.alpha_ready(&product)?;
         sync.check_access(account, &account_id, &alpha_manifest.release_id)?;
-        if !self.games_under(&root)?.is_empty() {
-            return Err(LauncherError::new(
-                ErrorCode::GameRunning,
-                "a game is running",
-            ));
-        }
+        self.refuse_running_game(&root)?;
         let pulled = sync.pull(account, &account_id, &alpha_manifest.release_id)?;
         // Publication and spawn under the operation lock, like Play.
         let running = self.running();
@@ -98,6 +105,9 @@ impl Launcher {
                 "the Alpha install changed; try again",
             ));
         }
+        // Again under the lock, right before the save folder is replaced: a game
+        // (or a Play in its loader hand-off) may have started since the pull.
+        self.refuse_running_game(&root)?;
         sync.publish(&pulled)?;
         let run = random_hex()?;
         let env = [("PD2R_ALPHA_RUN".to_owned(), run.clone())];
@@ -113,16 +123,7 @@ impl Launcher {
             _ => e,
         })?;
         let alive = Arc::new(AtomicBool::new(true));
-        let after_exit: Box<dyn FnOnce() + Send> = {
-            let (sync, account, alive) = (Arc::clone(sync), Arc::clone(account), alive.clone());
-            Box::new(move || {
-                alive.store(false, Ordering::SeqCst);
-                // Process exit is the final departure: settle, queue, upload.
-                let _ = sync.capture(None);
-                sync.flush(&account);
-                sync.refresh_standings(&account);
-            })
-        };
+        let after_exit = after_alpha_exit(Arc::clone(sync), Arc::clone(account), alive.clone());
         let mut tracked = Tracked {
             product: product.clone(),
             started: Instant::now(),
@@ -140,6 +141,19 @@ impl Launcher {
         drop(running);
         self.watch_departures(root, run, alive, Arc::clone(account), Arc::clone(sync));
         Ok(game)
+    }
+
+    /// `game_running` while an exit watch runs (a Play may be in its loader
+    /// hand-off with nothing listed yet) or a process runs under `root`. A listing
+    /// failure refuses too.
+    fn refuse_running_game(&self, root: &Path) -> Result<(), LauncherError> {
+        if self.exit_watches.load(Ordering::SeqCst) > 0 || !self.games_under(root)?.is_empty() {
+            return Err(LauncherError::new(
+                ErrorCode::GameRunning,
+                "a game is running",
+            ));
+        }
+        Ok(())
     }
 
     /// The Alpha install's root and manifest once readiness, the game build and
@@ -228,32 +242,70 @@ impl Launcher {
         });
     }
 
-    /// Background recovery and retry: every [`RETRY_POLL`], with no game under the
+    /// Background loop, until exit: on startup, sign-in, an account switch and
+    /// every [`STANDINGS_POLL`], refreshes the signed-in account's access and
+    /// standings (no launch needed, never a prompt); clears them at once on
+    /// sign-out, a switch or expiry. Every [`RETRY_POLL`], with no game under the
     /// selected root and no exit watch running, recovers what a crash or tray quit
-    /// left and uploads due progress of the signed-in account. Runs until exit.
+    /// left and uploads due progress of the signed-in account.
     pub fn run_alpha_sync(self: &Arc<Self>, account: Arc<Account>, sync: Arc<AlphaSync>) {
         if !sync.available() {
             return;
         }
         let launcher = Arc::clone(self);
-        std::thread::spawn(move || loop {
-            {
-                let _running = launcher.running();
-                let root = locked(&launcher.state)
-                    .ok()
-                    .and_then(|s| s.preferences().d2r_location.clone());
-                let idle = launcher.exit_watches.load(Ordering::SeqCst) == 0
-                    && root.is_some_and(|r| launcher.games_under(&r).is_ok_and(|g| g.is_empty()));
-                if idle {
-                    let _ = sync.recover();
+        std::thread::spawn(move || {
+            let (mut seen, mut next_refresh, mut next_retry) =
+                (None, Instant::now(), Instant::now());
+            loop {
+                let me = signed_in(&account).ok();
+                sync.forget_unless(me.as_deref());
+                if me != seen {
+                    seen.clone_from(&me);
+                    next_refresh = Instant::now();
                 }
+                if me.is_some() && Instant::now() >= next_refresh {
+                    sync.refresh_standings(&account);
+                    next_refresh = Instant::now() + STANDINGS_POLL;
+                }
+                if Instant::now() >= next_retry {
+                    {
+                        let _running = launcher.running();
+                        let root = locked(&launcher.state)
+                            .ok()
+                            .and_then(|s| s.preferences().d2r_location.clone());
+                        let idle = root.is_some_and(|r| launcher.refuse_running_game(&r).is_ok());
+                        if idle {
+                            let _ = sync.recover();
+                        }
+                    }
+                    if me.is_some() {
+                        sync.flush(&account);
+                    }
+                    next_retry = Instant::now() + RETRY_POLL;
+                }
+                std::thread::sleep(ACCOUNT_POLL);
             }
-            if matches!(account.status(), AccountStatus::SignedIn { .. }) {
-                sync.flush(&account);
-            }
-            std::thread::sleep(RETRY_POLL);
         });
     }
+}
+
+/// What the exit watch runs for an Alpha game: always stops its departure
+/// watcher; settles and uploads only once the game is known gone (`exited`). A
+/// failed watch can't tell, so the background loop recovers once nothing runs.
+fn after_alpha_exit(
+    sync: Arc<AlphaSync>,
+    account: Arc<Account>,
+    alive: Arc<AtomicBool>,
+) -> Box<dyn FnOnce(bool) + Send> {
+    Box::new(move |exited| {
+        alive.store(false, Ordering::SeqCst);
+        if exited {
+            // Process exit is the final departure: settle, queue, upload.
+            let _ = sync.capture(None);
+            sync.flush(&account);
+            sync.refresh_standings(&account);
+        }
+    })
 }
 
 /// `get_alpha_league_status` (#330, not registered yet): local only, no network,
@@ -281,11 +333,8 @@ pub async fn get_alpha_access_noted(
     tauri::async_runtime::spawn_blocking(move || {
         let me = signed_in(&account).ok();
         let access = account.alpha_access();
-        match &access {
-            AlphaAccess::Eligible => sync.note_access(me.as_deref(), true),
-            AlphaAccess::Unavailable { .. } => {}
-            _ => sync.note_access(None, false),
-        }
+        // Anything but `eligible`, an outage included, clears the cache.
+        sync.note_access(me.as_deref(), matches!(access, AlphaAccess::Eligible));
         Versioned::new(access)
     })
     .await
@@ -309,4 +358,31 @@ pub async fn play_alpha<R: Runtime>(
         .await
         .map_err(|e| LauncherError::new(ErrorCode::Internal, e.to_string()))?
         .map(Versioned::new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account::tests::Memory;
+
+    #[test]
+    fn a_failed_exit_watch_still_stops_the_departure_watcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync = Arc::new(AlphaSync::new(
+            dir.path().join("data"),
+            dir.path().join("live"),
+            Some("s1".into()),
+            Box::new(|| {}),
+        ));
+        let account = Arc::new(Account::new(
+            None,
+            Box::new(Memory::signed_in("a", "rt-a")),
+            Box::new(|_| Ok(())),
+        ));
+        for exited in [false, true] {
+            let alive = Arc::new(AtomicBool::new(true));
+            after_alpha_exit(Arc::clone(&sync), Arc::clone(&account), alive.clone())(exited);
+            assert!(!alive.load(Ordering::SeqCst), "exited: {exited}");
+        }
+    }
 }

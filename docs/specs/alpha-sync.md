@@ -13,11 +13,11 @@ Status: native layer and tests. **No command is registered** and no UI calls it 
 
 ## Play (`Launcher::play_alpha`)
 
-1. Signed in (`not_signed_in` otherwise), with the account service (`account_unavailable`).
+1. Signed in (`not_signed_in` otherwise), with the account service (`account_unavailable`). One Alpha launch at a time (`operation_in_progress`), held from here to the exit watch.
 2. Readiness of the installed `pd2r-alpha` record from the app's own assessment, the game build stamp, then `alpha::preflight` with that readiness and the installed Standard manifest.
 3. The role and metadata check above, as the signed-in account. Selecting the mode checks nothing.
-4. `AlphaSync::pull`, with no game running: recover, upload this account's pending progress (an upload that cannot go yet refuses the launch: `account_unavailable`), then `POST /v1/alpha/{season}/{mode}/launch` for Softcore and Hardcore (idempotent enrollment) and verify both before anything is written.
-5. Under the operation lock, readiness again, then `AlphaSync::publish` and D2RLoader with `-mod PD2RLeague` and a fresh 32-hex `PD2R_ALPHA_RUN` in the game's environment (`GameHost::spawn_env`; a host that cannot pass it refuses). The existing exit watcher runs the final sync before it announces the exit.
+4. `AlphaSync::pull`, with no game running and no exit watch: recover, upload this account's pending progress of this season and build (one that cannot go yet refuses the launch: `account_unavailable`; another season's or build's never blocks it), then `POST /v1/alpha/{season}/{mode}/launch` for Softcore and Hardcore (idempotent enrollment) and verify both before anything is written.
+5. Under the operation lock, readiness again, then the running check again right before the folder is replaced (any exit watch, which covers a Play's loader hand-off, or a process under the root; a listing failure refuses: `game_running`), then `AlphaSync::publish` and D2RLoader with `-mod PD2RLeague` and a fresh 32-hex `PD2R_ALPHA_RUN` in the game's environment (`GameHost::spawn_env`; a host that cannot pass it refuses). The existing exit watcher runs the final sync before it announces the exit. If the watch fails (the process list can't be read), it still stops the departure watcher and captures nothing; the background loop recovers once nothing runs.
 
 ## Verification before publication
 
@@ -35,17 +35,31 @@ Every file of both snapshots, before any write: flat names by the service's rule
 - **Departure**: a `pd2r-session.json` (PD2R `docs/alpha-session-hint.md`) with this launch's run, version 1, `left`, a new generation, and a pid running under the D2R root. The set must read the same twice (2 s apart) and be complete; then the hint is read again, and a rejoin (another generation or `in-game`) abandons the capture. A half-written pair mid-session waits for exit. The hint is never synced.
 - **Process exit** is the final departure: the same settled read, then upload. An incomplete set at exit is kept, not sent.
 - Unchanged sets and empty sets are never sent. Committed files that vanish are a local problem (`kept_local`), never a deletion.
-- **Outbox** (`alpha/outbox/`): each upload is the exact request, written atomically before it is first sent. A lost receipt resends the identical request; a later save waits as `next` and is based on that receipt. A 200 counts only when request id, content digest and revision (`base + 1`) match.
+- **Outbox** (`alpha/outbox/`): each upload is the exact request, bound to the account, season and Alpha release id it was played on, written atomically before it is first sent.
+- **Scope**: an upload is sent only while the service confirms its season and build (`GET /v1/alpha/access`, cached for 300 s, fetched when not current). Another season's or build's upload is never sent, never blocks a launch and stays in the outbox (`kept_local`). A 404 (the service no longer serves that season) drops the confirmation and keeps the upload; nothing goes there again until an answer confirms that season. A lost receipt resends the identical request; a later save waits as `next` and is based on that receipt. A 200 counts only when request id, content digest and revision (`base + 1`) match.
 - **Retry**: 503 and 429 honour `Retry-After` (30 s without, at most 300 s); transport failures retry in 30 s; 403 keeps the upload pending (`kept_local` shown) and retries; 401 after one renewal stops until sign-in. 409 (conflict, frozen), 422 and 400 keep the local copy in `alpha/kept/`, leave the server copy alone and never resend it.
 - **Account binding**: an upload is sent only with `Account::send_as` as the account that played it; another signed-in account never sends or sees it.
-- **Background**: every 30 s, with no game under the root and no exit watch, the launcher recovers what a crash or tray quit left and retries due uploads of the signed-in account.
+- **Background**: every 30 s, with no game under the root and no exit watch, the launcher recovers what a crash or tray quit left and retries due uploads of the signed-in account. Every 5 s it clears the cache on sign-out, an account switch or expiry; on startup, sign-in, a switch and every 120 s it refreshes the signed-in account's access and standings (below). No prompt, no launch.
 
 ## Status (`get_alpha_league_status`, local)
 
-`account_id` is the folder's owner. `sync` shows only to that account: `kept_local` (conflict, refusal, lost role or local problem) over `pending` (with `retry_after`) over `committed` (time of the last matching receipt). `eligible_until` is set only by an `eligible` answer for the signed-in account (300 s) and cleared on any other answer, sign-out, a lost session or another account; `standings` (both boards, top five, own characters by save name, fallen kept) show only to the owner while it is current.
+Local only: it reads the in-memory cache and the launcher's sync files, never the network. Everything is about the **signed-in account**; signed out, every field below is empty.
+
+| Field | Value |
+|---|---|
+| `state` | `unavailable` (no pinned season or no account service: shipped builds) or `available` |
+| `season` | the active season the service confirmed for the signed-in account (`access.season`), while that answer is current; `null` otherwise. May differ from this build's pin: Play then refuses (`game_build_unsupported`). |
+| `account_id` | the signed-in account, or `null`. Never the account whose files the save folder holds. |
+| `eligible_until` | unix s until the last `eligible` answer for the signed-in account counts (300 s), or `null` |
+| `sync` | the signed-in account's own progress: `kept_local` (conflict, refusal, lost role, a local problem, or an upload of another season or build kept here) over `pending` (`retry_after`) over `committed` (time of the last matching receipt) over `none` |
+| `standings` | `season`'s two provisional boards (top five each, fallen kept), or `null` |
+
+**Standings** are fetched by the background refresh for any signed-in account, before or without an Alpha launch and whatever Play mode is selected: `access`, then `GET /v1/alpha/{season}/{mode}/standings` for the service's season. A board must name that season, its mode and `provisional`. `mine` marks a row only when the save folder holds this account's profile of that season. The rows are stored only if the account and season are still current, and shown only while eligibility is current and the season not frozen.
+
+**Clearing** (each emits `product-state-changed`): sign-out, an account switch or expiry clears everything (within 5 s); a refusal (`eligible: false` or 403), an outage (transport error, 5xx, unreadable answer) or a lost session clears everything; a freeze, another active season, a failed board or a board of another season drops the rows. The UI rereads the status on the event. `get_alpha_access_noted` clears the cache on every answer but `eligible`, an outage included.
 
 ## Remaining wiring for #330
 
-- Register `app::alpha::{get_alpha_league_status, play_alpha}` and bind `get_alpha_access` to `get_alpha_access_noted` (build.rs, capabilities, `COMMANDS`, `src/api/live.ts`) once the #333 UI is approved.
+- Register `app::alpha::{get_alpha_league_status, play_alpha}` and bind `get_alpha_access` to `get_alpha_access_noted` (build.rs, capabilities, `COMMANDS`, `src/api/live.ts`) once the #333 UI is approved. `live.ts` maps the status as is: `season` fills the panel heading, and `account_id` is now always the signed-in account (the UI's owner checks then hold for its own progress only). The background loop already starts with the app (`run_alpha_sync`); nothing else to wire.
 - Pick the production season and service host; stage the Alpha release so the `pd2r-alpha` record exists.
 - Runtime evidence in a disposable install: `PD2R_ALPHA_RUN` reaching the game through D2RLoader, the hint, saves landing in `PD2RLeague`, a second PC.
