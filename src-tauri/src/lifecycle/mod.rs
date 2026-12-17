@@ -40,12 +40,40 @@ pub const AUTOSTART_FLAG: &str = "--autostart";
 
 /// Application entry point.
 pub fn run() {
-    let autostart = std::env::args().skip(1).any(|a| a == AUTOSTART_FLAG);
-    builder(tauri::Builder::default(), move |app| {
+    let context = tauri::generate_context!();
+    let private = private_stage::private();
+    // A private build (#340) is its own app: enforced before anything starts.
+    if let Err(e) = private_stage::check_identifier(private, &context.config().identifier) {
+        eprintln!("{e}");
+        std::process::exit(2);
+    }
+    // Staging takes the instance itself instead of forwarding to a running one.
+    if private_stage::requested() {
+        if let Err(code) = private_stage::exclusive(&context.config().identifier) {
+            std::process::exit(code);
+        }
+    }
+    let autostart = !private && std::env::args().skip(1).any(|a| a == AUTOSTART_FLAG);
+    let app = builder(tauri::Builder::default(), move |app| {
         let paths = app.path();
         let seven_zip = paths.resolve("resources/7zip/7za.exe", BaseDirectory::Resource)?;
-        // A private staging build (#340) keeps all its state in its own folder.
+        // A private staging build (#340) keeps all its state in its own folder,
+        // apart from the personal launcher's data and the profile's D2R saves.
         let data = private_stage::data_dir(paths.app_local_data_dir()?)?;
+        if private {
+            let mut personal = vec![
+                paths
+                    .local_data_dir()?
+                    .join(private_stage::PUBLIC_IDENTIFIER),
+                paths.data_dir()?.join(private_stage::PUBLIC_IDENTIFIER),
+            ];
+            if let Ok(s) = SystemDesktop(app.handle().clone()).saved_games() {
+                personal.push(s.join("Diablo II Resurrected"));
+            }
+            private_stage::isolated(&data, &personal)?;
+        }
+        // The first-close marker, toast icon and window spot live with the state.
+        app.manage(notice::Dir(data.clone()));
         let launcher = Launcher::new(
             StateStore::open(&data),
             Box::new(CachedReleases::default()),
@@ -61,6 +89,7 @@ pub fn run() {
             std::process::exit(private_stage::run(&launcher, &data));
         }
         app.manage(Arc::clone(&launcher));
+        // A private build never self-updates (no updater plugin either).
         // Downloads stay in app data, never under D2R. Checks start from the webview.
         app.manage(Arc::new(SelfUpdater::new(
             data.join(UPDATE_DIR),
@@ -112,7 +141,7 @@ pub fn run() {
                 f64::from(m.work_area().size.height) / m.scale_factor(),
             )
         }));
-        let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+        let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
             .title(UMBRELLA_DISPLAY_NAME)
             .decorations(false)
             .inner_size(width, height)
@@ -125,8 +154,12 @@ pub fn run() {
             // Built hidden and shown after the move, so it never flashes centred.
             .visible(false)
             // No Ctrl+zoom by keys, wheel or pinch (#185); the layout has fixed sizes.
-            .zoom_hotkeys_enabled(false)
-            .build()?;
+            .zoom_hotkeys_enabled(false);
+        if private {
+            // WebView2 storage stays in the private data folder too.
+            window = window.data_directory(data.join("webview"));
+        }
+        let window = window.build()?;
         position::restore(&window);
         #[cfg(all(windows, not(debug_assertions)))]
         disable_browser_accelerator_keys(app);
@@ -135,12 +168,16 @@ pub fn run() {
         }
         tray::start(app.handle())?;
         Ok(())
-    })
+    });
     // Launcher self-update (#88): key and endpoint from tauri.conf.json only. Added
-    // here, after single instance, because it needs that config to start.
-    .plugin(tauri_plugin_updater::Builder::new().build())
-    .run(tauri::generate_context!())
-    .expect("launcher failed to start");
+    // here, after single instance, because it needs that config to start. Never in
+    // a private build (#340).
+    let app = if private {
+        app
+    } else {
+        app.plugin(tauri_plugin_updater::Builder::new().build())
+    };
+    app.run(context).expect("launcher failed to start");
 }
 
 /// The fixed logical window size (#203): 1600x900, or 1280x720 when the primary
@@ -185,17 +222,22 @@ pub fn builder<R: Runtime>(
     builder: Builder<R>,
     setup: impl FnOnce(&mut App<R>) -> Result<(), Box<dyn Error>> + Send + 'static,
 ) -> Builder<R> {
-    plugins(
+    // A staging process (#340) already holds the instance mutex itself: it never
+    // forwards to a running launcher, which would end it with exit code 0.
+    let builder = if private_stage::requested() {
+        builder
+    } else {
         builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
             // A second instance started by Windows at sign-in stays in the tray.
             if !args.iter().any(|a| a == AUTOSTART_FLAG) {
                 show_main(app)
             }
-        })),
-    )
-    .invoke_handler(crate::app::invoke_handler())
-    .on_window_event(hide_on_close)
-    .setup(setup)
+        }))
+    };
+    plugins(builder)
+        .invoke_handler(crate::app::invoke_handler())
+        .on_window_event(hide_on_close)
+        .setup(setup)
 }
 
 /// The Rust-side plugins besides single instance.

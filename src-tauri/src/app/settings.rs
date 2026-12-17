@@ -349,6 +349,13 @@ pub async fn set_start_with_windows(
     launcher: State<'_, Arc<Launcher>>,
     enabled: bool,
 ) -> Result<(), LauncherError> {
+    // A private build (#340) never adds a startup path.
+    if super::private_stage::private() {
+        return Err(LauncherError::new(
+            ErrorCode::InvalidRequest,
+            "Start with Windows is off in a private build",
+        ));
+    }
     let command = Launcher::run_command()?;
     launcher
         .desktop

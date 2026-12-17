@@ -1445,24 +1445,63 @@ fn unsafe_or_mismatched_private_stages_refuse_before_installing() {
     }
 }
 
-/// A stage interrupted mid-activation leaves its journal; the next stage
-/// recovers it and installs, and Alpha then provisions as usual.
+/// A stage interrupted mid-activation leaves its journal and claim; the next
+/// stage recovers it and installs, and Alpha then provisions as usual.
 #[test]
 fn an_interrupted_private_stage_is_recovered_by_the_next_one() {
+    use crate::contract::{Boundary, FailAt, FaultPoint};
+    let r = rig();
+    let s = stage_standard(&r);
+    let crash = FailAt {
+        boundary: Boundary::StagedMovedToLive,
+        point: FaultPoint::BeforeStep,
+    };
+    assert!(r
+        .launcher
+        .stage_with(s.pin, s.alpha_pin, &s.dir, &r.sync.staging_dir(), &crash)
+        .is_err());
+    assert!(r.standard_record().is_none());
+    assert!(
+        s.dir.join("stage-claim.json").exists(),
+        "claim kept while pending"
+    );
+
+    r.stage_private(&s).unwrap();
+    assert!(r
+        .standard_record()
+        .is_some_and(|x| x.verified && x.manifest_sha256 == s.pin));
+    assert!(!s.dir.join("stage-claim.json").exists(), "claim spent");
+    r.play().unwrap();
+    assert!(r.alpha_record().is_some_and(|a| a.verified));
+    r.end_game();
+}
+
+/// Every file under `dir` (recursively) with its bytes.
+fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                out.insert(p.clone(), fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// Leaves a public-looking Standard install interrupted in `d2r`: another
+/// manifest (other bytes, so another SHA-256) crashed mid-activation.
+fn foreign_interrupted_install(r: &Rig, s: &Staged, d2r: &Path) {
     use crate::contract::{Boundary, FailAt, FaultPoint, OperationKind};
     use crate::install::ops::{self, Env};
     use crate::install::plan::Request;
-    let r = rig();
-    let s = stage_standard(&r);
-    let bytes = fs::read(s.dir.join("manifest.json")).unwrap();
+    let mut bytes = fs::read(s.dir.join("manifest.json")).unwrap();
+    bytes.push(b'\n');
     let manifest = ReleaseManifest::parse(&bytes).unwrap();
-    locked(&r.launcher.state)
-        .unwrap()
-        .put_cached(
-            &crate::catalog::manifest_identity(&manifest.product_id, &manifest.release_id),
-            &bytes,
-        )
-        .unwrap();
     let downloader = Downloader::local(s.dir.join("archive.7z"));
     let cancel = AtomicBool::new(false);
     let crash = FailAt {
@@ -1479,9 +1518,9 @@ fn an_interrupted_private_stage_is_recovered_by_the_next_one() {
     };
     let req = Request {
         kind: OperationKind::Install,
-        d2r: &r.root,
+        d2r,
         release: &manifest,
-        release_sha256: s.pin,
+        release_sha256: sha_hex(&bytes).parse().unwrap(),
         installed: None,
         earlier: &[],
         history: &[],
@@ -1489,13 +1528,78 @@ fn an_interrupted_private_stage_is_recovered_by_the_next_one() {
         consent_clean_install: false,
     };
     assert!(ops::run(&env, &req).is_err(), "the simulated crash");
-    assert!(r.standard_record().is_none());
+    assert!(crate::install::journal::journal_path(&d2r.join("mods/PD2Resurrected")).exists());
+}
 
-    r.stage_private(&s).unwrap();
-    assert!(r
-        .standard_record()
-        .is_some_and(|x| x.verified && x.manifest_sha256 == s.pin));
-    r.play().unwrap();
-    assert!(r.alpha_record().is_some_and(|a| a.verified));
-    r.end_game();
+/// A cached manifest is not ownership (#340 review): after a failed stage left
+/// the pin cached, a different D2R folder with an interrupted public Standard
+/// is refused and every byte there, journal included, stays as it was.
+#[test]
+fn a_foreign_journal_after_a_failed_stage_is_never_recovered() {
+    let r = rig();
+    let s = stage_standard(&r);
+    let archive = fs::read(s.dir.join("archive.7z")).unwrap();
+    let mut bad = archive.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    fs::write(s.dir.join("archive.7z"), &bad).unwrap();
+    let err = r.stage_private(&s).unwrap_err();
+    assert_eq!(err.code, ErrorCode::VerificationFailed, "{err:?}");
+    assert!(
+        !s.dir.join("stage-claim.json").exists(),
+        "no claim without a journal"
+    );
+    fs::write(s.dir.join("archive.7z"), &archive).unwrap();
+
+    let other = tempfile::tempdir().unwrap();
+    fs::copy(r.root.join("D2R.exe"), other.path().join("D2R.exe")).unwrap();
+    foreign_interrupted_install(&r, &s, other.path());
+    locked(&r.launcher.state)
+        .unwrap()
+        .set_preferences(Preferences {
+            d2r_location: Some(other.path().to_path_buf()),
+            ..Preferences::default()
+        })
+        .unwrap();
+    let before = tree(other.path());
+
+    let err = r.stage_private(&s).unwrap_err();
+    assert_eq!(err.code, ErrorCode::RecoveryRequired, "{err:?}");
+    assert_eq!(
+        tree(other.path()),
+        before,
+        "foreign files and journal untouched"
+    );
+    assert!(r.standard_record().is_none());
+}
+
+/// A stale claim (a stage that died before its transaction opened) cannot
+/// authorize a later unrelated journal in the same folder, nor can a journal
+/// that does not parse be recovered.
+#[test]
+fn a_stale_claim_or_malformed_journal_refuses_and_touches_nothing() {
+    for malformed in [false, true] {
+        let r = rig();
+        let s = stage_standard(&r);
+        let claim = serde_json::json!({
+            "root": r.root,
+            "product": STANDARD_PRODUCT,
+            "manifest_sha256": s.pin.to_string(),
+            "at": 0,
+        });
+        fs::write(s.dir.join("stage-claim.json"), claim.to_string()).unwrap();
+        foreign_interrupted_install(&r, &s, &r.root);
+        if malformed {
+            let j = crate::install::journal::journal_path(&r.root.join("mods/PD2Resurrected"));
+            fs::write(j, b"{not a journal").unwrap();
+        }
+        let before = tree(&r.root);
+        let err = r.stage_private(&s).unwrap_err();
+        assert_eq!(
+            err.code,
+            ErrorCode::RecoveryRequired,
+            "{malformed}: {err:?}"
+        );
+        assert_eq!(tree(&r.root), before, "{malformed}");
+        assert!(r.standard_record().is_none());
+    }
 }
