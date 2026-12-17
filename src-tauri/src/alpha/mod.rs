@@ -27,11 +27,15 @@
 //!   `-debug_mode` argument.
 //! - Saves go to `Saved Games\Diablo II Resurrected\mods\<savepath>` from the mod's
 //!   `modinfo.json`.
+//! - The global configuration's `[d2rcore.*]` keys apply to every mod where the mod's
+//!   own configuration does not set them; preflight does not check them (a residual
+//!   in `docs/specs/alpha-profile.md`).
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
 
 use toml::{Table, Value};
 
@@ -39,12 +43,24 @@ use crate::catalog::{Ownership, ReleaseManifest};
 use crate::contract::{ExpectedFile, LauncherError, Readiness};
 use crate::install::download::hash_file;
 use crate::install::journal::real_dir;
-use crate::install::preserve::at;
+use crate::install::preserve::{at, Files, OnDisk};
+use crate::install::record;
+use crate::state::StateStore;
 
 /// The Alpha League mod folder and save folder.
 pub const ALPHA_FOLDER: &str = "PD2RLeague";
 /// The Standard mod folder, which Alpha never shares.
 pub const STANDARD_FOLDER: &str = "PD2Resurrected";
+/// Alpha's product, so its installed-release record never replaces Standard's.
+pub const ALPHA_PRODUCT: &str = "pd2r-alpha";
+pub const STANDARD_PRODUCT: &str = "pd2r";
+/// The exact `modinfo.json` PD2R's Alpha staging (`tools/alpha_stage.py`) writes both
+/// at the mod root and in `PD2RLeague.mpq`.
+pub const ALPHA_MODINFO: &[u8] =
+    b"{\n  \"name\": \"PD2RLeague\",\n  \"savepath\": \"PD2RLeague/\"\n}";
+/// SHA-256 of [`ALPHA_MODINFO`].
+const ALPHA_MODINFO_SHA256: &str =
+    "d757587159e1cefbb9683e6dd2fd24b032800a6a7aff1697445dc144d3f96fed";
 
 /// One file of a trusted D2RLoader build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,9 +153,13 @@ fn io(what: &str, e: io::Error) -> Refusal {
     Refusal::Io(format!("{what}: {e}"))
 }
 
-/// The manifest path of the mod's `modinfo.json`.
-fn modinfo_path(m: &ReleaseManifest) -> String {
-    format!("{}.mpq/modinfo.json", m.mod_folder())
+/// The manifest paths of the mod's two `modinfo.json` files: the mod root's and its
+/// data folder's.
+fn modinfo_paths(m: &ReleaseManifest) -> [String; 2] {
+    [
+        "modinfo.json".into(),
+        format!("{}.mpq/modinfo.json", m.mod_folder()),
+    ]
 }
 
 /// `path` without `prefix`, compared ignoring ASCII case as Windows does.
@@ -153,13 +173,23 @@ fn under(path: &str, dir: &str) -> bool {
     strip_ci(path, &format!("{dir}/")).is_some_and(|rest| !rest.is_empty())
 }
 
-/// Checks the trusted Alpha release manifest before it is staged: it installs to
+/// Checks the trusted Alpha release manifest before it is staged: it is product
+/// `pd2r-alpha` beside Standard's `pd2r` with its own release id, installs to
 /// `mods/PD2RLeague`, keeps saves in their own folder apart from Standard's, ships
-/// `modinfo.json` and its own `d2rloader.toml` as managed files, every plugin or
-/// patch it ships is managed (release-approved, never player-edited), and it is the
-/// same PD2R build as the installed Standard release.
+/// both `modinfo.json` files as managed [`ALPHA_MODINFO`] and its `d2rloader.toml` as
+/// a managed file, every plugin or patch it ships is managed (release-approved, never
+/// player-edited), and it is the same PD2R build as the installed Standard release.
 pub fn check_release(alpha: &ReleaseManifest, standard: &ReleaseManifest) -> Result<(), Refusal> {
     let refuse = |s: String| Err(Refusal::NotAlphaRelease(s));
+    if alpha.product_id.0 != ALPHA_PRODUCT || standard.product_id.0 != STANDARD_PRODUCT {
+        return refuse(format!(
+            "products {} and {} are not {ALPHA_PRODUCT} and {STANDARD_PRODUCT}",
+            alpha.product_id.0, standard.product_id.0
+        ));
+    }
+    if alpha.release_id == standard.release_id {
+        return refuse(format!("release id {} is Standard's", alpha.release_id));
+    }
     if alpha.mod_folder() != ALPHA_FOLDER {
         return refuse(format!("installs to {}", alpha.install_root.as_str()));
     }
@@ -171,11 +201,19 @@ pub fn check_release(alpha: &ReleaseManifest, standard: &ReleaseManifest) -> Res
     {
         return refuse(format!("save folder {saves} is not Alpha's own"));
     }
-    for rel in [modinfo_path(alpha), CONFIG.to_owned()] {
+    let [root_info, data_info] = modinfo_paths(alpha);
+    for rel in [root_info, data_info, CONFIG.to_owned()] {
         match find(alpha, &rel) {
             None => return refuse(format!("{rel} is not a release file")),
             Some(f) if alpha.ownership_of(&f.path) != Ownership::Managed => {
                 return refuse(format!("{rel} is player-editable"))
+            }
+            Some(f)
+                if rel != CONFIG
+                    && (f.size != ALPHA_MODINFO.len() as u64
+                        || f.sha256.to_string() != ALPHA_MODINFO_SHA256) =>
+            {
+                return refuse(format!("{rel} is not the Alpha League modinfo"))
             }
             Some(_) => {}
         }
@@ -189,9 +227,9 @@ pub fn check_release(alpha: &ReleaseManifest, standard: &ReleaseManifest) -> Res
 }
 
 /// The two releases carry the same PD2R build: the same version and game builds, and
-/// the same files with the same bytes, apart from each one's `modinfo.json` and
-/// `d2rloader.toml` (Alpha's is checked by [`check_mod_config`]). Data files compare
-/// across the two `.mpq` folder names.
+/// the same files with the same bytes, apart from each one's two `modinfo.json` files
+/// (Alpha's are [`ALPHA_MODINFO`]). `d2rloader.toml` has Standard's bytes; only its
+/// ownership differs. Data files compare across the two `.mpq` folder names.
 fn check_same_build(alpha: &ReleaseManifest, standard: &ReleaseManifest) -> Result<(), Refusal> {
     let refuse = |s: String| Err(Refusal::NotSameBuild(s));
     if alpha.display_version != standard.display_version {
@@ -216,7 +254,7 @@ fn check_same_build(alpha: &ReleaseManifest, standard: &ReleaseManifest) -> Resu
                     None => p.to_owned(),
                 }
                 .to_ascii_uppercase();
-                let own = rel == "<DATA>/MODINFO.JSON" || rel.eq_ignore_ascii_case(CONFIG);
+                let own = rel == "MODINFO.JSON" || rel == "<DATA>/MODINFO.JSON";
                 (!own).then_some((rel, f.size, f.sha256))
             })
             .collect();
@@ -224,10 +262,15 @@ fn check_same_build(alpha: &ReleaseManifest, standard: &ReleaseManifest) -> Resu
         files
     };
     let (a, s) = (build(alpha), build(standard));
-    if let Some(f) = a.iter().find(|f| !s.contains(f)) {
+    // Sorted by path, which a release lists once; a real release has ~30k files.
+    let has = |list: &[(String, u64, _)], f: &(String, u64, _)| {
+        list.binary_search_by(|x| x.0.cmp(&f.0))
+            .is_ok_and(|i| list[i] == *f)
+    };
+    if let Some(f) = a.iter().find(|f| !has(&s, f)) {
         return refuse(format!("{} differs from Standard", f.0));
     }
-    if let Some(f) = s.iter().find(|f| !a.contains(f)) {
+    if let Some(f) = s.iter().find(|f| !has(&a, f)) {
         return refuse(format!("{} of Standard is missing", f.0));
     }
     Ok(())
@@ -283,47 +326,66 @@ fn file_matches(path: &Path, f: &ExpectedFile) -> Result<bool, Refusal> {
 }
 
 /// Read-only Alpha preflight on the D2R installation at `d2r`, with the installed
-/// Alpha and Standard releases' manifests and Alpha's `readiness`, as
-/// `game::readiness::assess` gave it for the Alpha manifest just before.
+/// Alpha and Standard releases' manifests, Alpha's `readiness`, as
+/// `game::readiness::assess` gave it for the Alpha manifest just before, and the
+/// launcher's `state` (locked only to read Alpha's installed-release record).
 ///
 /// Refuses unless all of these hold:
 /// 1. [`check_release`], including the same PD2R build as Standard.
 /// 2. `readiness` is `ready` or `update_available` (game build, loader version and
-///    installed release verified by the existing readiness boundary).
-/// 3. The release pins exactly [`ALPHA_LOADER`], and the installed `D2RLoader.exe` and
-///    `D2RCore.dll` have its bytes.
-/// 4. The global loader configuration parses as TOML, unambiguously, and leaves debug
+///    installed release verified by the existing readiness boundary), and `state`
+///    records this Alpha release as installed and verified in `d2r`.
+/// 3. The global loader configuration parses as TOML, unambiguously, and leaves debug
 ///    tools off, loads and checks mod extensions, and does not trust `PD2RLeague`.
-/// 5. No global plugin or patch is present, whatever the loader's settings.
-/// 6. `mods/PD2RLeague` is a real folder whose loadable plugins and patches are
+/// 4. No global plugin or patch is present, whatever the loader's settings.
+/// 5. `mods/PD2RLeague` is a real folder whose loadable plugins and patches are
 ///    exactly the release's, byte for byte; its `d2rloader.toml` is the release's and
-///    sets only allowed keys; its `modinfo.json` is the release's with savepath
-///    `PD2RLeague`.
-/// 7. Nothing the release does not list lies in its `PD2RLeague.mpq` data folder.
+///    sets only allowed keys; both its `modinfo.json` files are the release's, named
+///    `PD2RLeague` with savepath `PD2RLeague`.
+/// 6. Nothing the release does not list lies in its `PD2RLeague.mpq` data folder, and
+///    every managed release file (game data included) has the release's bytes.
+/// 7. The release pins exactly [`ALPHA_LOADER`], and the installed `D2RLoader.exe` and
+///    `D2RCore.dll` have its bytes. Checked last, so a fixture install without the
+///    official loader files still exercises every other check.
 pub fn preflight(
     d2r: &Path,
     alpha: &ReleaseManifest,
     standard: &ReleaseManifest,
     readiness: &Readiness,
+    state: &Mutex<StateStore>,
 ) -> Result<AlphaProfile, Refusal> {
-    preflight_against(d2r, alpha, standard, readiness, &ALPHA_LOADER)
+    preflight_with(d2r, alpha, standard, readiness, state, &ALPHA_LOADER)
 }
 
-/// [`preflight`] against another loader build. Only for tests, whose fixtures cannot
-/// carry the official loader files; Play calls [`preflight`].
-#[doc(hidden)]
-pub fn preflight_against(
+/// [`preflight`] against `trusted`; only unit tests pass another loader build.
+fn preflight_with(
     d2r: &Path,
     alpha: &ReleaseManifest,
     standard: &ReleaseManifest,
     readiness: &Readiness,
+    state: &Mutex<StateStore>,
     trusted: &TrustedLoader,
 ) -> Result<AlphaProfile, Refusal> {
     check_release(alpha, standard)?;
     if !matches!(readiness, Readiness::Ready | Readiness::UpdateAvailable) {
         return Err(Refusal::NotReady(format!("{readiness:?}")));
     }
-    check_loader(d2r, alpha, trusted)?;
+    let root = at(d2r, alpha.install_root.as_str());
+    let (installed, record_path) = {
+        let s = state
+            .lock()
+            .map_err(|_| Refusal::Io("the launcher state is unavailable".into()))?;
+        let r = s.installed_release(&alpha.product_id).cloned();
+        (r, s.file_record_path(&root))
+    };
+    let Some(installed) =
+        installed.filter(|r| r.verified && r.is_at(d2r) && r.release_id == alpha.release_id)
+    else {
+        return Err(Refusal::NotReady(format!(
+            "{} is not the verified installed Alpha release here",
+            alpha.release_id
+        )));
+    };
     check_global_config(&global_config(d2r)?)?;
     let found: Vec<_> = [(PLUGINS, "dll"), (PATCHES, "json")]
         .into_iter()
@@ -339,7 +401,6 @@ pub fn preflight_against(
     if !found.is_empty() {
         return Err(Refusal::GlobalExtensions(found));
     }
-    let root = at(d2r, alpha.install_root.as_str());
     match fs::symlink_metadata(&root) {
         Ok(m) if real_dir(&m) => {}
         Ok(_) => {
@@ -354,11 +415,38 @@ pub fn preflight_against(
     check_mod_config(&root, alpha)?;
     check_modinfo(&root, alpha)?;
     check_data_folder(&root, alpha)?;
+    let stamps = record::load(&record_path, &root, &installed).unwrap_or_default();
+    check_inventory(&root, alpha, stamps)?;
+    check_loader(d2r, alpha, trusted)?;
     Ok(AlphaProfile {
         root,
         save_folder: ALPHA_FOLDER.to_owned(),
         args: ["-mod".to_owned(), ALPHA_FOLDER.to_owned()],
     })
+}
+
+/// Every managed release file, game data included, has the release's size and
+/// SHA-256. A file the installed-file record (#300) vouches for by its size and
+/// modified time is not read again; with no record every managed file is hashed.
+fn check_inventory(
+    root: &Path,
+    alpha: &ReleaseManifest,
+    trusted: record::Stamps,
+) -> Result<(), Refusal> {
+    let managed: Vec<_> = (alpha.inventory.files().iter())
+        .filter(|f| alpha.ownership_of(&f.path) == Ownership::Managed)
+        .collect();
+    let paths: Vec<_> = (managed.iter())
+        .map(|f| (at(root, f.path.as_str()), f.path.as_str().to_owned()))
+        .collect();
+    let mut files = Files::trusting(trusted);
+    files.prefetch(&paths, &AtomicBool::new(false), &mut |_| {});
+    for (f, (path, rel)) in managed.iter().zip(&paths) {
+        if files.on_disk(path, rel)? != OnDisk::File((f.size, *f.sha256.as_bytes())) {
+            return Err(Refusal::MissingFile(rel.clone()));
+        }
+    }
+    Ok(())
 }
 
 /// The release allows exactly `trusted.version`, pins `D2RLoader.exe`, and pins only
@@ -583,27 +671,32 @@ fn check_mod_config(root: &Path, alpha: &ReleaseManifest) -> Result<(), Refusal>
     Ok(())
 }
 
+/// Both `modinfo.json` files have the release's bytes and name `PD2RLeague` with
+/// savepath `PD2RLeague`.
 fn check_modinfo(root: &Path, alpha: &ReleaseManifest) -> Result<(), Refusal> {
-    let rel = modinfo_path(alpha);
-    let f = find(alpha, &rel).ok_or_else(|| Refusal::MissingFile(rel.clone()))?;
-    let path = at(root, f.path.as_str());
-    if !file_matches(&path, f)? {
-        return Err(Refusal::MissingFile(rel));
-    }
-    let bytes = fs::read(&path).map_err(|e| io("reading modinfo.json", e))?;
-    let savepath = serde_json::from_slice::<serde_json::Value>(&bytes)
-        .ok()
-        .and_then(|v| v.get("savepath")?.as_str().map(str::to_owned))
-        .unwrap_or_default();
-    if !savepath
-        .trim_end_matches('/')
-        .eq_ignore_ascii_case(ALPHA_FOLDER)
-    {
-        return Err(Refusal::NotAlphaRelease(format!(
-            "modinfo.json savepath {savepath:?}"
-        )));
+    for rel in modinfo_paths(alpha) {
+        let f = find(alpha, &rel).ok_or_else(|| Refusal::MissingFile(rel.clone()))?;
+        let path = at(root, f.path.as_str());
+        if !file_matches(&path, f)? {
+            return Err(Refusal::MissingFile(rel));
+        }
+        let bytes = fs::read(&path).map_err(|e| io("reading modinfo.json", e))?;
+        if !names_alpha(&bytes) {
+            return Err(Refusal::NotAlphaRelease(format!(
+                "{rel} does not name {ALPHA_FOLDER} with savepath {ALPHA_FOLDER}/"
+            )));
+        }
     }
     Ok(())
+}
+
+/// Whether `modinfo` is JSON naming [`ALPHA_FOLDER`] with savepath `PD2RLeague/`.
+fn names_alpha(modinfo: &[u8]) -> bool {
+    let doc = serde_json::from_slice::<serde_json::Value>(modinfo).ok();
+    let text = |k: &str| doc.as_ref()?.get(k)?.as_str().map(str::to_owned);
+    text("name").as_deref() == Some(ALPHA_FOLDER)
+        && text("savepath")
+            .is_some_and(|p| p.trim_end_matches('/').eq_ignore_ascii_case(ALPHA_FOLDER))
 }
 
 /// A file in the mod's data folder overrides game data, so only release files may be there.

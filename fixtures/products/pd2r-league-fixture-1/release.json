@@ -1,5 +1,6 @@
 {
-  "release_id": "pd2r-league-fixture-1",
+  "product_id": "pd2r-alpha",
+  "release_id": "pd2r-alpha-league-fixture-1",
   "display_version": "real layout 1",
   "install_root": "mods/PD2RLeague",
   "shipped_defaults": ["d2rloader/config/filter.json"],

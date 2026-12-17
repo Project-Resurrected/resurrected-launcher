@@ -4,12 +4,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use crate::contract::Sha256Digest;
+use crate::state::InstalledRelease;
+
 use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 
 use super::*;
 
-const MODINFO: &str = r#"{"name": "PD2RLeague", "savepath": "PD2RLeague/"}"#;
 /// The managed mod configuration a PD2R build ships (companion `loader_settings`).
 const MOD_CONFIG: &str = "[d2rcore.stash]\nadd_shared_tabs = 19\n\n[d2rloader.advanced]\n\
                           entity_pool_mb = 2040\nsuppress_global_extensions = true\n";
@@ -61,6 +63,13 @@ fn manifest_with(
     edit: impl FnOnce(&mut Json),
 ) -> ReleaseManifest {
     let mut m = fixture();
+    let product = if folder == ALPHA_FOLDER {
+        ALPHA_PRODUCT
+    } else {
+        STANDARD_PRODUCT
+    };
+    m["product_id"] = json!(product);
+    m["release_id"] = json!(format!("{product}-0.4.0-alpha.1"));
     m["install_root"] = json!(format!("mods/{folder}"));
     m["files"] = files
         .iter()
@@ -87,9 +96,16 @@ fn manifest(folder: &str, saves: &str, files: &Files) -> ReleaseManifest {
     manifest_with(folder, saves, files, |_| {})
 }
 
-fn alpha_files(modinfo: &str, mod_config: &str) -> Files {
+/// Alpha as PD2R's staging writes it: [`standard_files`] with both modinfo files
+/// rewritten and `d2rloader.toml` managed.
+fn alpha_files(mod_config: &str) -> Files {
     vec![
-        ("PD2RLeague.mpq/modinfo.json", modinfo.into(), "managed"),
+        ("modinfo.json", ALPHA_MODINFO.into(), "managed"),
+        (
+            "PD2RLeague.mpq/modinfo.json",
+            ALPHA_MODINFO.into(),
+            "managed",
+        ),
         (
             "PD2RLeague.mpq/data/global/excel/armor.txt",
             b"armor".into(),
@@ -109,12 +125,16 @@ fn alpha_files(modinfo: &str, mod_config: &str) -> Files {
     ]
 }
 
+const STANDARD_MODINFO: &[u8] =
+    b"{\r\n  \"name\": \"PD2Resurrected\",\r\n  \"savepath\": \"PD2Resurrected/\"\r\n}\r\n";
+
 /// The same PD2R build as [`alpha_files`], as Standard ships it.
-fn standard_files() -> Files {
+fn standard_files(mod_config: &str) -> Files {
     vec![
+        ("modinfo.json", STANDARD_MODINFO.into(), "managed"),
         (
             "PD2Resurrected.mpq/modinfo.json",
-            br#"{"savepath": "PD2Resurrected/"}"#.into(),
+            STANDARD_MODINFO.into(),
             "managed",
         ),
         (
@@ -130,7 +150,7 @@ fn standard_files() -> Files {
         ("d2rloader/patches/fix.json", b"{}".into(), "managed"),
         (
             "d2rloader/config/d2rloader.toml",
-            b"[d2rcore.save_format]\nmode = \"extended\"\n".into(),
+            mod_config.into(),
             "shipped_default",
         ),
     ]
@@ -140,19 +160,35 @@ fn standard_files() -> Files {
 /// and an untouched Standard holding a player plugin.
 struct Install {
     _dir: tempfile::TempDir,
+    _state_dir: tempfile::TempDir,
     root: PathBuf,
     alpha: ReleaseManifest,
     standard: ReleaseManifest,
+    state: Mutex<StateStore>,
 }
 
-fn install_with(modinfo: &str, mod_config: &str) -> Install {
+/// The verified installed-release record of `m` in `root`.
+fn record_of(m: &ReleaseManifest, root: &Path) -> InstalledRelease {
+    InstalledRelease {
+        product_id: m.product_id.clone(),
+        release_id: m.release_id.clone(),
+        display_version: m.display_version.clone(),
+        manifest_sha256: Sha256Digest::from_bytes([7; 32]).unwrap(),
+        installed_at: 0,
+        verified: true,
+        packed_archive: None,
+        d2r_location: Some(root.to_path_buf()),
+    }
+}
+
+fn install_with(mod_config: &str) -> Install {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
-    let files = alpha_files(modinfo, mod_config);
+    let files = alpha_files(mod_config);
     for (rel, bytes, _) in &files {
         write(&root, &format!("mods/{ALPHA_FOLDER}/{rel}"), bytes);
     }
-    let std_files = standard_files();
+    let std_files = standard_files(mod_config);
     for (rel, bytes, _) in &std_files {
         write(&root, &format!("mods/{STANDARD_FOLDER}/{rel}"), bytes);
     }
@@ -165,16 +201,24 @@ fn install_with(modinfo: &str, mod_config: &str) -> Install {
     write(&root, "D2RLoader.exe", EXE);
     write(&root, "D2RCore.dll", CORE);
     write(&root, CONFIG, SAFE_GLOBAL.as_bytes());
+    let alpha = manifest(ALPHA_FOLDER, ALPHA_FOLDER, &files);
+    let standard = manifest(STANDARD_FOLDER, STANDARD_FOLDER, &std_files);
+    let state_dir = tempfile::tempdir().unwrap();
+    let mut state = StateStore::open(state_dir.path());
+    state.mark_installed(record_of(&alpha, &root)).unwrap();
+    state.mark_installed(record_of(&standard, &root)).unwrap();
     Install {
-        alpha: manifest(ALPHA_FOLDER, ALPHA_FOLDER, &files),
-        standard: manifest(STANDARD_FOLDER, STANDARD_FOLDER, &std_files),
+        alpha,
+        standard,
+        state: Mutex::new(state),
         _dir: dir,
+        _state_dir: state_dir,
         root,
     }
 }
 
 fn install() -> Install {
-    install_with(MODINFO, MOD_CONFIG)
+    install_with(MOD_CONFIG)
 }
 
 impl Install {
@@ -186,7 +230,14 @@ impl Install {
         alpha: &ReleaseManifest,
         r: &Readiness,
     ) -> Result<AlphaProfile, Refusal> {
-        preflight_against(&self.root, alpha, &self.standard, r, &trusted())
+        super::preflight_with(
+            &self.root,
+            alpha,
+            &self.standard,
+            r,
+            &self.state,
+            &trusted(),
+        )
     }
     fn config(&self, text: &str) {
         write(&self.root, CONFIG, text.as_bytes());
@@ -344,7 +395,7 @@ fn only_the_trusted_loader_build_runs_alpha() {
     let unsupported = |r: Result<AlphaProfile, Refusal>| {
         assert!(matches!(r, Err(Refusal::LoaderUnsupported(_))), "{r:?}")
     };
-    let files = alpha_files(MODINFO, MOD_CONFIG);
+    let files = alpha_files(MOD_CONFIG);
     let alpha = |edit: fn(&mut Json)| manifest_with(ALPHA_FOLDER, ALPHA_FOLDER, &files, edit);
 
     // Broad series trust, an extra version, an unpinned or a wrongly pinned loader.
@@ -376,7 +427,13 @@ fn only_the_trusted_loader_build_runs_alpha() {
         &Readiness::Ready,
     ));
     // The release's pins of the fixture build are not the official 1.4.0-beta files.
-    unsupported(preflight(&i.root, &i.alpha, &i.standard, &Readiness::Ready));
+    unsupported(preflight(
+        &i.root,
+        &i.alpha,
+        &i.standard,
+        &Readiness::Ready,
+        &i.state,
+    ));
 
     // Installed bytes that are not the trusted build, whatever their version says.
     write(&i.root, "D2RCore.dll", b"fixture loader cor3");
@@ -450,7 +507,7 @@ fn mod_config_is_managed_verified_and_limited_to_safe_keys() {
         ("d2rcore = 1\n", "d2rcore"),
         ("[d2rcore\n", "not valid TOML"),
     ] {
-        let i = install_with(MODINFO, text);
+        let i = install_with(text);
         assert_eq!(
             i.preflight(),
             Err(Refusal::ModConfigUnsafe(key.into())),
@@ -460,13 +517,13 @@ fn mod_config_is_managed_verified_and_limited_to_safe_keys() {
 
     let not_alpha =
         |r: Result<(), Refusal>| assert!(matches!(r, Err(Refusal::NotAlphaRelease(_))), "{r:?}");
-    let mut editable = alpha_files(MODINFO, MOD_CONFIG);
-    editable[4].2 = "shipped_default";
+    let mut editable = alpha_files(MOD_CONFIG);
+    editable[5].2 = "shipped_default";
     not_alpha(check_release(
         &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &editable),
         &i.standard,
     ));
-    let without = alpha_files(MODINFO, MOD_CONFIG)[..4].to_vec();
+    let without = alpha_files(MOD_CONFIG)[..5].to_vec();
     not_alpha(check_release(
         &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &without),
         &i.standard,
@@ -478,7 +535,7 @@ fn alpha_must_be_the_same_pd2r_build_as_standard() {
     let i = install();
     let other =
         |r: Result<(), Refusal>| assert!(matches!(r, Err(Refusal::NotSameBuild(_))), "{r:?}");
-    let files = alpha_files(MODINFO, MOD_CONFIG);
+    let files = alpha_files(MOD_CONFIG);
     let alpha = |files: &Files| manifest(ALPHA_FOLDER, ALPHA_FOLDER, files);
 
     other(check_release(
@@ -494,8 +551,12 @@ fn alpha_must_be_the_same_pd2r_build_as_standard() {
         &i.standard,
     ));
     let mut changed = files.clone();
-    changed[2].1 = b"league-only plugin".to_vec();
+    changed[3].1 = b"league-only plugin".to_vec();
     other(check_release(&alpha(&changed), &i.standard));
+    // d2rloader.toml keeps Standard's bytes; only its ownership differs.
+    let mut config = files.clone();
+    config[5].1 = format!("{MOD_CONFIG}\n").into_bytes();
+    other(check_release(&alpha(&config), &i.standard));
     let mut extra = files.clone();
     extra.push((
         "PD2RLeague.mpq/data/global/excel/runes.txt",
@@ -569,27 +630,90 @@ fn unlisted_data_files_refuse_alpha() {
 }
 
 #[test]
-fn modinfo_must_keep_saves_in_the_alpha_folder() {
-    let i = install_with(
-        r#"{"name": "PD2RLeague", "savepath": "PD2Resurrected/"}"#,
-        MOD_CONFIG,
-    );
-    assert!(matches!(i.preflight(), Err(Refusal::NotAlphaRelease(_))));
+fn both_modinfo_files_must_be_the_alpha_league_modinfo() {
+    assert!(names_alpha(ALPHA_MODINFO));
+    assert!(!names_alpha(STANDARD_MODINFO));
+    assert_eq!(hex(ALPHA_MODINFO), ALPHA_MODINFO_SHA256);
+    let not_alpha =
+        |r: Result<(), Refusal>| assert!(matches!(r, Err(Refusal::NotAlphaRelease(_))), "{r:?}");
     let i = install();
-    write(
-        &i.root,
-        "mods/PD2RLeague/PD2RLeague.mpq/modinfo.json",
-        br#"{"savepath": "PD2Resurrected/"}"#,
-    );
-    assert_eq!(
-        i.preflight(),
-        Err(Refusal::MissingFile("PD2RLeague.mpq/modinfo.json".into()))
-    );
+    for (n, bytes) in [
+        // The bytes 8f0c4338's fixture kept at the root, and a one-line rewrite.
+        (0, STANDARD_MODINFO.to_vec()),
+        (1, STANDARD_MODINFO.to_vec()),
+        (
+            0,
+            br#"{"name": "PD2RLeague", "savepath": "PD2RLeague/"}"#.to_vec(),
+        ),
+        (
+            1,
+            br#"{"name": "PD2RLeague", "savepath": "PD2Resurrected/"}"#.to_vec(),
+        ),
+    ] {
+        let mut files = alpha_files(MOD_CONFIG);
+        files[n].1 = bytes;
+        not_alpha(check_release(
+            &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &files),
+            &i.standard,
+        ));
+    }
+    for rel in ["modinfo.json", "PD2RLeague.mpq/modinfo.json"] {
+        let i = install();
+        write(
+            &i.root,
+            &format!("mods/PD2RLeague/{rel}"),
+            br#"{"savepath": "PD2Resurrected/"}"#,
+        );
+        assert_eq!(i.preflight(), Err(Refusal::MissingFile(rel.into())));
+    }
+}
+
+#[test]
+fn edited_game_data_refuses_alpha() {
+    let i = install();
+    // Same size, so only the bytes give it away.
+    let rel = "PD2RLeague.mpq/data/global/excel/armor.txt";
+    write(&i.root, &format!("mods/PD2RLeague/{rel}"), b"ARMOR");
+    assert_eq!(i.preflight(), Err(Refusal::MissingFile(rel.into())));
+    write(&i.root, &format!("mods/PD2RLeague/{rel}"), b"armor");
+    i.preflight().unwrap();
+}
+
+#[test]
+fn alpha_needs_its_own_verified_installed_record() {
+    let i = install();
+    let refused = |i: &Install| {
+        let r = i.preflight();
+        assert!(matches!(r, Err(Refusal::NotReady(_))), "{r:?}");
+    };
+    let mut other = record_of(&i.alpha, &i.root);
+    other.release_id = "pd2r-alpha-0.3.0".into();
+    i.state.lock().unwrap().mark_installed(other).unwrap();
+    refused(&i);
+    i.state
+        .lock()
+        .unwrap()
+        .mark_unverified(&i.alpha.product_id)
+        .unwrap();
+    refused(&i);
+    i.state
+        .lock()
+        .unwrap()
+        .remove_installed(&i.alpha.product_id)
+        .unwrap();
+    refused(&i);
+    // Standard's record is not Alpha's.
+    assert!(i
+        .state
+        .lock()
+        .unwrap()
+        .installed_release(&i.standard.product_id)
+        .is_some());
 }
 
 #[test]
 fn release_must_be_an_isolated_alpha_release() {
-    let files = alpha_files(MODINFO, MOD_CONFIG);
+    let files = alpha_files(MOD_CONFIG);
     let i = install();
     let not_alpha =
         |r: Result<(), Refusal>| assert!(matches!(r, Err(Refusal::NotAlphaRelease(_))), "{r:?}");
@@ -602,25 +726,66 @@ fn release_must_be_an_isolated_alpha_release() {
         &manifest(ALPHA_FOLDER, STANDARD_FOLDER, &files),
         &i.standard,
     ));
-    let standard_in_alpha_saves = manifest(STANDARD_FOLDER, "pd2rleague", &standard_files());
+    let standard_in_alpha_saves =
+        manifest(STANDARD_FOLDER, "pd2rleague", &standard_files(MOD_CONFIG));
     not_alpha(check_release(&i.alpha, &standard_in_alpha_saves));
 
     let mut editable = files.clone();
-    editable[2].2 = "shipped_default";
+    editable[3].2 = "shipped_default";
     not_alpha(check_release(
         &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &editable),
         &i.standard,
     ));
-    let mut modinfo_editable = files.clone();
-    modinfo_editable[0].2 = "shipped_default";
-    not_alpha(check_release(
-        &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &modinfo_editable),
-        &i.standard,
-    ));
-    not_alpha(check_release(
-        &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &files[1..].to_vec()),
-        &i.standard,
-    ));
+    for n in [0, 1] {
+        let mut modinfo_editable = files.clone();
+        modinfo_editable[n].2 = "shipped_default";
+        not_alpha(check_release(
+            &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &modinfo_editable),
+            &i.standard,
+        ));
+        let mut without = files.clone();
+        without.remove(n);
+        not_alpha(check_release(
+            &manifest(ALPHA_FOLDER, ALPHA_FOLDER, &without),
+            &i.standard,
+        ));
+    }
+    // Distinct products and release ids, so the two installed records never collide.
+    for edit in [
+        (|m: &mut Json| m["product_id"] = json!("pd2r")) as fn(&mut Json),
+        |m| m["release_id"] = json!("pd2r-0.4.0-alpha.1"),
+    ] {
+        not_alpha(check_release(
+            &manifest_with(ALPHA_FOLDER, ALPHA_FOLDER, &files, edit),
+            &i.standard,
+        ));
+    }
+    let as_alpha = manifest_with(
+        STANDARD_FOLDER,
+        STANDARD_FOLDER,
+        &standard_files(MOD_CONFIG),
+        |m| m["product_id"] = json!(ALPHA_PRODUCT),
+    );
+    not_alpha(check_release(&i.alpha, &as_alpha));
 
     check_release(&i.alpha, &i.standard).unwrap();
+}
+
+/// The real published Standard release and the Alpha manifest PD2R's staging writes
+/// from it (PD2R #3475). Neither is in Git: point `PD2R_STANDARD_MANIFEST` and
+/// `PD2R_ALPHA_MANIFEST` at local copies and run with `--ignored`.
+#[test]
+#[ignore = "needs a real release manifest pair on disk"]
+fn real_release_manifest_pair_passes_check_release() {
+    let read = |var: &str| {
+        let path = std::env::var(var).unwrap_or_else(|_| panic!("set {var}"));
+        ReleaseManifest::parse(&fs::read(path).unwrap()).unwrap()
+    };
+    let (standard, alpha) = (read("PD2R_STANDARD_MANIFEST"), read("PD2R_ALPHA_MANIFEST"));
+    check_release(&alpha, &standard).unwrap();
+    // Before #326's fix the root modinfo.json was compared with Standard's.
+    assert_ne!(
+        find(&alpha, "modinfo.json").unwrap().sha256,
+        find(&standard, "modinfo.json").unwrap().sha256
+    );
 }
