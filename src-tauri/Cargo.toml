@@ -18,6 +18,9 @@ name = "resurrected_launcher_lib"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# Project account (#327): PKCE challenge encoding and verifier randomness.
+base64 = "0.22"
+getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -38,9 +41,10 @@ tauri-winrt-notification = "0.8.1"
 # WebView2 settings Tauri does not expose (#185); the versions wry already uses.
 webview2-com = "0.39"
 windows-core = "0.62"
+# DPAPI for the Project account session at rest (#327).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
-base64 = "0.22"
 # Ephemeral updater signing keys, generated in a temp dir by the self-update tests.
 minisign = "0.10.0"
 # Local TLS fixture server for download tests.

@@ -41,6 +41,11 @@
     "allow-open-product-page",
     "allow-open-community-page",
     "allow-open-social-link",
+    "allow-get-account-status",
+    "allow-sign-in",
+    "allow-cancel-sign-in",
+    "allow-sign-out",
+    "allow-get-alpha-access",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

@@ -62,6 +62,9 @@ Play on project-hosted servers with a shared economy and leagues.
 **Project account**:
 A player's shared identity across the project website, launcher, and account-dependent product services, distinct from Battle.net or Steam identity.
 
+**Device session**:
+One device's reusable sign-in to a Project account, shared by every product on that device and ended by signing out on that device only. Alpha League eligibility is checked separately ([spec](docs/specs/project-account.md)).
+
 **Marketplace**:
 The searchable player-trade listings service used to offer items and arrange exchanges, rather than a project-operated cash shop.
 

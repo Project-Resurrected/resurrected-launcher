@@ -11,9 +11,11 @@
 //! | [`game`] | D2R detection, readiness, explicit product launch and process tracking. |
 //! | [`state`] | Preferences, cached metadata, installed-release records, local diagnostics. |
 //! | [`alpha`] | Alpha League profile: release checks and read-only launch preflight (#326). |
+//! | [`account`] | Optional Project account sign-in, device session and Alpha access (#327). |
 //!
 //! [`contract`] holds the frozen types shared between them and the frontend.
 
+pub mod account;
 pub mod alpha;
 pub mod app;
 pub mod catalog;

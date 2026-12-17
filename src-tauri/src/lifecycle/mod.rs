@@ -20,7 +20,8 @@ use tauri::{
 };
 
 use crate::app::{
-    CachedReleases, Launcher, SelfUpdater, SystemDesktop, SystemUpdateHost, TRAY_EVENT, UPDATE_DIR,
+    CachedReleases, Desktop, Launcher, SelfUpdater, SystemDesktop, SystemUpdateHost, TRAY_EVENT,
+    UPDATE_DIR,
 };
 use crate::contract::{
     LauncherError, ProductId, TrayAction, TrayRequest, Versioned, UMBRELLA_DISPLAY_NAME,
@@ -58,6 +59,18 @@ pub fn run() {
             paths.app_local_data_dir()?.join(UPDATE_DIR),
             app.package_info().version.to_string(),
             Box::new(SystemUpdateHost),
+        )));
+        // Optional Project account (#327): the session is sealed in per-user app data.
+        let desktop = SystemDesktop(app.handle().clone());
+        app.manage(Arc::new(crate::account::Account::new(
+            crate::account::Service::production(),
+            Box::new(crate::account::DpapiFile(
+                paths
+                    .app_local_data_dir()?
+                    .join("account")
+                    .join("session.bin"),
+            )),
+            Box::new(move |url| desktop.open_link(url)),
         )));
         let handle = app.handle().clone();
         std::thread::spawn(move || launcher.start_up(&handle));
