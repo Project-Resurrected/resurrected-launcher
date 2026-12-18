@@ -205,7 +205,7 @@ impl Tx<'_> {
             })
         };
         let mut entries = Vec::new();
-        let mpq = super::packed::path();
+        let mpq = super::packed::path(&p.root);
         let swaps_mpq = plan.to_live.contains(&mpq)
             && plan.to_backup.contains(&mpq)
             && p.root.join(mpq.as_str()).is_file()

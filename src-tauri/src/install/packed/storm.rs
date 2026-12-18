@@ -12,7 +12,7 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 
-use super::{entry, failure, Metrics, Source, ARCHIVE, V1_LIMIT};
+use super::{entry, failure, name as archive_name, Metrics, Source, V1_LIMIT};
 use crate::{
     contract::{ErrorCode, ExpectedFile, LauncherError, Sha256Digest},
     install::{download::hash_file, journal::io_error, paths::under, preflight::Host},
@@ -422,6 +422,36 @@ fn stream_member(
     Ok(())
 }
 
+/// The bytes of member `entry` of the MPQ at `path`, opened read-only.
+pub(crate) fn read_member(path: &Path, entry: &str) -> Result<Vec<u8>, LauncherError> {
+    let archive = Archive::open(path)?;
+    let member = archive.member(entry)?;
+    let size = member.size()?;
+    let mut data = vec![0; usize::try_from(size).map_err(|e| failure(e.to_string()))?];
+    member.read_exact(&mut data)?;
+    drop(member);
+    archive.close()?;
+    Ok(data)
+}
+
+/// Writes each `(entry, to, size)` member of the MPQ at `path`, opened read-only,
+/// to a new file `to`. The caller verifies the bytes.
+pub(crate) fn unpack(
+    path: &Path,
+    members: &[(&str, std::path::PathBuf, u64)],
+    cancel: &AtomicBool,
+) -> Result<(), LauncherError> {
+    let archive = Archive::open(path)?;
+    let mut buffer = vec![0; 1024 * 1024];
+    for (entry, to, size) in members {
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|e| io_error("creating", parent, e))?;
+        }
+        stream_member(&archive, entry, *size, to, &mut buffer, cancel)?;
+    }
+    archive.close()
+}
+
 pub(super) fn build(
     req: &super::Request,
     paths: &super::Paths,
@@ -440,7 +470,7 @@ pub(super) fn build(
         .map(|(n, f)| (n.to_ascii_lowercase(), f))
         .collect();
     let reusable = source.is_some_and(|s| s.reusable && s.digest.is_some());
-    let live = paths.root.join(ARCHIVE);
+    let live = paths.root.join(archive_name(&paths.root));
     let freespace = host
         .free_space(&paths.staging)
         .map_err(|e| io_error("measuring free space", &paths.staging, e))?;

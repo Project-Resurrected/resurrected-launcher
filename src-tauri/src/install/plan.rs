@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::journal::io_error;
-use super::packed::{self, ARCHIVE};
+use super::packed;
 use super::paths::{cached_pack, pack_cache, pack_cache_exists, under};
 use super::preflight::SpaceNeeds;
 use super::preserve::{self, at, fate, is, mandatory_settings, Digest, Fate, Files, OnDisk};
@@ -242,9 +242,10 @@ pub(crate) fn inspect(
             .installed_release(&new.product_id)
             .and_then(|r| r.packed_archive)
     };
+    let archive = packed::name(root);
     let migrating = kind == Update && receipt.is_none() && packed::requested(req, root, None);
     let loose_tree = migrating
-        && match std::fs::symlink_metadata(root.join(ARCHIVE)) {
+        && match std::fs::symlink_metadata(root.join(&archive)) {
             Ok(_) => {
                 packed::check_tree(root, req.installed.expect("update requires baseline"), None)?;
                 true
@@ -259,7 +260,7 @@ pub(crate) fn inspect(
                 "the target cannot be installed as a packed MPQ",
             ));
         }
-        let digest = match files.on_disk(&root.join(ARCHIVE), ARCHIVE)? {
+        let digest = match files.on_disk(&root.join(&archive), &archive)? {
             OnDisk::File(digest) => Some(digest),
             OnDisk::Absent => None,
             OnDisk::Other => {
@@ -342,17 +343,17 @@ pub(crate) fn inspect(
         .map(|f| fold(f.path.as_str()))
         .collect();
     if let Some(source) = packed_source {
-        known.insert(fold(ARCHIVE));
+        known.insert(fold(&archive));
         if let Some(digest) = source.digest {
             if kind == Uninstall && !source.reusable {
-                plan.to_keep.push(packed::path());
+                plan.to_keep.push(packed::path(root));
             } else {
-                plan.to_backup.push(packed::path());
+                plan.to_backup.push(packed::path(root));
                 insp.expect_backup
-                    .push((ARCHIVE.into(), Want::File(digest)));
+                    .push((archive.clone(), Want::File(digest)));
             }
         }
-        expect.push((ARCHIVE.into(), Want::Absent));
+        expect.push((archive.clone(), Want::Absent));
     }
 
     if kind == Uninstall {
@@ -629,7 +630,7 @@ pub(crate) fn inspect(
         insp.expect_backup
             .retain(|(p, _)| packed::entry(p).is_none());
         plan.prune_if_empty
-            .retain(|p| packed::entry(p.as_str()).is_none() && p.as_str() != ARCHIVE);
+            .retain(|p| packed::entry(p.as_str()).is_none() && p.as_str() != archive);
     }
 
     // Unknown files (saves, plugins, anything unlisted) must still be there after.

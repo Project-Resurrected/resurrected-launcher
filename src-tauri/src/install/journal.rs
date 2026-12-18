@@ -390,7 +390,7 @@ impl Entry {
 }
 
 fn mpq_paths(paths: &Paths) -> Result<(PathBuf, PathBuf, PathBuf), LauncherError> {
-    let mpq = super::packed::path();
+    let mpq = super::packed::path(&paths.root);
     Ok((
         confined(&paths.staging, &mpq)?,
         confined(&paths.root, &mpq)?,
