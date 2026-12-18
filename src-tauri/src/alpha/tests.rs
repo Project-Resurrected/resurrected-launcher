@@ -976,11 +976,7 @@ fn controller_qol_skill_migration_keeps_alpha_playable() {
     let i = install_plus(&[(QOL_CONFIG, QOL.as_bytes())]);
     let qol = format!("mods/{ALPHA_FOLDER}/{QOL_CONFIG}");
     // The player's skill profile and other generated settings are not release files.
-    write(
-        &i.root,
-        &format!("{qol}.1234.5678.1.bak"),
-        QOL.as_bytes(),
-    );
+    write(&i.root, &format!("{qol}.1234.5678.1.bak"), QOL.as_bytes());
     write(&i.root, &qol, &qol_migrated_text());
     write(
         &i.root,
