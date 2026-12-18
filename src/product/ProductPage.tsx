@@ -738,6 +738,13 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
             )}
             {!compact && manage}
             {!compact && alphaMode && line(aLine.dot, aLine.text)}
+            {!compact && alphaMode && !alphaClosed && !alphaBlock && (
+              // #347: D2RLoader's Allow approves this extension set only; Always allow would skip Alpha's file checks.
+              <p className="alpha-hint">
+                First launch or update? If D2RLoader asks for plugin approval, select <b>Allow</b>. Avoid{" "}
+                <b>Always allow this mod</b>.
+              </p>
+            )}
             {!compact &&
               !alphaMode &&
               (journey === "offline"
