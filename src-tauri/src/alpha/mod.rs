@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
+use sha2::{Digest, Sha256};
 use toml::{Table, Value};
 
 use crate::catalog::{Ownership, ReleaseManifest};
@@ -428,8 +429,9 @@ pub(crate) fn preflight_with(
 }
 
 /// Every managed release file, game data included, has the release's size and
-/// SHA-256. A file the installed-file record (#300) vouches for by its size and
-/// modified time is not read again; with no record every managed file is hashed.
+/// SHA-256, or is a startup rewrite that [`rewritten`] maps back to them. A file the
+/// installed-file record (#300) vouches for by its size and modified time is not read
+/// again; with no record every managed file is hashed.
 fn check_inventory(
     root: &Path,
     alpha: &ReleaseManifest,
@@ -444,7 +446,9 @@ fn check_inventory(
     let mut files = Files::trusting(trusted);
     files.prefetch(&paths, &AtomicBool::new(false), &mut |_| {});
     for (f, (path, rel)) in managed.iter().zip(&paths) {
-        if files.on_disk(path, rel)? != OnDisk::File((f.size, *f.sha256.as_bytes())) {
+        if files.on_disk(path, rel)? != OnDisk::File((f.size, *f.sha256.as_bytes()))
+            && rewritten(root, f)?.is_none()
+        {
             return Err(Refusal::MissingFile(rel.clone()));
         }
     }
@@ -629,6 +633,140 @@ fn check_extensions(root: &Path, alpha: &ReleaseManifest) -> Result<(), Refusal>
     Ok(())
 }
 
+/// Controller QOL's shared settings, a managed release file the plugin rewrites at
+/// its first start.
+const QOL_CONFIG: &str = "d2rloader/config/controller-qol-updates.toml";
+/// The note Controller QOL puts at the top of [`QOL_CONFIG`] when it moves the
+/// release's per-skill `[aim.*]` sections into the player's skill profile.
+const QOL_MOVED: &[u8] =
+    b"# Skills moved to config/controller-qol-skills/. Edit the active mod profile there.\n\
+# Shared controls below are unchanged. Original skill sections are backed up.\n";
+
+fn is_release(bytes: &[u8], f: &ExpectedFile) -> bool {
+    bytes.len() as u64 == f.size && Sha256::digest(bytes).as_slice() == f.sha256.as_bytes()
+}
+
+fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes.split_inclusive(|&b| b == b'\n')
+}
+
+fn is_note(line: &[u8]) -> bool {
+    let t = line.trim_ascii();
+    t.is_empty() || t.starts_with(b"#")
+}
+
+/// The release's bytes of managed file `f` when the file on disk is not them but one
+/// of the two startup rewrites seen on the real loader and plugin (#346); `None`
+/// otherwise, and for every other file. Each rewrite is undone exactly and the result
+/// must have the release's size and SHA-256, so no setting can differ.
+/// - D2RLoader adds comment lines, blank lines and tables holding only comments to
+///   Alpha's `d2rloader.toml`. With those removed the file must be the release's, and
+///   it must parse to the release's settings apart from those empty tables.
+/// - Controller QOL puts [`QOL_MOVED`] on top of [`QOL_CONFIG`] and moves its
+///   trailing `[aim.*]` sections (and their leading comments) into the player's skill
+///   profile, keeping the original beside it as `controller-qol-updates.toml.*.bak`.
+///   That backup must be the release's, and the file exactly the note followed by the
+///   backup up to those sections.
+fn rewritten(root: &Path, f: &ExpectedFile) -> Result<Option<Vec<u8>>, Refusal> {
+    let rel = f.path.as_str();
+    let loader = rel.eq_ignore_ascii_case(CONFIG);
+    if !loader && !rel.eq_ignore_ascii_case(QOL_CONFIG) {
+        return Ok(None);
+    }
+    let path = at(root, rel);
+    let bytes = match fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() => fs::read(&path).map_err(|e| io("reading a managed file", e))?,
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io("reading a managed file", e)),
+    };
+    Ok(if loader {
+        Some(loader_original(&bytes)).filter(|o| is_release(o, f) && same_settings(&bytes, o))
+    } else {
+        qol_original(&path, &bytes, f)?
+    })
+}
+
+/// `bytes` without comment and blank lines, then without table headers left with no
+/// key below them.
+fn loader_original(bytes: &[u8]) -> Vec<u8> {
+    let kept: Vec<_> = lines(bytes).filter(|l| !is_note(l)).collect();
+    let header = |l: &[u8]| l.trim_ascii().starts_with(b"[");
+    (kept.iter().enumerate())
+        .filter(|(i, l)| !header(l) || kept.get(i + 1).is_some_and(|n| !header(n)))
+        .flat_map(|(_, l)| l.iter().copied())
+        .collect()
+}
+
+/// Both parse as TOML to the same settings once empty tables are dropped.
+fn same_settings(a: &[u8], b: &[u8]) -> bool {
+    fn prune(t: &mut Table) {
+        t.retain(|_, v| match v {
+            Value::Table(inner) => {
+                prune(inner);
+                !inner.is_empty()
+            }
+            _ => true,
+        });
+    }
+    let parse = |b: &[u8]| {
+        let mut t = std::str::from_utf8(b).ok()?.parse::<Table>().ok()?;
+        prune(&mut t);
+        Some(t)
+    };
+    parse(a).is_some_and(|t| Some(t) == parse(b))
+}
+
+/// The release's [`QOL_CONFIG`] from a backup beside it, when `bytes` is Controller
+/// QOL's migration of exactly that backup.
+fn qol_original(path: &Path, bytes: &[u8], f: &ExpectedFile) -> Result<Option<Vec<u8>>, Refusal> {
+    if !bytes.starts_with(QOL_MOVED) {
+        return Ok(None);
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(None);
+    };
+    let prefix = format!("{}.", name.to_string_lossy()).to_ascii_lowercase();
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => return Err(io("reading the configuration folder", e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| io("reading the configuration folder", e))?;
+        let n = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !(n.starts_with(&prefix) && n.ends_with(".bak")) {
+            continue;
+        }
+        let backup = fs::read(entry.path()).map_err(|e| io("reading a backup", e))?;
+        if is_release(&backup, f)
+            && qol_migrated(&backup).is_some_and(|m| bytes[QOL_MOVED.len()..] == *m)
+        {
+            return Ok(Some(backup));
+        }
+    }
+    Ok(None)
+}
+
+/// `original` without its trailing `[aim.*]` sections and the comment and blank lines
+/// just above them; `None` when another table follows them.
+fn qol_migrated(original: &[u8]) -> Option<&[u8]> {
+    let all: Vec<_> = lines(original).collect();
+    let aim = |l: &[u8]| l.trim_ascii().starts_with(b"[aim.");
+    let Some(mut first) = all.iter().position(|l| aim(l)) else {
+        return Some(original);
+    };
+    let later_table = all[first..]
+        .iter()
+        .any(|l| l.trim_ascii().starts_with(b"[") && !aim(l));
+    if later_table {
+        return None;
+    }
+    while first > 0 && is_note(all[first - 1]) {
+        first -= 1;
+    }
+    Some(&original[..all[..first].iter().map(|l| l.len()).sum::<usize>()])
+}
+
 /// Alpha's own `d2rloader.toml` is the release's managed file and sets only
 /// `[d2rcore.*]` tables and, in `[d2rloader.advanced]`, `entity_pool_mb` (integer) and
 /// `suppress_global_extensions` (boolean; global extensions refuse Alpha anyway).
@@ -636,12 +774,16 @@ fn check_extensions(root: &Path, alpha: &ReleaseManifest) -> Result<(), Refusal>
 fn check_mod_config(root: &Path, alpha: &ReleaseManifest) -> Result<(), Refusal> {
     let f = find(alpha, CONFIG).ok_or_else(|| Refusal::MissingFile(CONFIG.into()))?;
     let path = at(root, f.path.as_str());
-    if !file_matches(&path, f)? {
-        return Err(Refusal::MissingFile(CONFIG.into()));
-    }
+    let bytes = if file_matches(&path, f)? {
+        fs::read(&path).map_err(|e| io("reading the mod configuration", e))?
+    } else {
+        rewritten(root, f)?.ok_or_else(|| Refusal::MissingFile(CONFIG.into()))?
+    };
     let unsafe_key = |k: String| Err(Refusal::ModConfigUnsafe(k));
-    let text = fs::read_to_string(&path).map_err(|e| io("reading the mod configuration", e))?;
-    let Ok(table) = text.parse::<Table>() else {
+    let Some(table) = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|t| t.parse::<Table>().ok())
+    else {
         return unsafe_key("not valid TOML".into());
     };
     for (key, value) in &table {

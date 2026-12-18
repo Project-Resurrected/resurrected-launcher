@@ -212,13 +212,15 @@ fn record_of(m: &ReleaseManifest, root: &Path) -> InstalledRelease {
 }
 
 fn install_with(mod_config: &str) -> Install {
+    install_from(alpha_files(mod_config), standard_files(mod_config))
+}
+
+fn install_from(files: Files, std_files: Files) -> Install {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
-    let files = alpha_files(mod_config);
     for (rel, bytes, _) in &files {
         write(&root, &format!("mods/{ALPHA_FOLDER}/{rel}"), bytes);
     }
-    let std_files = standard_files(mod_config);
     for (rel, bytes, _) in &std_files {
         write(&root, &format!("mods/{STANDARD_FOLDER}/{rel}"), bytes);
     }
@@ -873,4 +875,196 @@ fn alpha_needs_the_on_disk_3_4_95032_stamp_even_without_a_manifest_pin() {
     assert_eq!(check_game_build(dir.path(), &alpha), Ok(()));
     // A release that does not list the build refuses even with the right stamp.
     assert!(check_game_build(dir.path(), &with_build("3.3.93847")).is_err());
+}
+
+/// The release's [`MOD_CONFIG`] as D2RLoader 1.4.0-beta rewrites it at startup:
+/// commented defaults under each table and new tables holding only comments.
+fn loader_rewrite(config: &str, nl: &str) -> String {
+    let mut out = String::new();
+    for line in config.lines() {
+        out += line;
+        out += nl;
+        if line.starts_with('[') {
+            out += &format!("# A setting the loader documents.{nl}# some_default = true{nl}{nl}");
+        }
+    }
+    out + &format!(
+        "{nl}[d2rcore.automap]{nl}# show_area_name = true{nl}{nl}[d2rloader.plugins]{nl}\
+         # load_order = [\"a\", \"*\"]{nl}"
+    )
+}
+
+#[test]
+fn loader_generated_comments_and_empty_tables_keep_alpha_playable() {
+    for nl in ["\n", "\r\n"] {
+        // PD2R's release configuration has no comments or blank lines of its own.
+        let release = MOD_CONFIG.replace("\n\n", "\n").replace('\n', nl);
+        let i = install_with(&release);
+        let mod_config = format!("mods/{ALPHA_FOLDER}/{CONFIG}");
+        let generated = loader_rewrite(&release, nl);
+        write(&i.root, &mod_config, generated.as_bytes());
+        let before = snapshot(&i.root);
+        i.preflight().unwrap();
+        assert_eq!(snapshot(&i.root), before, "the rewrite is left as it is");
+        // More documented defaults from a later loader start change no setting either.
+        let more = generated.replace("# some_default", &format!("# Another.{nl}# other"));
+        write(&i.root, &mod_config, more.as_bytes());
+        i.preflight().unwrap();
+        // A release configuration with comments of its own fails closed after a rewrite.
+        let i = install_with(&format!("# PD2R{nl}{release}"));
+        write(&i.root, &mod_config, generated.as_bytes());
+        assert_eq!(i.preflight(), Err(Refusal::MissingFile(CONFIG.into())));
+    }
+}
+
+#[test]
+fn settings_hidden_in_a_loader_rewrite_still_refuse_alpha() {
+    let i = install();
+    let mod_config = format!("mods/{ALPHA_FOLDER}/{CONFIG}");
+    let generated = loader_rewrite(MOD_CONFIG, "\n");
+    for text in [
+        generated.clone() + "[d2rloader.developer]\nenable_console = true\n",
+        generated.clone() + "[d2rloader.plugins]\nload_order = [\"x\"]\n",
+        generated.replace("add_shared_tabs = 19", "add_shared_tabs = 20"),
+        generated.replace("add_shared_tabs = 19", "add_shared_tabs = 19 # edited"),
+        generated.replace("entity_pool_mb = 2040\n", ""),
+        generated.clone() + "[d2rcore.stash]\nadd_shared_tabs = 19\n",
+        generated.replace(
+            "[d2rcore.stash]\n",
+            "[d2rcore.stash]\nmode = \"\"\"\n# text\n\"\"\"\n",
+        ),
+        [QOL_MOVED, MOD_CONFIG.as_bytes()]
+            .concat()
+            .iter()
+            .map(|&b| b as char)
+            .collect(),
+    ] {
+        write(&i.root, &mod_config, text.as_bytes());
+        assert_eq!(
+            i.preflight(),
+            Err(Refusal::MissingFile(CONFIG.into())),
+            "{text}"
+        );
+    }
+}
+
+/// Controller QOL's shared settings as a release ships them, ending in per-skill aim
+/// defaults the plugin moves into the player's skill profile.
+const QOL: &str = "# Shared controls.\r\n[qol]\r\ncursor_speed = 1.0\r\n\r\n[aim]\r\n\
+                   lead = true # comment\r\n\r\n# Per-skill defaults, moved on first start.\r\n\
+                   [aim.amazon]\r\n\"28\" = true\r\n[aim.sorceress]\r\n\"36\" = false\r\n";
+/// [`QOL`] after Controller QOL's first start.
+fn qol_migrated_text() -> Vec<u8> {
+    let kept = &QOL[..QOL.find("\r\n\r\n# Per-skill").unwrap() + 2];
+    [QOL_MOVED, kept.as_bytes()].concat()
+}
+
+/// [`install`] whose release also ships `extra` as managed files.
+fn install_plus(extra: &[(&'static str, &[u8])]) -> Install {
+    let add = |mut files: Files| {
+        files.extend(extra.iter().map(|(p, b)| (*p, b.to_vec(), "managed")));
+        files
+    };
+    install_from(
+        add(alpha_files(MOD_CONFIG)),
+        add(standard_files(MOD_CONFIG)),
+    )
+}
+
+#[test]
+fn controller_qol_skill_migration_keeps_alpha_playable() {
+    let i = install_plus(&[(QOL_CONFIG, QOL.as_bytes())]);
+    let qol = format!("mods/{ALPHA_FOLDER}/{QOL_CONFIG}");
+    // The player's skill profile and other generated settings are not release files.
+    write(&i.root, &format!("{qol}.1234.5678.1.bak"), QOL.as_bytes());
+    write(&i.root, &qol, &qol_migrated_text());
+    write(
+        &i.root,
+        &format!("mods/{ALPHA_FOLDER}/d2rloader/config/controller-qol-skills/a.overrides.toml"),
+        b"[aim.amazon]\n\"28\" = false\n",
+    );
+    write(&i.root, &format!("{qol}.1.2.3.bak"), b"an older backup");
+    let before = snapshot(&i.root);
+    i.preflight().unwrap();
+    assert_eq!(
+        snapshot(&i.root),
+        before,
+        "player settings are left as they are"
+    );
+}
+
+#[test]
+fn controller_qol_rewrites_other_than_the_migration_refuse_alpha() {
+    let migrated = qol_migrated_text();
+    let as_text = |b: &[u8]| String::from_utf8(b.to_vec()).unwrap();
+    let edited = as_text(&migrated).replace("cursor_speed = 1.0", "cursor_speed = 9.0");
+    let partial = as_text(&migrated) + "[aim.amazon]\r\n\"28\" = true\r\n";
+    let bak = |b: &[u8]| ("controller-qol-updates.toml.1.bak".to_owned(), b.to_vec());
+    type Backup = Option<(String, Vec<u8>)>;
+    let cases: Vec<(Vec<u8>, Backup)> = vec![
+        // No backup, a backup with other bytes, or one under another name.
+        (migrated.clone(), None),
+        (migrated.clone(), Some(bak(b"[qol]\r\n"))),
+        (
+            migrated.clone(),
+            Some(("controller-qol-updates.bak".into(), QOL.into())),
+        ),
+        (
+            migrated.clone(),
+            Some(("other.toml.1.bak".into(), QOL.into())),
+        ),
+        // A changed setting, or a migration that does not match the backup.
+        (edited.into_bytes(), Some(bak(QOL.as_bytes()))),
+        (partial.into_bytes(), Some(bak(QOL.as_bytes()))),
+        (
+            migrated[QOL_MOVED.len()..].to_vec(),
+            Some(bak(QOL.as_bytes())),
+        ),
+        (
+            [QOL_MOVED, QOL.as_bytes(), b"# more\r\n"].concat(),
+            Some(bak(QOL.as_bytes())),
+        ),
+        // The loader's rewrite is not Controller QOL's.
+        (
+            loader_rewrite(QOL, "\r\n").into_bytes(),
+            Some(bak(QOL.as_bytes())),
+        ),
+    ];
+    for (text, backup) in cases {
+        let i = install_plus(&[(QOL_CONFIG, QOL.as_bytes())]);
+        let config = format!("mods/{ALPHA_FOLDER}/d2rloader/config");
+        write(&i.root, &format!("mods/{ALPHA_FOLDER}/{QOL_CONFIG}"), &text);
+        if let Some((name, bytes)) = &backup {
+            write(&i.root, &format!("{config}/{name}"), bytes);
+        }
+        assert_eq!(
+            i.preflight(),
+            Err(Refusal::MissingFile(QOL_CONFIG.into())),
+            "{} with {backup:?}",
+            as_text(&text)
+        );
+    }
+    // A release whose aim sections are not last is never taken apart.
+    let mixed = QOL.replace("[aim.sorceress]", "[other]");
+    let i = install_plus(&[(QOL_CONFIG, mixed.as_bytes())]);
+    let qol = format!("mods/{ALPHA_FOLDER}/{QOL_CONFIG}");
+    write(&i.root, &format!("{qol}.1.bak"), mixed.as_bytes());
+    write(&i.root, &qol, &qol_migrated_text());
+    assert_eq!(i.preflight(), Err(Refusal::MissingFile(QOL_CONFIG.into())));
+}
+
+#[test]
+fn startup_rewrites_of_other_managed_files_refuse_alpha() {
+    let other = "d2rloader/config/other-plugin.toml";
+    let text = "[rules]\nenabled = true\n";
+    for rewrite in [
+        loader_rewrite(text, "\n").into_bytes(),
+        [QOL_MOVED, text.as_bytes()].concat(),
+    ] {
+        let i = install_plus(&[(other, text.as_bytes())]);
+        let path = format!("mods/{ALPHA_FOLDER}/{other}");
+        write(&i.root, &format!("{path}.1.bak"), text.as_bytes());
+        write(&i.root, &path, &rewrite);
+        assert_eq!(i.preflight(), Err(Refusal::MissingFile(other.into())));
+    }
 }
