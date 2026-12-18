@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { journeyOf } from "../product/journey";
 import { createFixtureApi, SCENES, sceneByKey } from "./fixtures";
 import { FIXTURE_KEYS, selectApi } from "./index";
-import type { LauncherError } from "./types";
 
 const spec = readFileSync("docs/specs/launcher-ui.md", "utf8");
 const table = spec.slice(spec.indexOf("## Journey states"), spec.indexOf("## Motion"));
@@ -26,8 +25,6 @@ describe("fixtures", () => {
       "mod-missing": "repair-needed",
       "recovery-required": "blocked",
       "startup-failed-update": "update",
-      "save-breaking": "update",
-      "save-breaking-skipped": "update",
       "build-unsupported-update": "update",
       unpacking: "downloading",
       checking: "downloading",
@@ -84,17 +81,6 @@ describe("fixture API (#74 bindings)", () => {
     const api = createFixtureApi("running");
     await api.detectGameLocations();
     await expect(api.selectGameLocation(0)).rejects.toMatchObject({ code: "game_running" });
-  });
-
-  it("a save-breaking update needs the acknowledgement", async () => {
-    const api = createFixtureApi("save-breaking");
-    const request = { product_id: "pd2r", kind: "update" as const };
-    const inspection = await api.inspectOperation(request);
-    const refusal = await api.startOperation(request, inspection).catch((e: LauncherError) => e);
-    expect(refusal).toMatchObject({ code: "save_breaking_not_acknowledged" });
-    await api.startOperation({ ...request, acknowledge_save_breaking: true }, inspection);
-    expect((await api.getProductState("pd2r")).running).toBe("update");
-    api.dispose();
   });
 
   it("replays progress and advances one event per tick", async () => {

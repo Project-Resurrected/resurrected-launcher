@@ -137,7 +137,6 @@ export function operationFailureText(error: unknown, short: string): string {
       return "The game couldn't be started. Try again.";
     case "cancelled":
       return "Cancelled.";
-    case "save_breaking_not_acknowledged":
     case "clean_install_consent_required":
       return "That change needs your confirmation first. Try again.";
     default:

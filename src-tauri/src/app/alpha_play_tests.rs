@@ -846,8 +846,6 @@ fn an_interrupted_provisioning_is_recovered_on_the_next_play() {
         release_sha256: pin,
         installed: None,
         earlier: &[],
-        history: &[],
-        acknowledge_save_breaking: false,
         consent_clean_install: false,
     };
     assert!(ops::run(&env, &req).is_err(), "the simulated crash");
@@ -929,8 +927,6 @@ fn a_new_pin_updates_the_installed_alpha_and_recovers_an_interrupted_update() {
         release_sha256: pin,
         installed: Some(&installed),
         earlier: &[],
-        history: &[],
-        acknowledge_save_breaking: false,
         consent_clean_install: false,
     };
     assert!(ops::run(&env, &req).is_err(), "the simulated crash");
@@ -995,8 +991,6 @@ fn a_crash_before_cleaned_up_is_recovered_without_staging_files() {
         release_sha256: pin,
         installed: None,
         earlier: &[],
-        history: &[],
-        acknowledge_save_breaking: false,
         consent_clean_install: false,
     };
     assert!(ops::run(&env, &req).is_err(), "crash before CleanedUp");
@@ -1350,6 +1344,36 @@ impl Rig {
     }
 }
 
+/// #350: a fresh private Standard stage of a release flagged `save_breaking` with
+/// a declared save format, as PD2R 0.9.0 is, installs with no acknowledgement.
+#[test]
+fn a_private_stage_installs_a_release_flagged_save_breaking() {
+    let r = rig();
+    let mut s = stage_standard(&r);
+    let path = s.dir.join("manifest.json");
+    let mut m: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["saves"]["save_breaking"] = serde_json::json!(true);
+    m["saves"]["incompatibility_notice"] = serde_json::json!("Older characters may not load.");
+    m["saves"]["save_format_version"] = serde_json::json!(2);
+    let bytes = serde_json::to_vec_pretty(&m).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    s.pin = sha_hex(&bytes).parse().unwrap();
+    assert!(ReleaseManifest::parse(&bytes)
+        .unwrap()
+        .saves
+        .incompatibility_notice
+        .is_some());
+    r.clean();
+
+    let release = r.stage_private(&s).unwrap();
+    let record = r.standard_record().expect("Standard staged");
+    assert!(record.verified);
+    assert_eq!(
+        (record.release_id, record.manifest_sha256),
+        (release, s.pin)
+    );
+}
+
 #[test]
 fn a_private_stage_installs_standard_that_the_launcher_reads_and_alpha_provisions_from() {
     let r = rig();
@@ -1598,8 +1622,6 @@ fn foreign_interrupted_install(r: &Rig, s: &Staged, d2r: &Path) {
         release_sha256: sha_hex(&bytes).parse().unwrap(),
         installed: None,
         earlier: &[],
-        history: &[],
-        acknowledge_save_breaking: false,
         consent_clean_install: false,
     };
     assert!(ops::run(&env, &req).is_err(), "the simulated crash");

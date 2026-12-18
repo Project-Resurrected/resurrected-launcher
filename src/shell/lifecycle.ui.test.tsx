@@ -140,27 +140,6 @@ describe("state re-reads", () => {
 });
 
 describe("tray requests", () => {
-  it("save_breaking opens the save-breaking dialog on that product", async () => {
-    const { api, user } = mount("save-breaking");
-    await loaded();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    await act(async () => api.emitTrayRequest({ action: "save_breaking", product_id: "pd2r", error: null }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByRole("checkbox")).toBeTruthy();
-    // The modal hides the sidebar from the accessibility tree, so read it from the DOM.
-    expect(document.querySelector(".products [aria-current=page] .item-name")?.textContent).toBe("Project Diablo 2: Resurrected");
-  });
-
-  it("the same request twice opens the dialog twice", async () => {
-    const { api, user } = mount("save-breaking");
-    await loaded();
-    await act(async () => api.emitTrayRequest({ action: "save_breaking", product_id: "pd2r", error: null }));
-    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Not now" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    await act(async () => api.emitTrayRequest({ action: "save_breaking", product_id: "pd2r", error: null }));
-    expect(await screen.findByRole("dialog")).toBeTruthy();
-  });
-
   it("show_what_happened opens the product's Overview with its notice and the refusal", async () => {
     const { api, user } = mount("blocked");
     await loaded();

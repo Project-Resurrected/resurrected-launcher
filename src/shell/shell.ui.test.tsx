@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { ApiContext } from "../api/context";
 import { createFixtureApi, sceneByKey, type FixtureApi } from "../api/fixtures";
-import { resetSaveBreakingAcks } from "../product/saveAck";
 import { ProductPage, seenKey } from "../product/ProductPage";
 import { productById } from "../products";
 import type { NewsState, ProgressEvent } from "../api/types";
@@ -36,7 +35,6 @@ const loaded = () => screen.findByRole("tablist");
 
 beforeEach(() => {
   localStorage.clear();
-  resetSaveBreakingAcks();
 });
 afterEach(() => {
   cleanup();
@@ -713,7 +711,8 @@ describe("product page", () => {
     expect(screen.queryByText(/Can't play/)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Play/ })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Update" }));
-    expect(await screen.findByRole("dialog")).toBeTruthy();
+    await screen.findByRole("progressbar");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("the first launch after an update opens Patch Notes once", async () => {
@@ -825,27 +824,6 @@ describe("menus and dialogs", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(focused()).toBe(locate);
-  });
-
-  it("save-breaking: the acknowledgement checkbox enables Update", async () => {
-    const { api, user } = mount("save-breaking");
-    const dialog = await screen.findByRole("dialog", { name: /can't use your current characters/ });
-    const update = within(dialog).getByRole("button", { name: "Update to 0.5.0" }) as HTMLButtonElement;
-    expect(update.disabled).toBe(true);
-    expect(within(dialog).getByText(/changes the save format/)).toBeTruthy();
-    await user.click(within(dialog).getByRole("checkbox", { name: /I understand/ }));
-    expect(update.disabled).toBe(false);
-    await user.click(update);
-    const start = api.calls.find((c) => c.name === "startOperation")!;
-    expect(start.args[0]).toEqual({ product_id: "pd2r", kind: "update", acknowledge_save_breaking: true });
-  });
-
-  it("save-breaking: Not now starts nothing", async () => {
-    const { api, user } = mount("save-breaking");
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Not now" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(names(api)).not.toContain("startOperation");
   });
 
   it("uninstall: Kept and Not touched, then a short result with Open folder actions and no file lists", async () => {

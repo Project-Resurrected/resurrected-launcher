@@ -14,7 +14,6 @@ Resurrected Launcher installs, updates and starts Diablo II: Resurrected mods. I
 
 - Installs and updates mods, and checks every download against published hashes.
 - Keeps your saves, loot filters and settings. The launcher does not convert saves.
-- Warns you before a save-breaking update and asks you to confirm it.
 - Rolls back a failed or cancelled update.
 - Repair restores missing or damaged mod files.
 - Shows Patch Notes for each release, including the installed release offline.

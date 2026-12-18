@@ -46,7 +46,6 @@ impl Host for NoRoomForMpq {
 fn fresh_skip_release_recover_atomic_swap_and_fall_back() {
     let server = FixtureServer::start();
     let first = mpq_pack_release(PACK_1);
-    let skipped = mpq_pack_release(PACK_2);
     let fourth = mpq_pack_release(PACK_4);
     let fifth = mpq_pack_release(PACK_5);
     let first_m = server.serve_packs(&first);
@@ -75,8 +74,6 @@ fn fresh_skip_release_recover_atomic_swap_and_fall_back() {
         release_sha256: sha256(&release.manifest_json),
         installed,
         earlier: &[],
-        history: std::slice::from_ref(&skipped.manifest),
-        acknowledge_save_breaking: false,
         consent_clean_install: false,
     };
 
@@ -256,11 +253,6 @@ fn release_scale_slot() {
     let mut target = ReleaseManifest::parse(&target_bytes).unwrap();
     let installed_path = std::env::var_os("PD2R_PACK_INSTALLED").map(PathBuf::from);
     let installed = installed_path.map(|p| ReleaseManifest::parse(&fs::read(p).unwrap()).unwrap());
-    let skipped_path = std::env::var_os("PD2R_PACK_SKIPPED").map(PathBuf::from);
-    let history: Vec<_> = skipped_path
-        .into_iter()
-        .map(|p| ReleaseManifest::parse(&fs::read(p).unwrap()).unwrap())
-        .collect();
     let action = var("PD2R_PACK_ACTION");
     if action == "play" {
         let host = SystemGameHost;
@@ -343,8 +335,6 @@ fn release_scale_slot() {
         release_sha256: sha256(&target_bytes),
         installed: installed.as_ref(),
         earlier: &[],
-        history: &history,
-        acknowledge_save_breaking: true,
         consent_clean_install: false,
     };
     let start = Instant::now();

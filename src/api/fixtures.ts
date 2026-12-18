@@ -23,7 +23,7 @@ import type {
 } from "./types";
 
 /** What the UI opens on its own when a scene loads (a dialog, the menu, or an operation). */
-export type SceneOpen = "d2r-choose" | "save-breaking" | "uninstall" | "manage" | "repair" | "clean-install" | "quit";
+export type SceneOpen = "d2r-choose" | "uninstall" | "manage" | "repair" | "clean-install" | "quit";
 
 export interface Scene {
   key: string;
@@ -74,12 +74,6 @@ const NOTES_041 = `TCP/IP co-op join fixes and early Act 1 drop rates.
 
 - Rebalanced early Act 1 drop rates.`;
 
-const NOTES_050 = `New save format for the ladder preview. Read the save-breaking warning before updating.
-
-#### Saves
-
-- Characters use a new save format.`;
-
 const r = (version: string, daysAgo: number, notes: string | null): ReleaseNotes => ({
   release_id: `pd2r-${version}-alpha`,
   display_version: version,
@@ -98,10 +92,9 @@ const installed = (version: string) => ({
   d2r_location: null,
 });
 
-const summary = (version: string, saveBreaking = false) => ({
+const summary = (version: string) => ({
   release_id: `pd2r-${version}-alpha`,
   display_version: version,
-  save_breaking: saveBreaking,
 });
 
 const LOCATION: GameLocation = {
@@ -324,30 +317,6 @@ export const SCENES: readonly Scene[] = [
     notes: NOTES_UPDATE,
   }),
   scene({
-    key: "save-breaking",
-    label: "Save-breaking",
-    state: base({
-      installed: installed("0.4.1"),
-      recommended: summary("0.5.0", true),
-      readiness: { status: "update_available" },
-    }),
-    notes: [r("0.5.0", 1, NOTES_050), r("0.4.1", 21, NOTES_041)],
-    open: "save-breaking",
-  }),
-  scene({
-    // 0.4.1 -> 0.5.1 skips the save-breaking 0.5.0: the target carries no notice of its own (#213).
-    key: "save-breaking-skipped",
-    label: "Save-breaking (skipped release)",
-    state: base({
-      installed: installed("0.4.1"),
-      recommended: summary("0.5.1"),
-      readiness: { status: "update_available" },
-    }),
-    notes: [r("0.5.1", 1, NOTES_050), r("0.4.1", 21, NOTES_041)],
-    open: "save-breaking",
-    inspections: { update: { breaks_saves: true, save_breaking_notice: null } },
-  }),
-  scene({
     key: "blocked",
     label: "Blocked prerequisites",
     state: base({ readiness: { status: "build_unsupported", found: "3.3.1" } }),
@@ -357,11 +326,10 @@ export const SCENES: readonly Scene[] = [
     label: "Unsupported D2R build, update supports it",
     state: base({
       installed: installed("0.4.1"),
-      recommended: summary("0.5.0", true),
+      recommended: summary("0.5.0"),
       readiness: { status: "build_unsupported", found: "3.3.1", update_fixes: true },
     }),
     notes: NOTES_UPDATE,
-    inspections: { update: { breaks_saves: true, save_breaking_notice: null } },
   }),
   scene({
     key: "loader-update",
@@ -617,7 +585,6 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
     const release = state.recommended ?? {
       release_id: state.installed?.release_id ?? "",
       display_version: state.installed?.display_version ?? "",
-      save_breaking: false,
     };
     return {
       product_id: request.product_id,
@@ -631,10 +598,6 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
       backup_only: [],
       settings_reset: [],
       conflicts: [],
-      breaks_saves: release.save_breaking,
-      save_breaking_notice: release.save_breaking
-        ? "alpha 0.5.0 changes the save format. Characters from 0.4.x may not load."
-        : null,
       space_needed: Math.round(3.6 * GB),
       download_bytes: Math.round(1.2 * GB),
       token: `${request.kind}-token`,
@@ -666,9 +629,6 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
     startOperation(request, insp) {
       record("startOperation", request, insp);
       if (insp.token !== `${request.kind}-token`) return refuse("release_changed", "Inspect again.");
-      if (insp.breaks_saves && ["install", "update", "clean_install"].includes(request.kind) && !request.acknowledge_save_breaking) {
-        return refuse("save_breaking_not_acknowledged", "Acknowledge the save-breaking release first.");
-      }
       if (insp.conflicts.length > 0) {
         return refuse("inventory_mismatch", "The product folder has files the launcher did not install.");
       }
