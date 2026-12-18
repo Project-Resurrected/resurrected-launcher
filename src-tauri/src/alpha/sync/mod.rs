@@ -316,7 +316,7 @@ impl AlphaSync {
         self.root.join("staging")
     }
 
-    fn season(&self) -> Result<&str, LauncherError> {
+    pub(crate) fn season(&self) -> Result<&str, LauncherError> {
         self.season.as_deref().ok_or_else(|| {
             err(
                 ErrorCode::AccountUnavailable,

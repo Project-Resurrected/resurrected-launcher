@@ -14,6 +14,7 @@ export const SLOW_CALLS = [
   "signOut",
   "getAlphaAccess",
   "playAlpha",
+  "getAlphaChallenges",
 ] as const satisfies readonly (keyof LauncherApi)[];
 
 /** Dev fixtures only: answers each click-driven call `ms` later, so pending states stay visible. */

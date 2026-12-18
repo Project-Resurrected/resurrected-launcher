@@ -4,6 +4,7 @@
 import type {
   AccountStatus,
   AlphaAccess,
+  AlphaChallengeTrack,
   AlphaLeagueStatus,
   AlphaPublicStandings,
   AlphaSync,
@@ -518,6 +519,21 @@ function leagueStatus({ league, cache, board }: AccountFixture, eligibleNow: boo
   };
 }
 
+/** Illustrative challenge progress for one mode; every label is made up. */
+function challengeTrack(completed: number): AlphaChallengeTrack {
+  return {
+    completed,
+    goals: Array.from({ length: 12 }, (_, i) => ({ label: `Fixture goal ${i + 1}`, value: i < completed ? 1 : 0, target: 1 })),
+    rewards: [3, 6, 9, 12].map((threshold, i) => ({
+      threshold,
+      unlocked: completed >= threshold,
+      title: `Fixture title ${i + 1}`,
+      badge: `fixture-badge-${i + 1}`,
+      cosmetic: `fixture-cosmetic-${i + 1}`,
+    })),
+  };
+}
+
 const refuse = (code: LauncherError["code"], message: string): Promise<never> =>
   Promise.reject({ code, message } satisfies LauncherError);
 
@@ -829,6 +845,19 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
       const game = { pid: 4343, image: "D2R.exe", since: Math.floor(Date.now() / 1000) };
       set({ readiness: { status: "running", since: game.since }, running_game: game, startup_failed: null });
       return Promise.resolve(game);
+    },
+    getAlphaChallenges() {
+      record("getAlphaChallenges");
+      if (sessionLost) endSession();
+      if (league().state === "unavailable") return refuse("account_unavailable", "Alpha League isn't available in this launcher build.");
+      if (account.state !== "signed_in") return refuse("not_signed_in", "Sign in first.");
+      return Promise.resolve({
+        season: FIXTURE_SEASON,
+        build: "pd2r-alpha-fixture",
+        frozen: false,
+        softcore: challengeTrack(4),
+        hardcore: challengeTrack(1),
+      });
     },
     finishSignIn: (ok) => signingIn?.finish(ok),
     setAccess: (next) => {

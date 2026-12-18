@@ -52,6 +52,7 @@ fn main() {
         "cancel_sign_in",
         "sign_out",
         "get_alpha_access",
+        "get_alpha_challenges",
         "get_alpha_league_status",
         "play_alpha",
     ]);

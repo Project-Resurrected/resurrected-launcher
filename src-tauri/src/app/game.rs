@@ -68,6 +68,18 @@ pub trait Desktop: Send + Sync {
     fn set_run_value(&self, value: Option<&str>) -> io::Result<()>;
 }
 
+/// Only an `https://` URL with no NUL reaches the shell; every caller passes one.
+fn https_link(url: &str) -> io::Result<()> {
+    if url.starts_with("https://") && !url.contains('\0') {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected an https URL",
+        ))
+    }
+}
+
 fn explorer() -> std::process::Command {
     let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     std::process::Command::new(Path::new(&windows).join("explorer.exe"))
@@ -90,8 +102,37 @@ impl Desktop for SystemDesktop {
     }
 
     fn open_link(&self, url: &str) -> io::Result<()> {
-        // explorer.exe hands an https URL to the default browser; no shell parses it.
-        explorer().arg(url).spawn().map(drop)
+        https_link(url)?;
+        // The registered https handler, not explorer.exe: Explorer can take a long
+        // OAuth URL for a folder. "open" with no parameters: nothing else is parsed.
+        #[cfg(windows)]
+        {
+            #[link(name = "shell32")]
+            extern "system" {
+                fn ShellExecuteW(
+                    hwnd: isize,
+                    verb: *const u16,
+                    file: *const u16,
+                    parameters: *const u16,
+                    directory: *const u16,
+                    show: i32,
+                ) -> isize;
+            }
+            let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+            let (verb, target) = (wide("open"), wide(url));
+            let null = std::ptr::null();
+            // SAFETY: both strings are NUL-terminated and outlive the call. 1 = SW_SHOWNORMAL.
+            let result = unsafe { ShellExecuteW(0, verb.as_ptr(), target.as_ptr(), null, null, 1) };
+            // Per the API, a value above 32 is success.
+            if result <= 32 {
+                return Err(io::Error::other(format!(
+                    "could not open the default browser ({result})"
+                )));
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
     }
 
     fn open_folder(&self, dir: &Path) -> io::Result<()> {
@@ -195,6 +236,22 @@ impl CatalogState {
 mod catalog_state_tests {
     use super::*;
     use crate::contract::ErrorCode;
+
+    #[test]
+    fn only_https_links_without_nul_reach_the_shell() {
+        assert!(https_link("https://discord.com/oauth2/authorize?client_id=1&state=s").is_ok());
+        for bad in [
+            "http://discord.com/",
+            "HTTPS://discord.com/",
+            "file:///C:/Windows",
+            "C:\\Windows",
+            "",
+            "https://discord.com/\0x",
+        ] {
+            let e = https_link(bad).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+    }
 
     #[test]
     fn a_failed_product_reads_failed_with_its_own_error_and_the_others_refreshed() {

@@ -123,6 +123,7 @@ pub fn invoke_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync 
         account::cancel_sign_in,
         account::sign_out,
         alpha::get_alpha_access,
+        alpha::get_alpha_challenges,
         alpha::get_alpha_league_status,
         alpha::play_alpha
     ]
@@ -357,6 +358,7 @@ mod tests {
         "cancel_sign_in",
         "sign_out",
         "get_alpha_access",
+        "get_alpha_challenges",
         "get_alpha_league_status",
         "play_alpha",
     ];
