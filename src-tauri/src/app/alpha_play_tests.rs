@@ -169,6 +169,11 @@ struct Rig {
 }
 
 fn rig() -> Rig {
+    rig_with(Downloader::new())
+}
+
+/// [`rig`] whose launcher downloads with `downloader`.
+fn rig_with(downloader: Downloader) -> Rig {
     let Install {
         _dir,
         _state_dir,
@@ -191,7 +196,7 @@ fn rig() -> Rig {
     let mut launcher = Launcher::new(
         state,
         Box::new(Installed(vec![alpha, standard])),
-        Downloader::new(),
+        downloader,
         SevenZip::bundled(&seven_zip).unwrap(),
         Box::new(SystemHost),
         Box::new(host.clone()),
@@ -731,7 +736,7 @@ fn first_alpha_play_provisions_from_standard_only_and_never_reinstalls() {
 }
 
 #[test]
-fn an_unpinned_build_never_provisions() {
+fn an_unpinned_build_without_a_cached_standard_manifest_provisions_nothing() {
     let r = rig();
     let standard = r.standard();
     locked(&r.launcher.state)
@@ -2013,5 +2018,345 @@ fn an_account_change_during_the_challenges_request_returns_nothing() {
         release.send(()).unwrap();
         let e = fetch.join().unwrap().unwrap_err();
         assert_eq!(e.code, ErrorCode::NotSignedIn, "switch: {switch}");
+    }
+}
+
+// ---- #354: release builds provision Alpha from the verified Standard ----
+
+/// The rig's Standard files as a schema-4 release `version` in packs `config`
+/// (`d2rloader/config/`) and `core`, written to `dir`: its manifest bytes and
+/// each pack's file.
+fn standard_release(
+    dir: &Path,
+    version: &str,
+    payload: &BTreeMap<String, Vec<u8>>,
+) -> (Vec<u8>, Vec<PathBuf>) {
+    use crate::alpha::STANDARD_FOLDER;
+    let base = crate::alpha::tests::staged_manifest_of(STANDARD_FOLDER, 1, &"1".repeat(64));
+    let mut doc: serde_json::Value = serde_json::from_slice(&base).unwrap();
+    let ownership = |p: &str| {
+        (doc["files"].as_array().unwrap().iter())
+            .find(|f| f["path"] == p)
+            .map_or("managed".to_owned(), |f| {
+                f["ownership"].as_str().unwrap().to_owned()
+            })
+    };
+    let group = |p: &str| usize::from(!p.starts_with("d2rloader/config/"));
+    let files: Vec<_> = (payload.iter())
+        .map(|(p, b)| {
+            serde_json::json!({ "path": p, "size": b.len(), "sha256": sha_hex(b),
+                "ownership": ownership(p), "pack": group(p) })
+        })
+        .collect();
+    let exe = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/7zip/7za.exe");
+    let mut packs = Vec::new();
+    let mut packs_json = Vec::new();
+    for (i, name) in ["config", "core"].into_iter().enumerate() {
+        let members: Vec<_> = payload.iter().filter(|(p, _)| group(p) == i).collect();
+        let tree = dir.join(format!("{version}-{name}"));
+        for (p, b) in &members {
+            let to = tree.join(STANDARD_FOLDER).join(p);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::write(to, b).unwrap();
+        }
+        let file = dir.join(format!("{version}-{name}.7z"));
+        let ok = std::process::Command::new(&exe)
+            .current_dir(&tree)
+            .args(["a", "-t7z", "-bso0", "-bsp0"])
+            .arg(&file)
+            .arg(STANDARD_FOLDER)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "7-Zip packed the fixture");
+        let mut lines: Vec<_> = (members.iter())
+            .map(|(p, b)| format!("{p}\t{}\t{}\n", b.len(), sha_hex(b)))
+            .collect();
+        lines.sort();
+        let cid = sha_hex(format!("d2r-pack-content-v1\n{}", lines.concat()).as_bytes());
+        let bytes = fs::read(&file).unwrap();
+        packs_json.push(serde_json::json!({
+            "name": name,
+            "content_id": cid,
+            "archive": {
+                "url": format!("https://fixture.invalid/pd2r/{version}/pack-{cid}.7z"),
+                "format": "7z",
+                "size": bytes.len(),
+                "sha256": sha_hex(&bytes),
+                "file_count": members.len(),
+                "total_size": members.iter().map(|(_, b)| b.len()).sum::<usize>(),
+            }
+        }));
+        packs.push(file);
+    }
+    doc["schema_version"] = serde_json::json!(4);
+    doc["release_id"] = serde_json::json!(format!("pd2r-{version}"));
+    doc["display_version"] = serde_json::json!(version);
+    doc.as_object_mut().unwrap().remove("archive");
+    doc["packs"] = serde_json::json!(packs_json);
+    doc["files"] = serde_json::json!(files);
+    let bytes = serde_json::to_vec_pretty(&doc).unwrap();
+    ReleaseManifest::parse(&bytes).unwrap();
+    (bytes, packs)
+}
+
+/// A release build's rig: no Alpha, and the rig's Standard files reinstalled as
+/// the schema-4 Standard `0.8.1` through the ordinary transaction (packed when
+/// `packed`), its manifest cached as the catalog would. Then a player plugin.
+struct Regular {
+    r: Rig,
+    dir: tempfile::TempDir,
+    payload: BTreeMap<String, Vec<u8>>,
+}
+
+impl Regular {
+    fn new(packed: bool) -> Self {
+        Self::with(packed, Downloader::new())
+    }
+
+    fn with(packed: bool, downloader: Downloader) -> Self {
+        let r = rig_with(downloader);
+        let mods = r.root.join("mods");
+        fs::remove_file(mods.join("PD2Resurrected/d2rloader/plugins/player.dll")).unwrap();
+        let std_root = mods.join("PD2Resurrected");
+        let mut payload: BTreeMap<String, Vec<u8>> = (tree(&std_root).into_iter())
+            .map(|(p, b)| {
+                let rel = p.strip_prefix(&std_root).unwrap();
+                (rel.to_string_lossy().replace('\\', "/"), b)
+            })
+            .collect();
+        if packed {
+            payload.insert("d2rloader/packed-mpq-v1.txt".into(), b"supported".to_vec());
+        }
+        fs::remove_dir_all(mods.join("PD2Resurrected")).unwrap();
+        fs::remove_dir_all(mods.join(ALPHA_FOLDER_NAME)).unwrap();
+        {
+            let mut state = locked(&r.launcher.state).unwrap();
+            state
+                .remove_installed(&ProductId(ALPHA_PRODUCT.into()))
+                .unwrap();
+            state
+                .remove_installed(&ProductId(STANDARD_PRODUCT.into()))
+                .unwrap();
+        }
+        let g = Self {
+            r,
+            dir: tempfile::tempdir().unwrap(),
+            payload,
+        };
+        g.standard("0.8.1", None);
+        fs::write(
+            mods.join("PD2Resurrected/d2rloader/plugins/player.dll"),
+            b"optional",
+        )
+        .unwrap();
+        g
+    }
+
+    /// Installs (or, from `from`, updates to) Standard `version` of the payload,
+    /// from its packs placed in the pack cache: nothing is downloaded. Returns
+    /// its manifest bytes.
+    fn standard(&self, version: &str, from: Option<&ReleaseManifest>) -> Vec<u8> {
+        use crate::contract::{NoFaults, OperationKind};
+        use crate::install::ops::{self, Env};
+        use crate::install::paths::{cached_pack, pack_cache};
+        use crate::install::plan::Request;
+        let (bytes, files) = standard_release(self.dir.path(), version, &self.payload);
+        let manifest = ReleaseManifest::parse(&bytes).unwrap();
+        let cache = pack_cache(&self.r.root.join("mods/PD2Resurrected"));
+        fs::create_dir_all(&cache).unwrap();
+        for (p, f) in manifest.packs.iter().zip(&files) {
+            fs::copy(f, cached_pack(&cache, &p.archive)).unwrap();
+        }
+        let sha: Sha256Digest = sha_hex(&bytes).parse().unwrap();
+        let cancel = AtomicBool::new(false);
+        let local = Downloader::local(self.dir.path().join("nothing"));
+        let env = Env {
+            downloader: &local,
+            seven_zip: &self.r.launcher.seven_zip,
+            state: &self.r.launcher.state,
+            host: &SystemHost,
+            injector: &NoFaults,
+            cancel: &cancel,
+        };
+        let report = ops::run(
+            &env,
+            &Request {
+                kind: if from.is_some() {
+                    OperationKind::Update
+                } else {
+                    OperationKind::Install
+                },
+                d2r: &self.r.root,
+                release: &manifest,
+                release_sha256: sha,
+                installed: from,
+                earlier: &[],
+                consent_clean_install: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(report.downloaded_bytes, 0);
+        locked(&self.r.launcher.state)
+            .unwrap()
+            .put_cached(
+                &crate::catalog::manifest_identity(&manifest.product_id, &manifest.release_id),
+                &bytes,
+            )
+            .unwrap();
+        bytes
+    }
+
+    /// The Alpha release derived from the installed Standard, which the league
+    /// then confirms.
+    fn derived(&self) -> (ReleaseManifest, Sha256Digest) {
+        let (m, _, pin, _) = self.r.launcher.derived_alpha().unwrap();
+        self.r.world.league.lock().unwrap().build = Some(m.release_id.clone());
+        (m, pin)
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(self.r._install.1.path().join("launcher.log")).unwrap_or_default()
+    }
+
+    /// Play provisions the derived Alpha with `downloaded` bytes fetched and
+    /// launches, Standard untouched; returns the record.
+    fn provisions(&self, downloaded: u64) -> InstalledRelease {
+        let (m, pin) = self.derived();
+        let standard = self.r.standard();
+        self.r.play().unwrap();
+        let record = self.r.alpha_record().expect("Alpha provisioned");
+        assert!(record.verified);
+        assert_eq!(
+            (&record.release_id, record.manifest_sha256),
+            (&m.release_id, pin)
+        );
+        assert_eq!(self.r.standard(), standard, "Standard untouched");
+        let log = self.log();
+        let line = log.lines().rfind(|l| l.contains("alpha install:")).unwrap();
+        assert!(
+            line.contains(&format!("release={} ", m.release_id))
+                && line.ends_with(&format!("source=standard downloaded_bytes={downloaded}")),
+            "{line}"
+        );
+        let alpha = self.r.root.join("mods").join(ALPHA_FOLDER_NAME);
+        assert!(!alpha.join("d2rloader/plugins/player.dll").exists());
+        self.r.end_game();
+        record
+    }
+}
+
+#[test]
+fn a_release_build_provisions_alpha_from_a_loose_standard_without_a_download() {
+    let g = Regular::new(false);
+    let record = g.provisions(0);
+    assert!(record.packed_archive.is_none());
+    // Repeated Play reinstalls nothing.
+    g.r.play().unwrap();
+    assert_eq!(g.r.alpha_record(), Some(record));
+    assert_eq!(g.log().matches("alpha install:").count(), 1);
+    g.r.end_game();
+}
+
+#[cfg(feature = "packed-mpq")]
+#[test]
+fn a_release_build_provisions_alpha_from_a_packed_standard_without_a_download() {
+    let g = Regular::new(true);
+    assert!(g
+        .r
+        .root
+        .join("mods/PD2Resurrected/PD2Resurrected.mpq")
+        .is_file());
+    let record = g.provisions(0);
+    assert!(record.packed_archive.is_some());
+    assert!(g.r.root.join("mods/PD2RLeague/PD2RLeague.mpq").is_file());
+}
+
+#[test]
+fn an_edited_standard_file_fetches_only_its_pack() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_pack = dir.path().join("config.7z");
+    let g = Regular::with(false, Downloader::local(config_pack.clone()));
+    let config = "d2rloader/config/d2rloader.toml";
+    let path = g.r.root.join("mods/PD2Resurrected").join(config);
+    fs::write(&path, b"# player edit\n").unwrap();
+    let (m, _) = g.derived();
+    // Only `config` can be fetched: the local source is that pack alone.
+    let config_file = g.dir.path().join("0.8.1-config.7z");
+    fs::copy(&config_file, &config_pack).unwrap();
+    g.provisions(m.packs[0].archive.size);
+    assert_eq!(
+        fs::read(g.r.root.join("mods/PD2RLeague").join(config)).unwrap(),
+        g.payload[config]
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"# player edit\n");
+}
+
+#[test]
+fn alpha_follows_a_standard_update_through_the_seeded_update() {
+    follows_a_standard_update(false);
+}
+
+#[cfg(feature = "packed-mpq")]
+#[test]
+fn a_packed_alpha_follows_a_standard_update_through_the_seeded_update() {
+    follows_a_standard_update(true);
+}
+
+fn follows_a_standard_update(packed: bool) {
+    let mut g = Regular::new(packed);
+    let first = g.provisions(0);
+    let old = ReleaseManifest::parse(&g.standard_bytes()).unwrap();
+    g.payload
+        .insert("d2rloader/patches/fix.json".into(), b"{\"v\":2}".to_vec());
+    g.standard("0.8.2", Some(&old));
+    let record = g.provisions(0);
+    assert_eq!(record.release_id, "pd2r-alpha-0.8.2");
+    assert_eq!(record.packed_archive.is_some(), packed);
+    assert!(g
+        .log()
+        .contains("release=pd2r-alpha-0.8.2 kind=Update source=standard"));
+    assert_ne!(record.manifest_sha256, first.manifest_sha256);
+    assert_eq!(
+        fs::read(g.r.root.join("mods/PD2RLeague/d2rloader/patches/fix.json")).unwrap(),
+        b"{\"v\":2}"
+    );
+}
+
+#[test]
+fn a_release_build_refuses_another_build_or_season_before_any_write() {
+    let g = Regular::new(false);
+    let standard = g.r.standard();
+    g.derived();
+    g.r.world.league.lock().unwrap().build = Some("pd2r-alpha-0.0.1".into());
+    let err = g.r.play().unwrap_err();
+    assert_eq!(err.code, ErrorCode::GameBuildUnsupported, "{err:?}");
+    g.r.untouched(&standard);
+
+    g.derived();
+    let other = Arc::new(g.r.world.sync_for("s2"));
+    let err =
+        g.r.launcher
+            .play_alpha(g.r.app.handle(), &g.r.account, &other)
+            .unwrap_err();
+    assert_eq!(err.code, ErrorCode::GameBuildUnsupported, "{err:?}");
+    g.r.untouched(&standard);
+}
+
+impl Regular {
+    /// The installed Standard's cached manifest bytes.
+    fn standard_bytes(&self) -> Vec<u8> {
+        let mut state = locked(&self.r.launcher.state).unwrap();
+        let r = state
+            .installed_release(&ProductId(STANDARD_PRODUCT.into()))
+            .cloned()
+            .unwrap();
+        state
+            .cached(&crate::catalog::manifest_identity(
+                &r.product_id,
+                &r.release_id,
+            ))
+            .unwrap()
+            .bytes
     }
 }

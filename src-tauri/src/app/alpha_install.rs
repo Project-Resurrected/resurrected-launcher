@@ -1,9 +1,12 @@
-//! First eligible Alpha Play provisions (or, on a new distinct pin, updates) the
-//! hidden `pd2r-alpha` profile (#338) from private staging inputs in the
-//! launcher's own data, with the ordinary install transaction. Builds without a
-//! pinned manifest hash provision nothing. A current record with a pending
-//! journal recovers on authorized Play from its trusted cached manifest without
-//! staging inputs.
+//! First eligible Alpha Play provisions (or, on a new release, updates) the
+//! hidden `pd2r-alpha` profile with the ordinary install transaction. A build
+//! pinning a staged manifest hash (#338) installs from private staging inputs
+//! in the launcher's own data. Every other build (#354) derives the release from
+//! the verified Standard installation's trusted cached manifest
+//! ([`alpha::derive_manifest`]), takes Standard's matching files and downloads
+//! only the Standard packs holding the rest ([`ops::run_seeded`]). A current
+//! record with a pending journal recovers on authorized Play from its trusted
+//! cached manifest without staging inputs.
 
 use std::fs;
 use std::io::Read;
@@ -97,7 +100,38 @@ pub(super) fn read_manifest(path: &Path, pin: &Sha256Digest) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
+/// The SHA-256 identity of manifest bytes.
+fn digest(bytes: &[u8]) -> Sha256Digest {
+    Sha256Digest::from_bytes(Sha256::digest(bytes).into()).expect("a real SHA-256 is never zero")
+}
+
 impl Launcher {
+    /// The Alpha release of the verified Standard installed at the selected D2R
+    /// folder (#354): its manifest, bytes and their SHA-256, then Standard's own
+    /// manifest. Derived from the bytes State cached for that Standard record and
+    /// still hashing to it, so its packs are always Standard's real ones.
+    pub(super) fn derived_alpha(
+        &self,
+    ) -> Result<(ReleaseManifest, Vec<u8>, Sha256Digest, ReleaseManifest), LauncherError> {
+        let cached = {
+            let mut state = locked(&self.state)?;
+            let d2r = self.d2r_root(&state)?;
+            let record = state
+                .installed_release(&ProductId(STANDARD_PRODUCT.to_owned()))
+                .filter(|r| r.verified && r.is_at(&d2r))
+                .cloned()
+                .ok_or_else(|| not_installed("Standard is not installed here"))?;
+            state
+                .cached(&manifest_identity(&record.product_id, &record.release_id))
+                .filter(|c| c.sha256 == record.manifest_sha256)
+                .ok_or_else(|| not_installed("Standard's release manifest is not cached"))?
+        };
+        let standard = ReleaseManifest::parse(&cached.bytes)?;
+        let (alpha, bytes) = alpha::derive_manifest(&cached.bytes).map_err(refused)?;
+        let pin = digest(&bytes);
+        Ok((alpha, bytes, pin, standard))
+    }
+
     /// Reserves the hidden Alpha product under the app operation lock while no
     /// other operation or recovery runs, blocking location changes and Standard
     /// operations until the returned [`Reservation`] drops.
@@ -241,7 +275,8 @@ impl Launcher {
     }
 
     /// Installs `pd2r-alpha` beside the verified Standard when it has no record,
-    /// or updates it when its record is not the pinned distinct release. Before
+    /// or updates it when its record is not the wanted distinct release: the
+    /// staged one `pin` names, or with no pin the one derived from Standard. Before
     /// any write: the pinned manifest, the matching Standard release, the Alpha
     /// game build and the account's eligibility for that release. Then, under
     /// the operation reservation with no other operation or game running, all
@@ -256,12 +291,19 @@ impl Launcher {
         account_id: &str,
     ) -> Result<(), LauncherError> {
         let product = ProductId(ALPHA_PRODUCT.to_owned());
-        let Some(pin) = pin else {
-            return Err(not_installed("this build provisions nothing"));
-        };
         let staging = sync.staging_dir();
-        let bytes = read_manifest(&staging.join(STAGED_MANIFEST), &pin)?;
-        let manifest = ReleaseManifest::parse(&bytes)?;
+        // `standard` is set when derived: seed from it and download its packs.
+        let (manifest, bytes, pin, standard) = match pin {
+            Some(pin) => {
+                let bytes = read_manifest(&staging.join(STAGED_MANIFEST), &pin)?;
+                (ReleaseManifest::parse(&bytes)?, bytes, pin, None)
+            }
+            None => {
+                let (m, bytes, pin, standard) = self.derived_alpha()?;
+                (m, bytes, pin, Some(standard))
+            }
+        };
+        let staged = standard.is_none();
         if manifest.product_id != product {
             return Err(refused(Refusal::NotAlphaRelease(
                 "not an Alpha manifest".into(),
@@ -275,7 +317,7 @@ impl Launcher {
             let mut state = locked(&self.state)?;
             check_immutable_release(&mut state, &product, &manifest.release_id, &pin)?;
             drop(state);
-            if !fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file()) {
+            if staged && !fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file()) {
                 return Err(not_installed("no staged archive"));
             }
         }
@@ -340,7 +382,7 @@ impl Launcher {
             }
         };
 
-        if !fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file()) {
+        if staged && !fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file()) {
             return Err(not_installed("no staged archive"));
         }
         // Readiness and preflight read the installed manifest from the cache.
@@ -355,23 +397,37 @@ impl Launcher {
             }
         }
 
-        let downloader = Downloader::local(archive);
+        let seed = match &standard {
+            Some(standard) => Some(
+                alpha::seed(&self.state, &d2r, standard)?
+                    .ok_or_else(|| not_installed("Standard is not installed here"))?,
+            ),
+            None => None,
+        };
+        let local;
+        let downloader = if staged {
+            local = Downloader::local(archive);
+            &local
+        } else {
+            &self.downloader
+        };
+        let kind = if installed.is_some() {
+            OperationKind::Update
+        } else {
+            OperationKind::Install
+        };
         let env = Env {
-            downloader: &downloader,
+            downloader,
             seven_zip: &self.seven_zip,
             state: &self.state,
             host: &host,
             injector: &NoFaults,
             cancel: &cancel,
         };
-        ops::run(
+        let report = ops::run_seeded(
             &env,
             &Request {
-                kind: if installed.is_some() {
-                    OperationKind::Update
-                } else {
-                    OperationKind::Install
-                },
+                kind,
                 d2r: &d2r,
                 release: &manifest,
                 release_sha256: pin,
@@ -379,7 +435,14 @@ impl Launcher {
                 earlier: &[],
                 consent_clean_install: false,
             },
-        )
-        .map(drop)
+            seed.as_ref(),
+        )?;
+        self.log(&format!(
+            "alpha install: release={} kind={kind:?} source={} downloaded_bytes={}",
+            manifest.release_id,
+            if staged { "staged" } else { "standard" },
+            report.downloaded_bytes
+        ));
+        Ok(())
     }
 }

@@ -41,6 +41,17 @@ Both secrets live in the GitHub **environment** `launcher-release`, not in repos
 
 No other secret is needed. `GITHUB_TOKEN` is read-only everywhere except `draft-release`, which gets `contents: write` and nothing else. The **public** key is not a secret: it is committed in `tauri.conf.json` as `plugins.updater.pubkey` (#88), and a test pins it to the key posted on #86.
 
+## Alpha League variables (#354)
+
+Two **variables**, not secrets, turn on Alpha League in a release build. Set them under Settings → Secrets and variables → Actions → Variables (repository or `launcher-release` environment). Only the `build` step reads them, and it compiles them in only when both are non-empty; with either unset the launcher ships with Alpha inert. Never put a private or staging endpoint here.
+
+| Variable | Value |
+| --- | --- |
+| `PROJECT_ACCOUNT_URL` | The public HTTPS base URL of the account service. |
+| `PROJECT_ALPHA_SEASON` | The one Alpha season this build joins, as the service names it. |
+
+A release build provisions Alpha from the verified Standard install it finds on the player's machine (see `docs/specs/alpha-sync.md`). `PROJECT_ALPHA_MANIFEST_SHA256` is for local staging builds only; never set it in this workflow.
+
 Environment settings:
 - Required reviewer: the owner.
 - Deployment branches and tags: tags matching `launcher-v*` only. A manual run must then select a `launcher-v*` tag as its ref, or the job is refused.

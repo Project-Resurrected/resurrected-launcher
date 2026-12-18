@@ -118,13 +118,25 @@ jobs:
       # bundle.createUpdaterArtifacts, so the build writes the .sig.
       # VITE_SELF_UPDATE=1 for every build (#157). Gate builds only: the gate config
       # merged over tauri.conf.json (endpoint only; the key stays).
+      # Alpha League (#354): the non-secret repository variables PROJECT_ACCOUNT_URL
+      # and PROJECT_ALPHA_SEASON are compiled in only when both are set; otherwise
+      # neither is exported and Alpha stays inert.
       - name: Build the signed NSIS installer
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           GATE: ${{ steps.version.outputs.gate }}
           VITE_SELF_UPDATE: '1'
+          ACCOUNT_URL: ${{ vars.PROJECT_ACCOUNT_URL }}
+          ALPHA_SEASON: ${{ vars.PROJECT_ALPHA_SEASON }}
         run: |
+          if ($env:ACCOUNT_URL -and $env:ALPHA_SEASON) {
+            $env:PROJECT_ACCOUNT_URL = $env:ACCOUNT_URL
+            $env:PROJECT_ALPHA_SEASON = $env:ALPHA_SEASON
+            Write-Output "Alpha League: season $env:ALPHA_SEASON"
+          } else {
+            Write-Output "Alpha League: inert (variables not set)"
+          }
           if ($env:GATE -eq 'true') {
             npx tauri build --ci --config "$env:GITHUB_WORKSPACE/src-tauri/gate/tauri.gate.conf.json"
           } else {
