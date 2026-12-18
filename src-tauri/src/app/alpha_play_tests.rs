@@ -33,6 +33,8 @@ type Spawned = (PathBuf, Vec<String>, Vec<(String, String)>);
 struct Host {
     processes: Arc<Mutex<Vec<RunningGame>>>,
     spawned: Arc<Mutex<Vec<Spawned>>>,
+    /// Every spawn fails, as if the loader could not start.
+    fail_spawn: Arc<AtomicBool>,
 }
 
 impl crate::game::GameHost for Host {
@@ -50,8 +52,9 @@ impl crate::game::GameHost for Host {
         };
         Ok(file.is_file().then(|| version.to_owned()))
     }
-    fn spawn(&self, _: &Path, _: &[String], _: &Path) -> io::Result<u32> {
-        panic!("an Alpha game never starts without its run id")
+    /// Standard Play; an Alpha spawn without its run id fails the env checks.
+    fn spawn(&self, exe: &Path, args: &[String], dir: &Path) -> io::Result<u32> {
+        self.spawn_env(exe, args, dir, &[])
     }
     fn spawn_env(
         &self,
@@ -60,6 +63,9 @@ impl crate::game::GameHost for Host {
         _: &Path,
         env: &[(String, String)],
     ) -> io::Result<u32> {
+        if self.fail_spawn.load(Ordering::SeqCst) {
+            return Err(io::Error::other("the loader could not start"));
+        }
         self.spawned
             .lock()
             .unwrap()
@@ -1748,6 +1754,146 @@ fn the_same_departure_survives_old_bytes_and_an_incomplete_pair() {
     wait_until("second exit", || {
         r.launcher.exit_watches.load(Ordering::SeqCst) == 0
     });
+}
+
+/// #353: global plugins and patches, set aside for each Alpha game.
+const GLOBAL_EXTENSIONS: [(&str, &[u8]); 2] = [
+    ("d2rloader/plugins/overlay.dll", b"player plugin"),
+    ("d2rloader/patches/tweak.json", b"{\"player\": 1}"),
+];
+
+impl Rig {
+    /// Adds the player's global extensions; returns the `d2rloader` folder.
+    fn add_global_extensions(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        for (rel, bytes) in GLOBAL_EXTENSIONS {
+            fs::create_dir_all(self.root.join(rel).parent().unwrap()).unwrap();
+            fs::write(self.root.join(rel), bytes).unwrap();
+        }
+        self.loader()
+    }
+    fn loader(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        snapshot(&self.root.join("d2rloader"))
+    }
+    fn held(&self) -> bool {
+        crate::alpha::held::pending(&self.root)
+    }
+    fn play_standard(&self) -> Result<RunningGame, LauncherError> {
+        self.launcher
+            .play(self.app.handle(), &ProductId(STANDARD_PRODUCT.into()))
+    }
+}
+
+#[test]
+fn alpha_play_sets_global_extensions_aside_for_the_game_and_puts_them_back() {
+    let r = rig();
+    let standard = r.standard();
+    let before = r.add_global_extensions();
+    r.play().unwrap();
+    assert!(r.held());
+    // The loader finds no global extension while Alpha runs.
+    for (rel, bytes) in GLOBAL_EXTENSIONS {
+        assert!(!r.root.join(rel).exists(), "{rel}");
+        let held = rel.replace("d2rloader/", "d2rloader/pd2r-league-held/");
+        assert_eq!(fs::read(r.root.join(held)).unwrap(), bytes);
+    }
+    assert_eq!(r.host.spawned.lock().unwrap().len(), 1);
+    r.end_game();
+    assert!(!r.held());
+    assert_eq!(r.loader(), before, "put back byte for byte");
+    assert_eq!(r.standard(), standard, "Standard untouched");
+}
+
+#[test]
+fn a_failed_launch_after_holding_puts_global_extensions_back() {
+    let r = rig();
+    let before = r.add_global_extensions();
+    r.host.fail_spawn.store(true, Ordering::SeqCst);
+    assert!(r.play().is_err());
+    assert!(!r.held());
+    assert_eq!(r.loader(), before);
+    assert!(r.host.spawned.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_running_game_refuses_alpha_before_setting_anything_aside() {
+    let r = rig();
+    let before = r.add_global_extensions();
+    r.host.processes.lock().unwrap().push(RunningGame {
+        pid: 7,
+        image: r.root.join("D2R.exe"),
+        since: 1,
+    });
+    assert_eq!(r.play().unwrap_err().code, ErrorCode::GameRunning);
+    assert_eq!(r.loader(), before);
+}
+
+/// A crash or quit with extensions set aside: the next start, background retry,
+/// Standard Play or Alpha Play puts them back first.
+#[test]
+fn extensions_left_aside_are_put_back_on_every_path() {
+    for path in ["startup", "background", "standard", "alpha"] {
+        let r = rig();
+        let standard = r.standard();
+        let before = r.add_global_extensions();
+        crate::alpha::held::hold(&r.root).unwrap();
+        assert!(r.held(), "{path}");
+        match path {
+            "startup" => r.launcher.restore_held_at_start(&r.root),
+            "background" => {
+                r.launcher
+                    .run_alpha_sync(Arc::clone(&r.account), Arc::clone(&r.sync));
+                wait_until("the background restore", || !r.held());
+            }
+            "standard" => {
+                r.play_standard().unwrap();
+                assert_eq!(r.host.spawned.lock().unwrap()[0].2, Vec::new());
+            }
+            _ => {
+                r.play().unwrap();
+                assert!(r.held(), "held again for this game");
+                r.end_game();
+            }
+        }
+        assert!(!r.held(), "{path}");
+        assert_eq!(r.loader(), before, "{path}");
+        assert_eq!(r.standard().1, standard.1, "{path}");
+    }
+}
+
+#[test]
+fn a_collision_refuses_standard_and_alpha_play_and_keeps_both_files() {
+    let r = rig();
+    r.add_global_extensions();
+    crate::alpha::held::hold(&r.root).unwrap();
+    fs::write(r.root.join(GLOBAL_EXTENSIONS[0].0), b"reinstalled").unwrap();
+    let after = r.loader();
+    assert_eq!(
+        r.play_standard().unwrap_err().code,
+        ErrorCode::RecoveryRequired
+    );
+    assert_eq!(r.play().unwrap_err().code, ErrorCode::RecoveryRequired);
+    r.launcher.restore_held_at_start(&r.root);
+    assert_eq!(r.loader(), after, "both files kept");
+    assert!(r.held());
+    assert!(r.host.spawned.lock().unwrap().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_locked_global_plugin_refuses_alpha_and_moves_nothing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let r = rig();
+    let before = r.add_global_extensions();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(r.root.join(GLOBAL_EXTENSIONS[0].0))
+        .unwrap();
+    assert_eq!(r.play().unwrap_err().code, ErrorCode::RecoveryRequired);
+    drop(lock);
+    assert!(!r.held());
+    assert_eq!(r.loader(), before);
+    assert!(r.host.spawned.lock().unwrap().is_empty());
 }
 
 /// A challenges body with `goals` goals and `rewards` rewards per mode.

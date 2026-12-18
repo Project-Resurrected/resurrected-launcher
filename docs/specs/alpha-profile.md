@@ -2,7 +2,7 @@
 
 Status: native interface implemented ([#326](https://github.com/synpoox/resurrected-launcher/issues/326), `src-tauri/src/alpha/`); Play integration is [#328](https://github.com/synpoox/resurrected-launcher/issues/328) and [#329](https://github.com/synpoox/resurrected-launcher/issues/329). Game build stamp, sync and launch: [alpha-sync.md](alpha-sync.md). Decision: [ADR 0005](../adr/0005-alpha-league-loads-only-release-extensions.md).
 
-Alpha League runs from its own mod folder, `mods/PD2RLeague`, on the same D2R installation as Standard's `mods/PD2Resurrected`. Nothing here adds a second installation, reads or writes anything outside the game folder, or starts a process, and the loader's global configuration is edited only to remove Alpha's own trust entry ([below](#alpha-trust-entry)). Every check fails closed: a file or setting that is missing where required, unreadable, malformed or ambiguous refuses Alpha. Standard's readiness and Play are unchanged.
+Alpha League runs from its own mod folder, `mods/PD2RLeague`, on the same D2R installation as Standard's `mods/PD2Resurrected`. Nothing here adds a second installation, reads or writes anything outside the game folder, or starts a process; the loader's global configuration is edited only to remove Alpha's own trust entry ([below](#alpha-trust-entry)), and global plugins and patches move only to be [held for an Alpha game](#global-extensions-held-for-alpha). Every check fails closed: a file or setting that is missing where required, unreadable, malformed or ambiguous refuses Alpha. Standard's readiness and Play are unchanged.
 
 ## Interface
 
@@ -25,7 +25,7 @@ Alpha is the Standard release's build under a separate product: the same `displa
    - `[d2rloader.advanced] allow_mod_extensions = false` or `ask_before_mod_extensions = false`: refused, as the loader would not load or not check Alpha's files.
    - `trusted_mods` naming `PD2RLeague` (ignoring case and trailing dots and spaces) or holding `*` or `?`: refused. Alpha Play alone lets the exact entry through, then removes it ([below](#alpha-trust-entry)).
    - Absent keys take the 1.4.0-beta defaults, which are safe: console off, mod extensions loaded and checked, `trusted_mods = []`.
-5. No `*.dll` directly in `<game>/d2rloader/plugins` and no `*.json` directly in `<game>/d2rloader/patches`, whatever `allow_global_extensions` or a mod's `suppress_global_extensions` says.
+5. No `*.dll` directly in `<game>/d2rloader/plugins` and no `*.json` directly in `<game>/d2rloader/patches`, whatever `allow_global_extensions` or a mod's `suppress_global_extensions` says. Play's preflight lets them through and [holds them](#global-extensions-held-for-alpha) under the operation lock, which requires none left before the game starts.
 6. `mods/PD2RLeague` is a real folder (not a link or junction). The `*.dll` files directly in its `d2rloader/plugins` and the `*.json` files directly in its `d2rloader/patches` are exactly the release's, each with its published size and SHA-256.
 7. Its `d2rloader/config/d2rloader.toml` has the release's bytes (or is the loader's startup rewrite of them, below) and sets only `[d2rcore.*]` tables and, in `[d2rloader.advanced]`, `entity_pool_mb` (integer) and `suppress_global_extensions` (boolean). Any other key, such as `trusted_mods`, `developer` or `launch_arguments`, refuses Alpha. It is never player-editable, so no override can skip these checks.
 8. Both `modinfo.json` and `PD2RLeague.mpq/modinfo.json` have the release's bytes and parse as JSON with `name` `PD2RLeague` and `savepath` `PD2RLeague/`, so saves go to `Saved Games\Diablo II Resurrected\mods\PD2RLeague`.
@@ -43,6 +43,17 @@ D2RLoader 1.4.0-beta offers Allow, which approves the current set of a mod's plu
 - The `d2rloader` and `d2rloader/config` folders must be real folders and the file a regular file. The new text is written to a sibling file, synced and renamed over the configuration only if it still has the bytes read; a failure removes the sibling and refuses.
 - The strict global check runs again right before the save set is published and the game starts.
 - Windows blocks in-place writers during the final comparison and rename. Another process can still replace the file by rename in that interval. The replacement inherits the folder's default attributes. If the file system cannot replace the open file, Alpha refuses to launch. Removing trust restores normal loader checks even if a later save conflict prevents launch.
+
+## Global extensions held for Alpha
+
+Global plugins and patches load with every mod, so an authorized Alpha Play sets them aside for the game and puts them back afterwards ([#353](https://github.com/synpoox/resurrected-launcher/issues/353), ADR 0005), in `alpha::held`.
+
+- **Hold**: in `play_alpha`, under the operation lock, after the running check and before the trust entry is removed. A leftover journal is put back first; any refusal there refuses Alpha. Every `*.dll` directly in `<game>/d2rloader/plugins` and `*.json` directly in `<game>/d2rloader/patches` (extension ignoring case) is hashed, the journal `<game>/d2rloader/pd2r-league-held/held.json` (name, kind, size, SHA-256) is written and synced, and then each file moves to `pd2r-league-held/plugins` or `pd2r-league-held/patches`. Then none may be left, or everything goes back and Alpha refuses.
+- **Moves** are renames (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` or `MOVEFILE_COPY_ALLOWED`): never a copy, never across drives, never over an existing file.
+- **Refusals** (`recovery_required`, nothing launched, both files kept): `d2rloader`, `plugins`, `patches`, `pd2r-league-held` or one of its folders, or a candidate file, is a link, junction or other reparse point; a candidate's name has trailing dots or spaces or is not valid Unicode; its name already exists in `pd2r-league-held`; a move fails (a locked file or access denied), in which case what moved goes back and, if that fails too, the journal stays for the next restore.
+- **Restore** checks each held file's size and SHA-256 and that its global name is free, then moves it back, removes the journal and the held folders if empty. A changed held file, a collision or a malformed journal refuses and keeps both files and the journal; a file already back is skipped, so an interrupted hold or restore finishes on the next try.
+- **When**: right after a launch that fails once held (trust removal, the strict re-check, publish or spawn); when the exit watch sees the game gone, under the operation lock before the final save capture; on launcher start and every background retry with no game under the root and no exit watch; before Standard Play, which refuses (`recovery_required`) rather than start without the player's extensions; and before the next Alpha Play. A failed exit watch leaves them held until the background retry finds nothing running.
+- Standard's `mods/PD2Resurrected` files and the saves are never touched.
 
 ## Startup rewrites of managed configuration
 

@@ -583,7 +583,7 @@ impl Launcher {
 
     /// Play under the app operation lock: no operation may run, and two Plays
     /// cannot both pass the recheck in [`launch::play`].
-    fn play<R: Runtime>(
+    pub(super) fn play<R: Runtime>(
         self: &Arc<Self>,
         app: &AppHandle<R>,
         product: &ProductId,
@@ -607,6 +607,12 @@ impl Launcher {
         let (Some(location), Some(installed)) = (a.location, a.installed) else {
             return Err(refused(ErrorCode::Internal));
         };
+        // Global extensions an Alpha game set aside (#353) come back first; never
+        // start Standard without them.
+        if crate::alpha::held::pending(&location.path) {
+            self.refuse_running_game(&location.path)?;
+            crate::alpha::held::restore(&location.path).map_err(super::alpha::refused)?;
+        }
         let game = launch::play(&location, &installed.manifest, &a.readiness, &*self.game)
             .map_err(|e| match e.code {
                 // play's only Internal is a process-listing failure: fail closed.
@@ -790,6 +796,9 @@ impl Launcher {
                 _ => {}
             }
         }
+        if let Some(root) = &root {
+            self.restore_held_at_start(root);
+        }
         self.recovered.store(true, Ordering::SeqCst);
         if let Some(root) = root {
             if self.games_under(&root).is_ok_and(|g| !g.is_empty()) {
@@ -799,6 +808,15 @@ impl Launcher {
         let _ = app.emit(STATE_EVENT, Versioned::new(()));
         self.watch_games(app);
         self.refresh_in_background(app);
+    }
+
+    /// What a crash or quit left set aside by an Alpha game (#353), put back under
+    /// the operation lock when no game runs under `root`.
+    pub(super) fn restore_held_at_start(&self, root: &Path) {
+        let _op = self.running();
+        if crate::alpha::held::pending(root) && self.refuse_running_game(root).is_ok() {
+            self.restore_held(root);
+        }
     }
 
     /// Appends one line to `launcher.log` (#125). Never call it with State locked.
