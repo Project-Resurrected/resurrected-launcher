@@ -17,7 +17,8 @@
 //! - `<game>/d2rloader/plugins/*.dll` and `<game>/d2rloader/patches/*.json` load with
 //!   every mod and never prompt. Their exclusion by `allow_global_extensions = false`
 //!   or a mod's `suppress_global_extensions` is not verified in a real game, so any
-//!   of them refuses Alpha whatever those settings say.
+//!   of them refuses Alpha whatever those settings say; an authorized Alpha Play sets
+//!   them aside for the game and puts them back afterwards ([`held`], #353).
 //! - A mod loads only the `*.dll` files directly in `mods/<mod>/d2rloader/plugins`
 //!   and the `*.json` files directly in `mods/<mod>/d2rloader/patches`. With
 //!   `ask_before_mod_extensions = true` (the default) the loader checks their hashes;
@@ -144,6 +145,9 @@ pub enum Refusal {
     MissingFile(String),
     /// `D2R.exe` is not a game build Alpha League is verified on.
     GameBuildUnsupported(String),
+    /// Global plugins or patches could not be set aside for Alpha or put back
+    /// (#353): a link, a name collision, a locked file or an unreadable journal.
+    HeldExtensions(String),
     /// Reading the installation failed.
     Io(String),
 }
@@ -374,9 +378,9 @@ pub(crate) fn preflight_with(
     checked_preflight(d2r, alpha, standard, readiness, state, trusted, false)
 }
 
-/// [`preflight_with`] for an authorized Alpha Play, which then calls [`untrust_alpha`]:
-/// the exact `PD2RLeague` entry in the global `trusted_mods` is let through here and
-/// nothing else is relaxed.
+/// [`preflight_with`] for an authorized Alpha Play, which then calls [`held::hold`]
+/// and [`untrust_alpha`]: global plugins and patches and the exact `PD2RLeague` entry
+/// in the global `trusted_mods` are let through here and nothing else is relaxed.
 pub(crate) fn play_preflight(
     d2r: &Path,
     alpha: &ReleaseManifest,
@@ -395,7 +399,7 @@ fn checked_preflight(
     readiness: &Readiness,
     state: &Mutex<StateStore>,
     trusted: &TrustedLoader,
-    alpha_trusted_ok: bool,
+    play: bool,
 ) -> Result<AlphaProfile, Refusal> {
     check_release(alpha, standard)?;
     if !matches!(readiness, Readiness::Ready | Readiness::UpdateAvailable) {
@@ -417,7 +421,9 @@ fn checked_preflight(
             alpha.release_id
         )));
     };
-    check_global_config(&global_config(d2r)?.1, alpha_trusted_ok)?;
+    check_global_config(&global_config(d2r)?.1, play)?;
+    // Play sets global extensions aside under the operation lock ([`held::hold`]),
+    // which requires none left before spawning; inspection still refuses them.
     let found: Vec<_> = [(PLUGINS, "dll"), (PATCHES, "json")]
         .into_iter()
         .map(|(dir, ext)| {
@@ -429,7 +435,7 @@ fn checked_preflight(
         })
         .collect::<Result<Vec<_>, _>>()?
         .concat();
-    if !found.is_empty() {
+    if !play && !found.is_empty() {
         return Err(Refusal::GlobalExtensions(found));
     }
     match fs::symlink_metadata(&root) {
@@ -1116,6 +1122,7 @@ pub fn check_game_build(d2r: &Path, alpha: &ReleaseManifest) -> Result<(), Refus
     }
 }
 
+pub(crate) mod held;
 pub mod sync;
 #[cfg(test)]
 pub(crate) mod tests;

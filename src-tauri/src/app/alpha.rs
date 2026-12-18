@@ -34,6 +34,7 @@ pub(super) fn refused(r: Refusal) -> LauncherError {
         Refusal::LoaderUnsupported(_) => ErrorCode::LoaderNotReady,
         Refusal::NotReady(_) => ErrorCode::ProductNotInstalled,
         Refusal::Io(_) => ErrorCode::Internal,
+        Refusal::HeldExtensions(_) => ErrorCode::RecoveryRequired,
         _ => ErrorCode::InventoryMismatch,
     };
     LauncherError::new(code, format!("Alpha League refused: {r:?}"))
@@ -172,29 +173,49 @@ impl Launcher {
             // Again under the lock, right before the save folder is replaced: a game
             // (or a Play in its loader hand-off) may have started since the pull.
             self.refuse_running_game(&root)?;
-            // Only the still-authorized account may restore the loader's
-            // per-file checks for Alpha, under the operation lock (ADR 0005).
-            alpha::untrust_alpha(&root).map_err(refused)?;
-            // The saved loader configuration again, strictly, right before launch.
-            alpha::check_global(&root).map_err(refused)?;
-            // Refuses if a capture or upload since the pull made it stale.
-            handoff.publish(&pulled)?;
-            let env = [("PD2R_ALPHA_RUN".to_owned(), run.clone())];
-            launch::play_env(
-                &location,
-                &installed.manifest,
-                &a.readiness,
-                &*self.game,
-                &env,
-            )
-            .map_err(|e| match e.code {
-                ErrorCode::Internal => LauncherError::new(ErrorCode::GameRunning, e.message),
-                _ => e,
-            })
+            // Global plugins and patches load with every mod: set them aside for
+            // this game (#353), and put them back if it never starts.
+            alpha::held::hold(&root).map_err(refused)?;
+            let launched = (|| {
+                // Only the still-authorized account may restore the loader's
+                // per-file checks for Alpha, under the operation lock (ADR 0005).
+                alpha::untrust_alpha(&root).map_err(refused)?;
+                // The saved loader configuration again, strictly, right before launch.
+                alpha::check_global(&root).map_err(refused)?;
+                // Refuses if a capture or upload since the pull made it stale.
+                handoff.publish(&pulled)?;
+                let env = [("PD2R_ALPHA_RUN".to_owned(), run.clone())];
+                launch::play_env(
+                    &location,
+                    &installed.manifest,
+                    &a.readiness,
+                    &*self.game,
+                    &env,
+                )
+                .map_err(|e| match e.code {
+                    ErrorCode::Internal => LauncherError::new(ErrorCode::GameRunning, e.message),
+                    _ => e,
+                })
+            })();
+            if launched.is_err() {
+                self.restore_held(&root);
+            }
+            launched
         })?;
         drop(handoff);
         let alive = Arc::new(AtomicBool::new(true));
-        let after_exit = after_alpha_exit(Arc::clone(sync), Arc::clone(account), alive.clone());
+        let (launcher, d2r) = (Arc::clone(self), root.clone());
+        let restore = Box::new(move || {
+            // Operation lock first, then sync in `capture`: the app's lock order.
+            let _op = launcher.running();
+            launcher.restore_held(&d2r);
+        });
+        let after_exit = after_alpha_exit(
+            Arc::clone(sync),
+            Arc::clone(account),
+            alive.clone(),
+            restore,
+        );
         let mut tracked = Tracked {
             product: product.clone(),
             started: Instant::now(),
@@ -212,6 +233,16 @@ impl Launcher {
         drop(running);
         self.watch_departures(root, run, alive, Arc::clone(account), Arc::clone(sync));
         Ok(game)
+    }
+
+    /// Puts back the global extensions an Alpha game had set aside (#353); a
+    /// failure keeps the journal for the next try and is logged.
+    pub(super) fn restore_held(&self, d2r: &Path) {
+        if let Err(r) = alpha::held::restore(d2r) {
+            self.log(&format!(
+                "putting back global loader extensions failed: {r:?}"
+            ));
+        }
     }
 
     /// `game_running` while an exit watch runs (a Play may be in its loader
@@ -377,8 +408,11 @@ impl Launcher {
                         let root = locked(&launcher.state)
                             .ok()
                             .and_then(|s| s.preferences().d2r_location.clone());
-                        let idle = root.is_some_and(|r| launcher.refuse_running_game(&r).is_ok());
-                        if idle {
+                        let idle = root.filter(|r| launcher.refuse_running_game(r).is_ok());
+                        if let Some(d2r) = idle {
+                            // Unlogged: a lasting failure would log every poll;
+                            // startup and Standard Play report it.
+                            let _ = alpha::held::restore(&d2r);
                             let _ = sync.recover();
                         }
                     }
@@ -394,16 +428,19 @@ impl Launcher {
 }
 
 /// What the exit watch runs for an Alpha game: always stops its departure
-/// watcher; settles and uploads only once the game is known gone (`exited`). A
-/// failed watch can't tell, so the background loop recovers once nothing runs.
+/// watcher; puts back held global extensions (`restore`), then settles and uploads
+/// only once the game is known gone (`exited`). A failed watch can't tell, so the
+/// background loop does both once nothing runs.
 fn after_alpha_exit(
     sync: Arc<AlphaSync>,
     account: Arc<Account>,
     alive: Arc<AtomicBool>,
+    restore: Box<dyn FnOnce() + Send>,
 ) -> Box<dyn FnOnce(bool) + Send> {
     Box::new(move |exited| {
         alive.store(false, Ordering::SeqCst);
         if exited {
+            restore();
             // Process exit is the final departure: settle, queue, upload.
             let _ = sync.capture(None);
             sync.flush(&account);
@@ -488,7 +525,12 @@ mod tests {
         ));
         for exited in [false, true] {
             let alive = Arc::new(AtomicBool::new(true));
-            after_alpha_exit(Arc::clone(&sync), Arc::clone(&account), alive.clone())(exited);
+            after_alpha_exit(
+                Arc::clone(&sync),
+                Arc::clone(&account),
+                alive.clone(),
+                Box::new(|| {}),
+            )(exited);
             assert!(!alive.load(Ordering::SeqCst), "exited: {exited}");
         }
     }
