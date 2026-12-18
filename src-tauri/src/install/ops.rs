@@ -56,6 +56,8 @@ pub struct Report {
     /// Every labelled clean-install backup beside the product root. They are never
     /// deleted by the launcher.
     pub clean_install_backups: Vec<PathBuf>,
+    /// Schema 4: pack bytes fetched over the network (cached packs excluded).
+    pub downloaded_bytes: u64,
 }
 
 fn lock(state: &Mutex<StateStore>) -> Result<MutexGuard<'_, StateStore>, LauncherError> {
@@ -223,6 +225,8 @@ struct OpSteps<'a> {
     packed_prepared: bool,
     /// A seeded install: the source and the target paths it supplies.
     seed: Option<(&'a Seed<'a>, std::collections::BTreeSet<String>)>,
+    /// Pack bytes the download step fetched.
+    downloaded: u64,
 }
 
 impl Steps for OpSteps<'_> {
@@ -313,6 +317,7 @@ impl Steps for OpSteps<'_> {
                     done += a.size;
                     injector.bytes(done, total);
                 }
+                self.downloaded = downloaded;
                 if packed::requested(self.req, &paths.root, self.insp.packed_source) {
                     if let Ok(state) = lock(self.env.state) {
                         state.log(&format!(
@@ -550,20 +555,20 @@ pub fn run(env: &Env, req: &Request) -> Result<Report, LauncherError> {
     run_seeded(env, req, None)
 }
 
-/// [`run`] for a fresh schema-4 install that takes the files `seed`, another
+/// [`run`] for a schema-4 install or update that takes the files `seed`, another
 /// product's verified installation, has with the release's bytes, and downloads
-/// only the packs holding the rest (#352). The seed is only read.
+/// only the packs holding the rest (#352, #354). The seed is only read.
 pub fn run_seeded(env: &Env, req: &Request, seed: Option<&Seed>) -> Result<Report, LauncherError> {
     use OperationKind::*;
     if let Some(seed) = seed {
-        if req.kind != Install
+        if !matches!(req.kind, Install | Update)
             || req.release.packs.is_empty()
             || seed.manifest.product_id == req.release.product_id
             || seed.root == plan::product_root(req.d2r, req.release)
         {
             return Err(LauncherError::new(
                 ErrorCode::InvalidRequest,
-                "only a fresh schema-4 install takes files from another product",
+                "only a schema-4 install or update takes files from another product",
             ));
         }
     }
@@ -608,14 +613,18 @@ pub fn run_seeded(env: &Env, req: &Request, seed: Option<&Seed>) -> Result<Repor
                 (m.packs[*i].inventory.files().iter())
                     .any(|f| !reusable.contains(&f.path.as_str().to_uppercase()))
             };
-            let dropped: u64 = (insp.packs.iter())
-                .filter(|i| !needed(i))
-                .map(|&i| m.packs[i].archive.size)
+            // Staging holds the whole inventory, so every pack with a file the seed
+            // lacks is fetched, even one an update would not otherwise need.
+            let size = |i: &usize| m.packs[*i].archive.size;
+            let dropped: u64 = insp.packs.iter().filter(|i| !needed(i)).map(size).sum();
+            let wanted: Vec<usize> = (0..m.packs.len()).filter(needed).collect();
+            let added: u64 = (wanted.iter())
+                .filter(|i| !insp.packs.contains(i))
+                .map(size)
                 .sum();
-            insp.packs.retain(needed);
-            // Staging holds the whole inventory; nothing reused is downloaded.
+            insp.packs = wanted;
             let space = &mut insp.plan.space;
-            space.download = space.download.saturating_sub(dropped);
+            space.download = (space.download.saturating_sub(dropped)).saturating_add(added);
             space.staging = space
                 .staging
                 .saturating_add(m.inventory.files().iter().map(|f| f.size).sum());
@@ -652,6 +661,7 @@ pub fn run_seeded(env: &Env, req: &Request, seed: Option<&Seed>) -> Result<Repor
         live: Stamps::new(),
         packed_prepared: false,
         seed,
+        downloaded: 0,
     };
     transaction::run(&guard, &op_lock, tx_plan, &mut steps, &ctx)?;
     if req.kind != Uninstall {
@@ -690,6 +700,7 @@ pub fn run_seeded(env: &Env, req: &Request, seed: Option<&Seed>) -> Result<Repor
         product_root: root,
         preserved,
         remaining,
+        downloaded_bytes: steps.downloaded,
     })
 }
 

@@ -78,9 +78,11 @@ impl Launcher {
             ));
         };
         let product = ProductId(ALPHA_PRODUCT.to_owned());
-        // First eligible Play provisions the hidden profile (#338), and a Play on
-        // a build pinning another distinct Alpha release updates it; a healthy
-        // Play on the pinned profile reads no staging input and never reinstalls,
+        // First eligible Play provisions the hidden profile (#338), and a Play
+        // wanting another distinct Alpha release updates it: the staged one a
+        // build pins, or else the one derived from the verified Standard (#354),
+        // which follows Standard's updates. A healthy Play on the wanted profile
+        // reads no staging input and never reinstalls,
         // while a current record with a pending journal (e.g. a crash after
         // InstalledRecordCommitted before CleanedUp) recovers from its trusted
         // cached manifest without staging files.
@@ -91,6 +93,10 @@ impl Launcher {
             .alpha_manifest
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        // Unpinned: the derived release. If it cannot be derived, an installed
+        // record plays as is (readiness refuses a stale one) and none provisions,
+        // which reports why.
+        let want = pin.or_else(|| self.derived_alpha().ok().map(|d| d.2));
         enum ProvisionAction {
             Current,
             RecoverCurrent,
@@ -99,7 +105,7 @@ impl Launcher {
         let action = {
             let mut state = locked(&self.state)?;
             match state.installed_release(&product).cloned() {
-                Some(r) if pin.is_none() || Some(r.manifest_sha256) == pin => {
+                Some(r) if want.is_none() || Some(r.manifest_sha256) == want => {
                     let pending = state
                         .preferences()
                         .d2r_location
