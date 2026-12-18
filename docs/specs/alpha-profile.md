@@ -42,7 +42,7 @@ D2RLoader 1.4.0-beta offers Allow, which approves the current set of a mod's plu
 - Only the entries, their commas and lines holding nothing else are cut. The result must parse to the same settings minus those entries and pass the strict check; the BOM, comments, line endings and other mods keep their bytes.
 - The `d2rloader` and `d2rloader/config` folders must be real folders and the file a regular file. The new text is written to a sibling file, synced and renamed over the configuration only if it still has the bytes read; a failure removes the sibling and refuses.
 - The strict global check runs again right before the save set is published and the game starts.
-- Limits: a write by another program between the last comparison and the rename is lost, and the replaced file takes the folder's default attributes.
+- Windows blocks in-place writers during the final comparison and rename. Another process can still replace the file by rename in that interval. The replacement inherits the folder's default attributes.
 
 ## Startup rewrites of managed configuration
 

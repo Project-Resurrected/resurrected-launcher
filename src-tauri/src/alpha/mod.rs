@@ -698,19 +698,33 @@ fn cut_entry(text: &mut String, span: std::ops::Range<usize>) {
 fn replace_config(path: &Path, was: &[u8], now: &[u8]) -> Result<(), Refusal> {
     use std::io::Write;
     let failed = |e| io("updating the loader configuration", e);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".pd2r-launcher.tmp");
-    let tmp = PathBuf::from(tmp);
-    let _ = fs::remove_file(&tmp);
+    // A unique sibling belongs to this launch only. Never unlink an existing file.
+    let nonce = sync::random_hex().map_err(|_| Refusal::Io("no system randomness".into()))?;
+    let tmp = path.with_file_name(format!(".pd2r-{nonce}.tmp"));
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(failed)?;
     let result = (|| {
-        let mut f = (fs::OpenOptions::new().write(true).create_new(true))
-            .open(&tmp)
-            .map_err(failed)?;
         f.write_all(now)
             .and_then(|()| f.sync_all())
             .map_err(failed)?;
         drop(f);
-        if fs::read(path).map_err(failed)? != was {
+        // Deny concurrent writers while comparing and replacing on Windows.
+        // Share delete so the atomic rename can replace the old file.
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const SHARE_READ_DELETE: u32 = 1 | 4;
+            opts.share_mode(SHARE_READ_DELETE);
+        }
+        let mut current = opts.open(path).map_err(failed)?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut current, &mut bytes).map_err(failed)?;
+        if bytes != was {
             return invalid(format!("{CONFIG} changed while it was updated; try again"));
         }
         fs::rename(&tmp, path).map_err(failed)

@@ -161,11 +161,6 @@ impl Launcher {
                 "the Alpha install changed; try again",
             ));
         }
-        // The one global loader write (#347, ADR 0005): every check above passed, the
-        // operation lock is held and no game runs, so drop "Always allow" for
-        // PD2RLeague and D2RLoader checks Alpha's files again.
-        self.refuse_running_game(&root)?;
-        alpha::untrust_alpha(&root).map_err(refused)?;
         let run = random_hex()?;
         // The sync lock before the account's (#337): an upload holds sync, then
         // takes session to send; the reverse order here could deadlock with it.
@@ -177,6 +172,9 @@ impl Launcher {
             // Again under the lock, right before the save folder is replaced: a game
             // (or a Play in its loader hand-off) may have started since the pull.
             self.refuse_running_game(&root)?;
+            // Only the still-authorized account may restore the loader's
+            // per-file checks for Alpha, under the operation lock (ADR 0005).
+            alpha::untrust_alpha(&root).map_err(refused)?;
             // The saved loader configuration again, strictly, right before launch.
             alpha::check_global(&root).map_err(refused)?;
             // Refuses if a capture or upload since the pull made it stale.

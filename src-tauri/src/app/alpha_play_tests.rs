@@ -399,6 +399,8 @@ fn an_account_change_during_the_pull_publishes_and_launches_nothing() {
         });
         r.host.spawned.lock().unwrap().clear();
 
+        let original = "[d2rloader.advanced]\ntrusted_mods = ['PD2RLeague']\n";
+        r.set_global(original);
         let (entered, release) = r.world.hold("/v1/alpha/s1/hardcore/launch");
         let play = {
             let (launcher, account, sync) = (r.launcher.clone(), r.account.clone(), r.sync.clone());
@@ -425,6 +427,7 @@ fn an_account_change_during_the_pull_publishes_and_launches_nothing() {
             r.host.spawned.lock().unwrap().is_empty(),
             "nothing launched"
         );
+        assert_eq!(r.global(), original, "a stale login cannot change trust");
         assert_eq!(snapshot(r.world.dir.path()), disk, "nothing published");
         assert!(r.world.server("b", "softcore").is_empty(), "B never pulled");
     }

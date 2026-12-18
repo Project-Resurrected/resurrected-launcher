@@ -505,6 +505,8 @@ fn untrust_alpha_writes_nothing_without_an_exact_entry_or_on_refusal() {
     ] {
         assert_eq!(untrusted(&i, text), (refusal, text.to_owned()), "{text}");
     }
+    let sibling = at(&i.root, "d2rloader/config/d2rloader.toml.pd2r-launcher.tmp");
+    fs::write(&sibling, b"unrelated").unwrap();
     // A change since the read is never overwritten.
     let text = "[d2rloader.advanced]\ntrusted_mods = [\"PD2RLeague\"]\n";
     i.config(text);
@@ -513,7 +515,8 @@ fn untrust_alpha_writes_nothing_without_an_exact_entry_or_on_refusal() {
         Err(Refusal::ConfigInvalid(_))
     ));
     assert_eq!(fs::read_to_string(at(&i.root, CONFIG)).unwrap(), text);
-    assert!(!at(&i.root, "d2rloader/config/d2rloader.toml.pd2r-launcher.tmp").exists());
+    assert_eq!(fs::read(&sibling).unwrap(), b"unrelated");
+    assert_eq!(fs::read_dir(sibling.parent().unwrap()).unwrap().count(), 2);
     // Strict preflight still refuses the entry; only Play's own preflight lets it by.
     assert_eq!(
         i.preflight(),
