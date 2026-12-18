@@ -7,7 +7,7 @@
 //! that a launch would load only release-approved extensions with debug tools off,
 //! and returns the [`AlphaProfile`] Play (#328, #329) starts. Nothing here starts a
 //! process, and the loader's global configuration changes in one narrow case only:
-//! [`untrust_alpha`], called by an authorized Alpha Play after every other check,
+//! [`untrust_alpha`], called by an authorized Alpha Play before publishing saves,
 //! removes the exact `PD2RLeague` entry from `trusted_mods` (#347). Every check fails
 //! closed: anything unread, unexpected or ambiguous refuses Alpha. Passing preflight is
 //! not runtime proof of isolation (see `docs/specs/alpha-profile.md`).

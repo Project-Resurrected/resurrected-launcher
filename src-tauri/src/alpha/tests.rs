@@ -466,7 +466,12 @@ fn untrust_alpha_removes_only_the_exact_entry_and_keeps_every_other_byte() {
         i.preflight().unwrap();
         // Nothing left to remove: no write.
         assert_eq!(untrust_alpha(&i.root), Ok(false));
-        assert!(!at(&i.root, "d2rloader/config/d2rloader.toml.pd2r-launcher.tmp").exists());
+        assert_eq!(
+            fs::read_dir(at(&i.root, "d2rloader/config"))
+                .unwrap()
+                .count(),
+            1
+        );
     }
 }
 
