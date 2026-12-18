@@ -7,12 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Runtime, State};
 
 use super::game::Tracked;
 use super::operations::{locked, Launcher};
 use super::winapi::ProcessHandle;
-use crate::account::{Account, AccountStatus, AlphaAccess};
+use crate::account::{Account, AccountStatus, AlphaAccess, Limit, Method};
 use crate::alpha::sync::{random_hex, read_hint, AlphaSync, LeagueStatus};
 use crate::alpha::{self, Refusal, ALPHA_PRODUCT, STANDARD_PRODUCT};
 use crate::contract::{ErrorCode, LauncherError, ProductId, RunningGame, Versioned};
@@ -461,6 +462,110 @@ pub async fn play_alpha<R: Runtime>(
         Arc::clone(&sync),
     );
     tauri::async_runtime::spawn_blocking(move || launcher.play_alpha(&app, &account, &sync))
+        .await
+        .map_err(|e| LauncherError::new(ErrorCode::Internal, e.to_string()))?
+        .map(Versioned::new)
+}
+
+/// `GET /v1/alpha/challenges` (docs/specs/alpha-sync.md): the signed-in
+/// account's goals and rewards for this season and build, per mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChallengeReport {
+    pub season: String,
+    pub build: String,
+    pub frozen: bool,
+    pub softcore: ChallengeTrack,
+    pub hardcore: ChallengeTrack,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChallengeTrack {
+    pub completed: u32,
+    pub goals: Vec<ChallengeGoal>,
+    pub rewards: Vec<ChallengeReward>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChallengeGoal {
+    pub label: String,
+    pub value: u64,
+    pub target: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChallengeReward {
+    pub threshold: u32,
+    pub unlocked: bool,
+    pub title: String,
+    pub badge: String,
+    pub cosmetic: String,
+}
+
+impl ChallengeTrack {
+    fn valid(&self) -> bool {
+        self.goals.len() == 12 && self.rewards.len() == 4 && self.completed <= 12
+    }
+}
+
+impl Launcher {
+    /// Challenge progress, only as the signed-in account and only for this build's
+    /// season and the installed Alpha release; anything else is refused.
+    pub(super) fn alpha_challenges(
+        &self,
+        account: &Account,
+        sync: &AlphaSync,
+    ) -> Result<ChallengeReport, LauncherError> {
+        let season = sync.season()?;
+        let me = signed_in(account)?;
+        let build = locked(&self.state)?
+            .installed_release(&ProductId(ALPHA_PRODUCT.to_owned()))
+            .map(|r| r.release_id.clone())
+            .ok_or_else(|| {
+                LauncherError::new(
+                    ErrorCode::ProductNotInstalled,
+                    "Alpha League is not installed",
+                )
+            })?;
+        let reply = account.send_as(&me, Method::Get, "/v1/alpha/challenges", None, Limit::Json)?;
+        if signed_in(account).ok().as_deref() != Some(me.as_str()) {
+            return Err(LauncherError::new(
+                ErrorCode::NotSignedIn,
+                "the account changed during the request",
+            ));
+        }
+        let report = (reply.status == 200)
+            .then(|| serde_json::from_slice::<ChallengeReport>(&reply.body).ok())
+            .flatten()
+            .filter(|r| r.softcore.valid() && r.hardcore.valid())
+            .ok_or_else(|| {
+                LauncherError::new(
+                    ErrorCode::AccountUnavailable,
+                    "challenge progress is unavailable",
+                )
+            })?;
+        if report.season != season || report.build != build {
+            return Err(LauncherError::new(
+                ErrorCode::GameBuildUnsupported,
+                "the challenge season or build does not match this install",
+            ));
+        }
+        Ok(report)
+    }
+}
+
+/// `get_alpha_challenges`: see [`Launcher::alpha_challenges`].
+#[tauri::command]
+pub async fn get_alpha_challenges(
+    launcher: State<'_, Arc<Launcher>>,
+    account: State<'_, Arc<Account>>,
+    sync: State<'_, Arc<AlphaSync>>,
+) -> Result<Versioned<ChallengeReport>, LauncherError> {
+    let (launcher, account, sync) = (
+        Arc::clone(&launcher),
+        Arc::clone(&account),
+        Arc::clone(&sync),
+    );
+    tauri::async_runtime::spawn_blocking(move || launcher.alpha_challenges(&account, &sync))
         .await
         .map_err(|e| LauncherError::new(ErrorCode::Internal, e.to_string()))?
         .map(Versioned::new)

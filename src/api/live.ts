@@ -44,6 +44,7 @@ export function createLiveApi() {
     cancelSignIn: ipc.cancelSignIn,
     signOut: ipc.signOut,
     getAlphaAccess: ipc.getAlphaAccess,
+    getAlphaChallenges: ipc.getAlphaChallenges,
 
     getAlphaLeagueStatus: ipc.getAlphaLeagueStatus,
     playAlpha: ipc.playAlpha,

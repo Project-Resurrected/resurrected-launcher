@@ -289,7 +289,7 @@ impl World {
             .collect()
     }
 
-    fn force(&self, prefix: &str, answer: Answer) {
+    pub(crate) fn force(&self, prefix: &str, answer: Answer) {
         self.league
             .lock()
             .unwrap()

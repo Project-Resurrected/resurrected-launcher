@@ -628,3 +628,27 @@ export async function getAlphaLeagueStatus(): Promise<AlphaLeagueStatus> {
 export async function playAlpha(): Promise<RunningGame> {
   return current(await invoke<Versioned<RunningGame>>("play_alpha"));
 }
+
+/** Mirrors `app::alpha::ChallengeTrack`: 12 goals and 4 rewards per mode. */
+export type AlphaChallengeTrack = {
+  completed: number;
+  goals: { label: string; value: number; target: number }[];
+  rewards: { threshold: number; unlocked: boolean; title: string; badge: string; cosmetic: string }[];
+};
+
+/** Mirrors `app::alpha::ChallengeReport`, always this build's season and the installed Alpha release. */
+export type AlphaChallenges = {
+  season: string;
+  build: string;
+  frozen: boolean;
+  softcore: AlphaChallengeTrack;
+  hardcore: AlphaChallengeTrack;
+};
+
+/**
+ * The signed-in account's challenge progress. Rejects with `not_signed_in` (also when the account changed
+ * during the request), `account_unavailable`, `product_not_installed` or `game_build_unsupported`.
+ */
+export async function getAlphaChallenges(): Promise<AlphaChallenges> {
+  return current(await invoke<Versioned<AlphaChallenges>>("get_alpha_challenges"));
+}

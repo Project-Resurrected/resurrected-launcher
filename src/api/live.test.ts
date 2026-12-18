@@ -56,7 +56,9 @@ describe("live adapter", () => {
     expect(await live.getAlphaLeagueStatus()).toEqual({ state: "unavailable" });
     invoke.mockRejectedValue({ code: "not_signed_in", message: "the signed-in account changed" });
     await expect(live.playAlpha()).rejects.toMatchObject({ code: "not_signed_in" });
-    expect(invoke.mock.calls.map((c) => c[0])).toEqual(["get_alpha_league_status", "play_alpha"]);
+    invoke.mockResolvedValue(reply({ season: "s1" }));
+    expect(await live.getAlphaChallenges()).toEqual({ season: "s1" });
+    expect(invoke.mock.calls.map((c) => c[0])).toEqual(["get_alpha_league_status", "play_alpha", "get_alpha_challenges"]);
   });
 
   it("unwraps Versioned replies and subscribes to the native events", async () => {
