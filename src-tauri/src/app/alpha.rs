@@ -288,24 +288,46 @@ impl Launcher {
         let launcher = Arc::clone(self);
         std::thread::spawn(move || {
             let live = sync.save_folder().to_path_buf();
-            let mut handled = 0;
+            let mut latest = 0;
+            let mut captured = None;
+
             while alive.load(Ordering::SeqCst) {
                 std::thread::sleep(HINT_POLL);
-                let Some(h) = read_hint(&live, &run).filter(|h| h.left() && h.generation > handled)
-                else {
+                let Some(h) = read_hint(&live, &run) else {
                     continue;
                 };
-                let ours = launcher
-                    .games_under(&root)
-                    .is_ok_and(|g| g.iter().any(|p| p.pid == h.pid));
-                if !ours || !alive.load(Ordering::SeqCst) {
+                if h.generation < latest || !alive.load(Ordering::SeqCst) {
                     continue;
                 }
-                handled = h.generation;
-                let still = |live: &Path| {
-                    read_hint(live, &run).is_some_and(|n| n.left() && n.generation == h.generation)
+                latest = h.generation;
+                if !h.left()
+                    || !launcher
+                        .games_under(&root)
+                        .is_ok_and(|g| g.iter().any(|p| p.pid == h.pid))
+                {
+                    continue;
+                }
+                // A departure can precede even two identical reads of the old
+                // files. Remember the bytes we checked, never just the generation.
+                let Ok(files) = crate::alpha::sync::saves::fingerprint(&live) else {
+                    continue;
                 };
-                if sync.capture(Some(&|| still(&live))).is_ok() {
+                let key = (h, files);
+                if captured.as_ref() == Some(&key) {
+                    continue;
+                }
+                // A late stash write while the other mode settles invalidates
+                // the whole read. Recheck the marker last in case of rejoin.
+                let still = || {
+                    crate::alpha::sync::saves::fingerprint(&live).is_ok_and(|f| f == key.1)
+                        && launcher
+                            .games_under(&root)
+                            .is_ok_and(|g| g.iter().any(|p| p.pid == key.0.pid))
+                        && alive.load(Ordering::SeqCst)
+                        && read_hint(&live, &run).as_ref() == Some(&key.0)
+                };
+                if matches!(sync.capture(Some(&still)), Ok(true)) {
+                    captured = Some(key);
                     sync.flush(&account);
                     sync.refresh_access(&account);
                 }
