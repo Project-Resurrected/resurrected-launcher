@@ -300,6 +300,78 @@ fn alpha_play_spawns_the_isolated_profile_and_syncs_on_departure_and_exit() {
 
 const ALPHA_FOLDER_NAME: &str = crate::alpha::ALPHA_FOLDER;
 
+const GLOBAL_CONFIG: &str = "d2rloader/config/d2rloader.toml";
+
+impl Rig {
+    fn set_global(&self, text: &str) {
+        fs::write(self.root.join(GLOBAL_CONFIG), text).unwrap();
+    }
+    fn global(&self) -> String {
+        fs::read_to_string(self.root.join(GLOBAL_CONFIG)).unwrap()
+    }
+}
+
+/// #347: "Always allow this mod" for PD2RLeague would let a changed plugin load
+/// unchecked, so an authorized Alpha Play removes that one entry and launches; a
+/// clean profile is never written.
+#[test]
+fn alpha_play_drops_only_the_alpha_trust_entry_and_launches() {
+    let r = rig();
+    let clean = r.global();
+    r.play().unwrap();
+    assert_eq!(r.global(), clean, "nothing to remove: no write");
+
+    let r = rig();
+    r.set_global(
+        "# mine\r\n[d2rloader.advanced]\r\ntrusted_mods = [\"PD2Resurrected\", \"PD2RLeague\"]\r\n",
+    );
+    r.play().unwrap();
+    assert_eq!(
+        r.global(),
+        "# mine\r\n[d2rloader.advanced]\r\ntrusted_mods = [\"PD2Resurrected\"]\r\n"
+    );
+    assert_eq!(r.host.spawned.lock().unwrap().len(), 1);
+}
+
+/// Every refused Alpha Play leaves the global configuration as it was and starts
+/// nothing: signed out, a running game, an unapproved plugin, or trust the launcher
+/// never removes.
+#[test]
+fn a_refused_alpha_play_never_touches_the_global_trust() {
+    let trusts = "[d2rloader.advanced]\ntrusted_mods = [\"PD2RLeague\"]\n";
+    for case in ["signed out", "running", "unapproved", "wildcard", "variant"] {
+        let r = rig();
+        let text = match case {
+            "wildcard" => "[d2rloader.advanced]\ntrusted_mods = [\"PD2RLeague\", \"*\"]\n",
+            "variant" => "[d2rloader.advanced]\ntrusted_mods = [\"PD2RLeague. \"]\n",
+            _ => trusts,
+        };
+        r.set_global(text);
+        match case {
+            "signed out" => {
+                r.account.sign_out().unwrap();
+            }
+            "running" => r.host.processes.lock().unwrap().push(RunningGame {
+                pid: 7,
+                image: r.root.join("D2R.exe"),
+                since: 1,
+            }),
+            "unapproved" => {
+                fs::write(
+                    r.root
+                        .join("mods/PD2RLeague/d2rloader/plugins/unapproved.dll"),
+                    b"changed",
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+        assert!(r.play().is_err(), "{case}");
+        assert_eq!(r.global(), text, "{case}");
+        assert!(r.host.spawned.lock().unwrap().is_empty(), "{case}");
+    }
+}
+
 #[test]
 fn signed_out_alpha_play_asks_for_a_sign_in_and_touches_nothing() {
     let r = rig();

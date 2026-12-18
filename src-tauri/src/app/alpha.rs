@@ -161,6 +161,11 @@ impl Launcher {
                 "the Alpha install changed; try again",
             ));
         }
+        // The one global loader write (#347, ADR 0005): every check above passed, the
+        // operation lock is held and no game runs, so drop "Always allow" for
+        // PD2RLeague and D2RLoader checks Alpha's files again.
+        self.refuse_running_game(&root)?;
+        alpha::untrust_alpha(&root).map_err(refused)?;
         let run = random_hex()?;
         // The sync lock before the account's (#337): an upload holds sync, then
         // takes session to send; the reverse order here could deadlock with it.
@@ -172,6 +177,8 @@ impl Launcher {
             // Again under the lock, right before the save folder is replaced: a game
             // (or a Play in its loader hand-off) may have started since the pull.
             self.refuse_running_game(&root)?;
+            // The saved loader configuration again, strictly, right before launch.
+            alpha::check_global(&root).map_err(refused)?;
             // Refuses if a capture or upload since the pull made it stale.
             handoff.publish(&pulled)?;
             let env = [("PD2R_ALPHA_RUN".to_owned(), run.clone())];
@@ -223,7 +230,7 @@ impl Launcher {
     }
 
     /// The Alpha install's root and manifest once readiness, the game build and
-    /// preflight pass.
+    /// preflight pass (an exact `PD2RLeague` trust entry aside, which Play removes).
     fn alpha_ready(
         &self,
         product: &ProductId,
@@ -262,7 +269,7 @@ impl Launcher {
         let trusted = &alpha::ALPHA_LOADER;
         #[cfg(test)]
         let trusted = self.alpha_loader;
-        alpha::preflight_with(
+        alpha::play_preflight(
             &location.path,
             &installed.manifest,
             &standard.manifest,
