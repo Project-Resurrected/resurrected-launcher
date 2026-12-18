@@ -367,7 +367,7 @@ describe("existingOf (issue 126)", () => {
   const insp = (o: Partial<Inspection>): Inspection => ({
     product_id: "pd2r",
     kind: "install",
-    release: { release_id: "pd2r-0.2.0-alpha", display_version: "0.2.0-alpha", save_breaking: false },
+    release: { release_id: "pd2r-0.2.0-alpha", display_version: "0.2.0-alpha" },
     files_replaced_or_removed: 0,
     files_to_backup: 0,
     files_added: 0,
@@ -376,8 +376,6 @@ describe("existingOf (issue 126)", () => {
     backup_only: [],
     settings_reset: [],
     conflicts: [],
-    save_breaking_notice: null,
-    breaks_saves: false,
     space_needed: 0,
     download_bytes: 0,
     token: "t",

@@ -55,7 +55,6 @@ export type ErrorCode =
   | "verification_failed"
   | "unsafe_archive_entry"
   | "inventory_mismatch"
-  | "save_breaking_not_acknowledged"
   | "clean_install_consent_required"
   | "mandatory_setting_conflict"
   | "cancelled"
@@ -83,7 +82,6 @@ export interface LauncherError {
 export interface OperationRequest {
   product_id: string;
   kind: OperationKind;
-  acknowledge_save_breaking?: boolean;
   consent_clean_install?: boolean;
   /** Inspection only: plan from the record of the installed files alone; refused without one (issue 300). */
   record_only?: boolean;
@@ -106,7 +104,6 @@ export interface InstalledRelease {
 export interface ReleaseSummary {
   release_id: string;
   display_version: string;
-  save_breaking: boolean;
 }
 
 /** Mirrors `contract::GameLocation`. */
@@ -202,10 +199,6 @@ export interface Inspection {
    *  default goes live instead (issue 134). Always `type: "setting"`. */
   settings_reset: Conflict[];
   conflicts: Conflict[];
-  save_breaking_notice: string | null;
-  /** The target is save-breaking, or the update skips over a save-breaking release (installed vs
-   *  target save format). Acknowledge before starting (issue 213). */
-  breaks_saves: boolean;
   space_needed: number;
   /** Bytes the operation downloads: only the packs it needs for a pack release (issue 295). */
   download_bytes: number;
@@ -421,12 +414,10 @@ export async function quitLauncher(): Promise<void> {
 
 /** Mirrors `contract::TrayRequest`. */
 export interface TrayRequest {
-  action: "save_breaking" | "show_what_happened" | "quit_while_busy";
+  action: "show_what_happened" | "quit_while_busy";
   product_id: string;
   /** Why a tray Play was refused (show_what_happened); null otherwise. */
   error: LauncherError | null;
-  /** The operation save_breaking asks for (install or update); absent otherwise. */
-  kind?: OperationKind;
 }
 
 /** Event "tray-request", Versioned like the others. */

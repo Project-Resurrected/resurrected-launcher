@@ -182,7 +182,7 @@ describe("pending action buttons (issue 138)", () => {
     await waitFor(() => expect(busy(screen.getByRole("button", { name: "Cancel" }))).toBe(false));
   });
 
-  it("Update waits busy for its inspection before a save-breaking dialog can open", async () => {
+  it("Update waits busy for its inspection before it starts", async () => {
     const { api, user } = mount("update");
     await screen.findByText(/to download/);
     const inspect = hold(api, "inspectOperation");

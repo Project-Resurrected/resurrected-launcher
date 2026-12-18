@@ -144,68 +144,6 @@ export function LocationDialog({ product, onClose }: { product: Product; onClose
   );
 }
 
-export type SaveBreakingOp = "update" | "install" | "clean_install";
-
-const SAVE_BREAKING_WORDS: Record<SaveBreakingOp, { noun: string; action: (version: string) => string; gerund: string }> = {
-  update: { noun: "update", action: (v) => `Update to ${v}`, gerund: "updating" },
-  install: { noun: "install", action: (v) => `Install ${v}`, gerund: "installing" },
-  clean_install: { noun: "clean install", action: (v) => `Clean install ${v}`, gerund: "doing a clean install" },
-};
-
-export interface SaveBreakingProps {
-  product: Product;
-  /** What the player is about to do; Update unless said otherwise. */
-  op?: SaveBreakingOp;
-  inspection: Inspection;
-  installedVersion: string | null;
-  onConfirm: () => void;
-  onClose: () => void;
-}
-
-/** ADR 0001: an accent-topped warning with a required acknowledgement. Saves are never converted. */
-export function SaveBreakingDialog({ product, op = "update", inspection, installedVersion, onConfirm, onClose }: SaveBreakingProps) {
-  const words = SAVE_BREAKING_WORDS[op];
-  const api = useApi();
-  const [ack, setAck] = useState(false);
-  const version = inspection.release.display_version;
-  return (
-    <Dialog
-      title={`This ${words.noun} can't use your current characters safely`}
-      tone="risk"
-      onClose={onClose}
-      actions={
-        <>
-          <button type="button" className="btn primary" disabled={!ack} onClick={onConfirm}>
-            {words.action(version)}
-          </button>
-          <button type="button" className="btn ghost" onClick={onClose} data-autofocus="">
-            Not now
-          </button>
-        </>
-      }
-    >
-      <p>
-        <b>{inspection.save_breaking_notice ?? `Your character saves won't be compatible with the latest patch (${version}).`}</b>
-      </p>
-      <p>
-        Your characters stay in the same folder, and the launcher won't convert or delete them. {version} may refuse to load
-        them, or change them the first time you play.
-        {installedVersion && ` Going back to ${installedVersion} later restores the game files, but not your saves.`}
-      </p>
-      <p className="tip">
-        To keep a copy, back up your {product.short} saves folder first.{" "}
-        <button type="button" className="link" onClick={() => void api.openFolder(product.id, "saves")}>
-          Open folder
-        </button>
-      </p>
-      <label className="ack">
-        <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} required />
-        <span>I understand my current characters may not work after {words.gerund}</span>
-      </label>
-    </Dialog>
-  );
-}
-
 /** A consent dialog's body while its inspection runs (issue 138: the dialog opens on the click). */
 function Inspecting({ text }: { text: string }) {
   return (

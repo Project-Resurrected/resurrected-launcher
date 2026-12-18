@@ -377,8 +377,6 @@ impl Launcher {
                 release_sha256: pin,
                 installed: installed.as_ref(),
                 earlier: &[],
-                history: &[],
-                acknowledge_save_breaking: false,
                 consent_clean_install: false,
             },
         )

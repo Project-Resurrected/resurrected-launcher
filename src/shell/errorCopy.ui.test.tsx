@@ -5,7 +5,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApiContext } from "../api/context";
 import { createFixtureApi, sceneByKey, type FixtureApi } from "../api/fixtures";
-import { resetSaveBreakingAcks } from "../product/saveAck";
 import { ToastProvider } from "../ui/Toast";
 import { Shell } from "./Shell";
 
@@ -30,7 +29,6 @@ const calls = (a: FixtureApi, name: string) => a.calls.filter((c) => c.name === 
 
 beforeEach(() => {
   localStorage.clear();
-  resetSaveBreakingAcks();
 });
 afterEach(() => {
   cleanup();
@@ -117,7 +115,7 @@ describe("install inspection, recommended release (#272)", () => {
     const read = api.getProductState.bind(api);
     api.getProductState = async (id) => {
       const s = await read(id);
-      return { ...s, recommended: { release_id: "pd2r-0.4.3-alpha", display_version: "0.4.3", save_breaking: false } };
+      return { ...s, recommended: { release_id: "pd2r-0.4.3-alpha", display_version: "0.4.3" } };
     };
     act(() => api.emitOutcome({ status: "cancelled", product_id: "pd2r", kind: "install" }));
     await waitFor(() => expect(calls(api, "inspectOperation").length).toBeGreaterThan(1));

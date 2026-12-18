@@ -324,7 +324,6 @@ pub struct Op {
     pub manifest: ReleaseManifest,
     pub installed: Option<ReleaseManifest>,
     pub consent_clean_install: bool,
-    pub acknowledge_save_breaking: bool,
 }
 
 impl Op {
@@ -341,7 +340,6 @@ impl Op {
             manifest,
             installed,
             consent_clean_install: kind == CleanInstall,
-            acknowledge_save_breaking: false,
         }
     }
 
@@ -353,8 +351,6 @@ impl Op {
             release_sha256: sha256(&self.release.manifest_json),
             installed: self.installed.as_ref(),
             earlier: &[],
-            history: &[],
-            acknowledge_save_breaking: self.acknowledge_save_breaking,
             consent_clean_install: self.consent_clean_install,
         }
     }

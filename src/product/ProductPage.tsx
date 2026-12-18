@@ -21,7 +21,7 @@ import { Menu, type MenuItem } from "../ui/Menu";
 import { Notice } from "../ui/Notice";
 import { BUSY_SAFETY_MS, BusyButton, usePending } from "../ui/pending";
 import { useToast } from "../ui/Toast";
-import { CleanInstallDialog, LocationDialog, SaveBreakingDialog, UninstallDialog, type SaveBreakingOp } from "./dialogs";
+import { CleanInstallDialog, LocationDialog, UninstallDialog } from "./dialogs";
 import { catalogProblemText, formatBytes, formatCount, operationFailureText, formatTimeLeft, releaseLabel, startedAgo } from "./format";
 import { Ghosted } from "../ui/motion";
 import { HeroArt, HeroCopy } from "./Hero";
@@ -29,7 +29,6 @@ import { existingOf, hasNotice, journeyOf, type Journey } from "./journey";
 import { NewsFeed } from "./NewsFeed";
 import { PatchNotes } from "./PatchNotes";
 import { Progress } from "./Progress";
-import { rememberSaveBreakingAck, saveBreakingAcked } from "./saveAck";
 import { progressStats } from "./stats";
 import { PLAY_CHECK_MS, refreshCatalogWithin, type ProductData } from "./store";
 import { useAccount } from "../account/account";
@@ -70,12 +69,10 @@ function updateSize(api: LauncherApi, productId: string, key: string): Promise<n
   return size;
 }
 
-/** A tray request for this product: the save-breaking dialog, or the Overview with its notice. */
+/** A tray request for this product: the Overview with its notice. */
 export interface TrayFocus {
   product_id: string;
   action: Exclude<TrayRequest["action"], "quit_while_busy">;
-  /** For save_breaking: the operation to run (Install or Update); Update when absent. */
-  kind?: TrayRequest["kind"];
   /** Increments per request, so the same request twice acts twice. */
   seq: number;
 }
@@ -85,7 +82,6 @@ export const seenKey = (productId: string) => `launcher.patchNotesSeen.${product
 
 type DialogState =
   | { kind: "locate" }
-  | { kind: "save-breaking"; op: SaveBreakingOp; inspection: Inspection }
   // Issue 138: consent dialogs open on the click, with a null inspection until it answers.
   // `started`: Uninstall was accepted and its outcome hasn't arrived, so the confirm stays busy.
   | { kind: "uninstall"; inspection: Inspection | null; report: OutcomeReport | null; started?: boolean }
@@ -402,19 +398,9 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
       }
       // Edited files or settings make the release refuse to go over them: only Clean install, with consent, can.
       if ((kind === "update" || kind === "install") && inspection.conflicts.length > 0) return openConsent("clean_install", true);
-      if ((kind === "update" || kind === "install") && inspection.breaks_saves) {
-        // Acknowledged once per installed release and target (issues 213, 215): a retry after a
-        // cancel or failure doesn't ask again.
-        if (saveBreakingAcked(product.id, installedId, inspection.release.release_id)) {
-          await start(kind, inspection, { acknowledge_save_breaking: true });
-          return;
-        }
-        setDialog({ kind: "save-breaking", op: kind, inspection });
-        return;
-      }
       await start(kind, inspection);
     },
-    [api, product.id, installedId, start, fail, openConsent],
+    [api, product.id, start, fail, openConsent],
   );
   /** `operate` in the pending slot: for the menu, tray and fixture paths, which have no busy button. */
   const runAction = useCallback((kind: OperationKind) => pending.run(kind, () => operate(kind)), [pending, operate]);
@@ -460,7 +446,6 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
     if (opened.current || !open) return;
     opened.current = true;
     const kinds: Partial<Record<SceneOpen, OperationKind>> = {
-      "save-breaking": "update",
       uninstall: "uninstall",
       repair: "repair",
       "clean-install": "clean_install",
@@ -470,17 +455,12 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
     if (kind) void Promise.resolve(kind).then(runAction);
   }, [open, runAction]);
 
-  // Tray requests: the save-breaking dialog (through the Install or Update path), or the Overview's notice.
+  // Tray requests: the Overview's notice.
   useEffect(() => {
     if (!trayFocus || focused.current === trayFocus.seq) return;
     focused.current = trayFocus.seq;
-    const action = trayFocus.action;
-    const kind = trayFocus.kind ?? "update";
-    void Promise.resolve().then(() => {
-      setTab("overview");
-      if (action === "save_breaking") return runAction(kind);
-    });
-  }, [trayFocus, runAction]);
+    void Promise.resolve().then(() => setTab("overview"));
+  }, [trayFocus]);
 
   const label = (releaseId: string, version: string) => releaseLabel(releaseId, version, releases ?? []);
   const installed = state.installed;
@@ -1084,23 +1064,6 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
           }}
         />
       )}
-      {dialog?.kind === "save-breaking" && (
-        <SaveBreakingDialog
-          product={product}
-          inspection={dialog.inspection}
-          op={dialog.op}
-          installedVersion={installed?.display_version ?? null}
-          onClose={closeDialog}
-          onConfirm={() => {
-            const { op, inspection } = dialog;
-            closeDialog();
-            rememberSaveBreakingAck(product.id, installedId, inspection.release.release_id);
-            // A clean install was already consented to in its own dialog, which led here.
-            const consent = op === "clean_install" ? { consent_clean_install: true } : {};
-            void pending.run(op, () => start(op, inspection, { acknowledge_save_breaking: true, ...consent }));
-          }}
-        />
-      )}
       {dialog?.kind === "uninstall" && (
         <UninstallDialog
           product={product}
@@ -1133,17 +1096,6 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
           onClose={closeDialog}
           onConfirm={(inspection) => {
             closeDialog();
-            if (inspection.breaks_saves) {
-              // Across a save-format change the same acknowledgement as Update comes next (issue 215).
-              if (!saveBreakingAcked(product.id, installedId, inspection.release.release_id)) {
-                setDialog({ kind: "save-breaking", op: "clean_install", inspection });
-                return;
-              }
-              void pending.run("clean_install", () =>
-                start("clean_install", inspection, { consent_clean_install: true, acknowledge_save_breaking: true }),
-              );
-              return;
-            }
             void pending.run("clean_install", () => start("clean_install", inspection, { consent_clean_install: true }));
           }}
         />

@@ -39,8 +39,6 @@ pub enum ErrorCode {
     UnsafeArchiveEntry,
     /// Files on disk do not match the [`super::ExpectedInventory`].
     InventoryMismatch,
-    /// A save-breaking release was requested without the acknowledgement (ADR 0001).
-    SaveBreakingNotAcknowledged,
     /// Clean install was requested without explicit consent.
     CleanInstallConsentRequired,
     /// An edited mandatory setting conflicts with the new release; nothing was changed.

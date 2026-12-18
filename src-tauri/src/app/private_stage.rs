@@ -425,8 +425,6 @@ impl Launcher {
                 release_sha256: pin,
                 installed: None,
                 earlier: &[],
-                history: &[],
-                acknowledge_save_breaking: false,
                 consent_clean_install: false,
             },
         );

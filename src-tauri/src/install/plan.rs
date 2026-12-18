@@ -43,12 +43,6 @@ pub struct Request<'a> {
     /// clean install: a file holding bytes one of them published is an older
     /// release's, not the player's (#134). May be empty.
     pub earlier: &'a [ReleaseManifest],
-    /// Other manifests of this product the launcher has, for the save-format check:
-    /// a save-breaking release between the installed one and the target still
-    /// warns (#213). May be empty.
-    pub history: &'a [ReleaseManifest],
-    /// The player acknowledged the save-incompatibility notice (ADR 0001).
-    pub acknowledge_save_breaking: bool,
     /// Explicit consent for [`OperationKind::CleanInstall`].
     pub consent_clean_install: bool,
 }
@@ -104,10 +98,6 @@ pub struct Inspection {
     /// installed record, a non-zero count is an existing installation the
     /// launcher did not make (#126). Always 0 for uninstall.
     pub kept: usize,
-    /// Shown, and acknowledged, before installing a save-breaking release.
-    pub save_breaking_notice: Option<String>,
-    /// The release is save-breaking, or the update skips over one (#213).
-    pub breaks_saves: bool,
     /// Schema 4: indices into the release's `packs`, ascending, of the packs this
     /// operation downloads: those holding a file staging needs that the live root
     /// does not already have with the release's bytes. Empty for schema 3, adopt,
@@ -337,8 +327,6 @@ pub(crate) fn inspect(
         backup_only: Vec::new(),
         settings_reset: Vec::new(),
         kept: 0,
-        save_breaking_notice: new.saves.incompatibility_notice.clone(),
-        breaks_saves: new.breaks_saves_from(req.installed, req.history),
         packs: Vec::new(),
         expect: Vec::new(),
         expect_backup: Vec::new(),

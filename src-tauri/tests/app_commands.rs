@@ -1333,66 +1333,23 @@ fn strings(v: &Value) -> Vec<String> {
     serde_json::from_value(v.clone()).unwrap()
 }
 
-/// #215: `Launcher::resolve` passes `Releases::earlier` as the history for an
-/// update and a clean install over an installed release, so a skipped
-/// save-breaking release counts even when the target is not itself flagged. The
-/// `FixtureReleases` double returns every published manifest; the real lookup of
-/// cached manifests is covered by `operations::tests::earlier_lists_other_valid_cached_manifests_of_the_product`.
+/// #350: the commands neither warn about nor gate a save-breaking release.
 #[test]
-fn resolve_passes_the_release_history_to_the_save_break_check() {
-    let rig = Rig::new();
-    rig.install(PD2R_1);
-    rig.publish_with(PD2R_2, |m| {
-        m.release_date = "2099-01-02".into();
-        m.saves.incompatibility_notice = Some("Saves break.".into());
-    });
-    let r3 = rig.publish_with(PD2R_3, |m| {
-        m.release_date = "2099-01-03".into();
-        m.saves.incompatibility_notice = None;
-    });
-    for kind in ["update", "clean_install"] {
-        let insp = rig.inspect(kind, json!({})).unwrap();
-        assert!(!insp.release.save_breaking, "{kind}");
-        assert!(insp.breaks_saves, "{kind} must see the skipped release");
-    }
-
-    // The backend refuses the unacknowledged start and goes ahead with it.
-    let insp = rig.inspect("update", json!({})).unwrap();
-    rig.start("update", json!({}), &insp.token).unwrap();
-    let refused = rig.outcome();
-    assert_eq!(refused["error"]["code"], "save_breaking_not_acknowledged");
-    assert_eq!(rig.state().installed.unwrap().release_id, PD2R_1);
-    let ack = json!({ "acknowledge_save_breaking": true });
-    assert_eq!(rig.run("update", ack)["status"], "succeeded");
-    assert_eq!(rig.state().installed.unwrap().release_id, r3.release_id());
-}
-
-#[test]
-fn update_command_needs_acknowledgement_only_for_a_save_breaking_release() {
+fn update_command_runs_a_save_breaking_release_without_acknowledgement() {
     let rig = Rig::new();
     let root = rig.install(PD2R_1);
     let edited = edit_loot_filter(&root);
     rig.publish(PD2R_2);
-    let insp = rig.inspect("update", json!({})).unwrap();
-    assert_eq!(insp.save_breaking_notice, None);
     let outcome = rig.run("update", json!({}));
     assert_eq!(outcome["status"], "succeeded", "{outcome}");
     assert_eq!(strings(&outcome["report"]["preserved"]), [LOOT_FILTER]);
     assert_eq!(fs::read(root.join(LOOT_FILTER)).unwrap(), edited);
-    assert_eq!(rig.state().installed.unwrap().release_id, PD2R_2);
 
-    let r3 = rig.publish(PD2R_3);
-    let insp = rig.inspect("update", json!({})).unwrap();
-    assert!(insp.save_breaking_notice.is_some());
-    assert!(insp.release.save_breaking);
-    rig.start("update", json!({}), &insp.token).unwrap();
-    let refused = rig.outcome();
-    assert_eq!(refused["error"]["code"], "save_breaking_not_acknowledged");
-    assert_eq!(rig.state().installed.unwrap().release_id, PD2R_2);
-    assert!(rig.server.hits().iter().all(|h| *h != r3.archive_path()));
-
-    let ack = json!({ "acknowledge_save_breaking": true });
-    let outcome = rig.run("update", ack);
+    rig.publish(PD2R_3);
+    let insp = serde_json::to_value(rig.inspect("update", json!({})).unwrap()).unwrap();
+    assert!(insp.get("breaks_saves").is_none() && insp.get("save_breaking_notice").is_none());
+    assert!(insp["release"].get("save_breaking").is_none());
+    let outcome = rig.run("update", json!({}));
     assert_eq!(outcome["status"], "succeeded", "{outcome}");
     assert_eq!(rig.state().installed.unwrap().release_id, PD2R_3);
 }

@@ -74,8 +74,6 @@ fn alpha_installs_beside_untouched_standard_and_passes_preflight_up_to_the_loade
                 release_sha256: sha256(&r.manifest_json),
                 installed: None,
                 earlier: &[],
-                history: &[],
-                acknowledge_save_breaking: false,
                 consent_clean_install: false,
             },
         )

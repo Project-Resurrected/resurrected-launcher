@@ -528,8 +528,7 @@ pub fn clean_install_backups(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Runs one operation to commit. Refusals before any change:
-/// [`ErrorCode::CleanInstallConsentRequired`], [`ErrorCode::SaveBreakingNotAcknowledged`],
-/// [`ErrorCode::MandatorySettingConflict`], [`ErrorCode::InventoryMismatch`] (an
+/// [`ErrorCode::CleanInstallConsentRequired`], [`ErrorCode::MandatorySettingConflict`], [`ErrorCode::InventoryMismatch`] (an
 /// unknown file where the release needs a path), [`ErrorCode::RecoveryRequired`]
 /// (an interrupted transaction), and the guard, lock and preflight errors. A later
 /// failure or [`ErrorCode::Cancelled`] restores the previous installation; see
@@ -540,17 +539,6 @@ pub fn run(env: &Env, req: &Request) -> Result<Report, LauncherError> {
         return Err(LauncherError::new(
             ErrorCode::CleanInstallConsentRequired,
             "clean install needs explicit consent",
-        ));
-    }
-    // ADR 0001: warn and require acknowledgement; saves are never converted.
-    let installs_new = matches!(req.kind, Install | Update | CleanInstall);
-    if installs_new
-        && req.release.breaks_saves_from(req.installed, req.history)
-        && !req.acknowledge_save_breaking
-    {
-        return Err(LauncherError::new(
-            ErrorCode::SaveBreakingNotAcknowledged,
-            format!("{} is save-breaking", req.release.release_id),
         ));
     }
     let product_root = plan::product_root(req.d2r, req.release);
