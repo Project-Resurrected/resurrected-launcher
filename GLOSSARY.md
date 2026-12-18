@@ -90,7 +90,7 @@ A player-installed game extension, installed either globally (loads with every p
 The separate `mods/PD2RLeague` mod folder and save folder that Alpha League play uses beside an untouched Standard `mods/PD2Resurrected` on the same game installation. It loads only release-approved plugins and patches with debug tools off ([ADR 0005](docs/adr/0005-alpha-league-loads-only-release-extensions.md)).
 
 **Held extensions**:
-Global optional game plugins and patches that an Alpha League Play temporarily sets aside in `d2rloader/alpha-held` for that game and puts back unchanged afterwards; never deleted or overwritten.
+Global optional game plugins and patches that an Alpha League Play temporarily sets aside in `d2rloader/pd2r-league-held` for that game and puts back unchanged afterwards; never deleted or overwritten.
 
 **D2R Tools**:
 The project's directory of player plugins and utilities, presented on the website. It is not a product and does not appear in the launcher.

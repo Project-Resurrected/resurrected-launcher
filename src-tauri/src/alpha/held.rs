@@ -2,8 +2,8 @@
 //!
 //! The loader loads `<game>/d2rloader/plugins/*.dll` and
 //! `<game>/d2rloader/patches/*.json` with every mod, so an authorized Alpha Play
-//! moves them into `<game>/d2rloader/alpha-held/{plugins,patches}` and puts them
-//! back once the game is gone. A journal (`alpha-held/held.json`: name, kind, size,
+//! moves them into `<game>/d2rloader/pd2r-league-held/{plugins,patches}` and puts them
+//! back once the game is gone. A journal (`pd2r-league-held/held.json`: name, kind, size,
 //! SHA-256) is written and flushed before the first move; every move is a same-drive
 //! rename that never replaces a file. Anything unexpected (a link, an odd name, a
 //! collision, a locked file, a changed held file) refuses and keeps both files.
@@ -22,7 +22,7 @@ use crate::install::journal::{durable_rename, real_dir};
 use crate::install::preserve::at;
 
 /// The parking folder, relative to the game root.
-pub(crate) const HELD: &str = "d2rloader/alpha-held";
+pub(crate) const HELD: &str = "d2rloader/pd2r-league-held";
 const JOURNAL: &str = "held.json";
 /// Kind (the folder name under [`HELD`]), global folder, the extension it loads.
 const KINDS: [(&str, &str, &str); 2] = [("plugins", PLUGINS, "dll"), ("patches", PATCHES, "json")];
@@ -264,7 +264,12 @@ pub(crate) fn restore(d2r: &Path) -> Result<(), Refusal> {
             }
             // Not moved yet, or already back.
             (false, true) => {}
-            (false, false) => return refuse(format!("{}/{} is missing", h.kind, h.name)),
+            (false, false) => {
+                return refuse(format!(
+                    "{}/{} is missing; if you deleted it on purpose, remove {HELD}/held.json to clear the record",
+                    h.kind, h.name
+                ))
+            }
         }
     }
     for (held, global) in back {
@@ -337,7 +342,7 @@ mod tests {
         assert!(pending(d.path()));
         assert!(candidates(d.path()).unwrap().is_empty());
         assert_eq!(
-            fs::read(at(d.path(), "d2rloader/alpha-held/plugins/a.dll")).unwrap(),
+            fs::read(at(d.path(), "d2rloader/pd2r-league-held/plugins/a.dll")).unwrap(),
             b"plugin a"
         );
         assert!(at(d.path(), "d2rloader/plugins/readme.txt").exists());
@@ -360,7 +365,7 @@ mod tests {
         hold(d.path()).unwrap();
         // A crash mid-hold: one file back home, the journal still listing it.
         fs::rename(
-            at(d.path(), "d2rloader/alpha-held/patches/p.json"),
+            at(d.path(), "d2rloader/pd2r-league-held/patches/p.json"),
             at(d.path(), "d2rloader/patches/p.json"),
         )
         .unwrap();
@@ -372,14 +377,18 @@ mod tests {
     #[test]
     fn collisions_refuse_and_keep_both_files() {
         let d = game();
-        write(d.path(), "d2rloader/alpha-held/plugins/a.dll", b"stray");
+        write(
+            d.path(),
+            "d2rloader/pd2r-league-held/plugins/a.dll",
+            b"stray",
+        );
         assert!(matches!(hold(d.path()), Err(Refusal::HeldExtensions(_))));
         assert!(!pending(d.path()));
         assert_eq!(
             fs::read(at(d.path(), "d2rloader/plugins/a.dll")).unwrap(),
             b"plugin a"
         );
-        fs::remove_file(at(d.path(), "d2rloader/alpha-held/plugins/a.dll")).unwrap();
+        fs::remove_file(at(d.path(), "d2rloader/pd2r-league-held/plugins/a.dll")).unwrap();
 
         hold(d.path()).unwrap();
         write(d.path(), "d2rloader/plugins/a.dll", b"new copy");
@@ -390,7 +399,7 @@ mod tests {
             b"new copy"
         );
         assert_eq!(
-            fs::read(at(d.path(), "d2rloader/alpha-held/plugins/a.dll")).unwrap(),
+            fs::read(at(d.path(), "d2rloader/pd2r-league-held/plugins/a.dll")).unwrap(),
             b"plugin a"
         );
         // Once the player clears the collision, restore completes.
@@ -406,13 +415,17 @@ mod tests {
     fn a_changed_held_file_or_bad_journal_refuses() {
         let d = game();
         hold(d.path()).unwrap();
-        write(d.path(), "d2rloader/alpha-held/plugins/a.dll", b"swapped");
+        write(
+            d.path(),
+            "d2rloader/pd2r-league-held/plugins/a.dll",
+            b"swapped",
+        );
         assert!(restore(d.path()).is_err());
         assert!(pending(d.path()));
         let d = game();
         write(
             d.path(),
-            "d2rloader/alpha-held/held.json",
+            "d2rloader/pd2r-league-held/held.json",
             br#"[{"name":"..\\..\\x.dll","kind":"plugins","size":1,"sha256":""}]"#,
         );
         assert!(matches!(restore(d.path()), Err(Refusal::HeldExtensions(_))));

@@ -1793,7 +1793,7 @@ fn alpha_play_sets_global_extensions_aside_for_the_game_and_puts_them_back() {
     // The loader finds no global extension while Alpha runs.
     for (rel, bytes) in GLOBAL_EXTENSIONS {
         assert!(!r.root.join(rel).exists(), "{rel}");
-        let held = rel.replace("d2rloader/", "d2rloader/alpha-held/");
+        let held = rel.replace("d2rloader/", "d2rloader/pd2r-league-held/");
         assert_eq!(fs::read(r.root.join(held)).unwrap(), bytes);
     }
     assert_eq!(r.host.spawned.lock().unwrap().len(), 1);
