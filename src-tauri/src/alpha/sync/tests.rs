@@ -1312,3 +1312,76 @@ fn without_a_pinned_season_alpha_is_unavailable_and_standard_untouched() {
     assert!(!w.live().exists());
     assert!(w.mock.hits_all().is_empty());
 }
+
+#[test]
+fn an_outage_then_a_stale_softcore_write_keeps_both_stashes_isolated() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    let soft = |tag| Files::from_iter(session(tag).into_iter().map(|(n, b)| (n.to_owned(), b)));
+    let mut hard = Files::from(pair("Brave", true, 7));
+    hard.insert(
+        "ModernSharedStashHardCoreV2.d2i".into(),
+        vec![b'J', b'M', 7],
+    );
+    w.play(&session(1));
+    for (name, bytes) in &hard {
+        fs::write(w.live().join(name), bytes).unwrap();
+    }
+    sync.capture(None).unwrap();
+    for _ in 0..2 {
+        w.force("PUT", Answer::new(503, "{}"));
+    }
+    assert!(sync.flush(&a));
+    assert_eq!(w.outbox_len(), 2);
+    for mode in ["softcore", "hardcore"] {
+        assert_eq!(w.server("a", mode).len(), 1);
+    }
+
+    // A different device advances only Softcore before this client restarts.
+    let other = soft(9);
+    w.league
+        .lock()
+        .unwrap()
+        .lines
+        .get_mut(&("a".into(), S1.into(), "softcore".into()))
+        .unwrap()
+        .push(Rev {
+            content_digest: content_digest(&other),
+            digest: rev_digest(2, "other"),
+            files: other.clone(),
+        });
+    drop(sync);
+    let sync = w.sync();
+    sync.due_now();
+    assert!(!sync.flush(&a));
+    assert_eq!(w.puts().len(), 4);
+    for first in &w.puts()[..2] {
+        assert_eq!(
+            w.puts()
+                .iter()
+                .filter(|h| h.path == first.path && h.body == first.body)
+                .count(),
+            2
+        );
+    }
+    assert_eq!(w.server("a", "hardcore")[1].files, hard);
+    assert_eq!(w.server("a", "softcore")[1].files, other);
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    assert_eq!(saves::read_mode(&w.live(), Mode::Softcore).unwrap(), other);
+    assert_eq!(saves::read_mode(&w.live(), Mode::Hardcore).unwrap(), hard);
+    let kept = fs::read_dir(w.dir.path().join("data/kept"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(saves::read_mode(&kept, Mode::Softcore).unwrap(), soft(1));
+    assert!(saves::read_mode(&kept, Mode::Hardcore).unwrap().is_empty());
+    sync.capture(None).unwrap();
+    assert!(!sync.flush(&a));
+    assert_eq!(w.puts().len(), 4);
+    for mode in ["softcore", "hardcore"] {
+        assert_eq!(w.server("a", mode).len(), 2);
+    }
+}
