@@ -2,7 +2,7 @@
 
 Status: native interface implemented ([#326](https://github.com/synpoox/resurrected-launcher/issues/326), `src-tauri/src/alpha/`); Play integration is [#328](https://github.com/synpoox/resurrected-launcher/issues/328) and [#329](https://github.com/synpoox/resurrected-launcher/issues/329). Game build stamp, sync and launch: [alpha-sync.md](alpha-sync.md). Decision: [ADR 0005](../adr/0005-alpha-league-loads-only-release-extensions.md).
 
-Alpha League runs from its own mod folder, `mods/PD2RLeague`, on the same D2R installation as Standard's `mods/PD2Resurrected`. Nothing here adds a second installation, reads or writes anything outside the game folder, edits the loader's global configuration, or starts a process. Every check fails closed: a file or setting that is missing where required, unreadable, malformed or ambiguous refuses Alpha. Standard's readiness and Play are unchanged.
+Alpha League runs from its own mod folder, `mods/PD2RLeague`, on the same D2R installation as Standard's `mods/PD2Resurrected`. Nothing here adds a second installation, reads or writes anything outside the game folder, or starts a process, and the loader's global configuration is edited only to remove Alpha's own trust entry ([below](#alpha-trust-entry)). Every check fails closed: a file or setting that is missing where required, unreadable, malformed or ambiguous refuses Alpha. Standard's readiness and Play are unchanged.
 
 ## Interface
 
@@ -23,7 +23,7 @@ Alpha is the Standard release's build under a separate product: the same `displa
    - Missing, a link, not valid TOML, a duplicate key, two keys differing only in letter case, a setting of the wrong type, or another `d2rloader.toml` in the game folder: refused as invalid. Keys compare ignoring letter case.
    - `[d2rloader.developer] enable_console = true`, or any `[d2rloader] launch_arguments` token containing `debug` (text or a list of text): refused as debug. A `-mod` token is refused as ambiguous.
    - `[d2rloader.advanced] allow_mod_extensions = false` or `ask_before_mod_extensions = false`: refused, as the loader would not load or not check Alpha's files.
-   - `trusted_mods` naming `PD2RLeague` (ignoring case and trailing dots and spaces) or holding `*` or `?`: refused.
+   - `trusted_mods` naming `PD2RLeague` (ignoring case and trailing dots and spaces) or holding `*` or `?`: refused. Alpha Play alone lets the exact entry through, then removes it ([below](#alpha-trust-entry)).
    - Absent keys take the 1.4.0-beta defaults, which are safe: console off, mod extensions loaded and checked, `trusted_mods = []`.
 5. No `*.dll` directly in `<game>/d2rloader/plugins` and no `*.json` directly in `<game>/d2rloader/patches`, whatever `allow_global_extensions` or a mod's `suppress_global_extensions` says.
 6. `mods/PD2RLeague` is a real folder (not a link or junction). The `*.dll` files directly in its `d2rloader/plugins` and the `*.json` files directly in its `d2rloader/patches` are exactly the release's, each with its published size and SHA-256.
@@ -32,6 +32,17 @@ Alpha is the Standard release's build under a separate product: the same `displa
 9. Nothing in `PD2RLeague.mpq` is missing from the release inventory; links and junctions there are refused.
 10. Every `managed` release file, game data included, has its published size and SHA-256, apart from the two startup rewrites below. A file the installed-file record (#300) vouches for by size and modified time is not read again. Without a record every managed file is hashed, which takes about as long as a Repair's check. An edit that keeps a file's size and modified time is not caught, as in #300.
 11. Loader identity: the release allows exactly `loader_versions = ["1.4.0-beta"]` (no `loader_series`), pins `D2RLoader.exe`, and every `loader_builds` pin is a file of `ALPHA_LOADER`. The installed `D2RLoader.exe` (22834520 bytes) and `D2RCore.dll` (23290712 bytes) must have exactly the SHA-256 in `ALPHA_LOADER`, whatever their version resource says. Any other build, 1.4 patches included, refuses Alpha.
+
+## Alpha trust entry
+
+D2RLoader 1.4.0-beta offers Allow, which approves the current set of a mod's plugins and patches, and Always allow this mod, which adds the mod to the global `trusted_mods` and skips every later check. Alpha needs the check at each start, so an authorized Alpha Play removes that entry instead of refusing ([#347](https://github.com/synpoox/resurrected-launcher/issues/347), the one exception in [ADR 0005](../adr/0005-alpha-league-loads-only-release-extensions.md)). The player then sees one ordinary Allow prompt per changed set of release plugins and patches, and an unchanged set starts without a prompt.
+
+- Only `play_alpha`, after sign-in, access, readiness, the game build, every preflight check other than this entry, the pull, the operation lock and a check that no game runs. Standard, inspection and preflight write nothing.
+- Only entries equal to `PD2RLeague` ignoring letter case. A wildcard, a name differing in trailing dots or spaces, a duplicate or case-variant key, or any other failed check refuses Alpha and writes nothing; no entry to remove writes nothing.
+- Only the entries, their commas and lines holding nothing else are cut. The result must parse to the same settings minus those entries and pass the strict check; the BOM, comments, line endings and other mods keep their bytes.
+- The `d2rloader` and `d2rloader/config` folders must be real folders and the file a regular file. The new text is written to a sibling file, synced and renamed over the configuration only if it still has the bytes read; a failure removes the sibling and refuses.
+- The strict global check runs again right before the save set is published and the game starts.
+- Windows blocks in-place writers during the final comparison and rename. Another process can still replace the file by rename in that interval. The replacement inherits the folder's default attributes. If the file system cannot replace the open file, Alpha refuses to launch. Removing trust restores normal loader checks even if a later save conflict prevents launch.
 
 ## Startup rewrites of managed configuration
 

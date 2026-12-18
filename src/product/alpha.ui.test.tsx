@@ -156,6 +156,37 @@ describe("the Play mode", () => {
     expect(accountCalls(api)).toEqual([]);
   });
 
+  it("#347: Alpha League alone shows the plugin approval hint under Play, inline, with D2RLoader's button names", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed" });
+    const hint = () => document.querySelector(".alpha-hint");
+    await toggle();
+    expect(hint()).toBeNull();
+    await choose(user, "Alpha League");
+    const h = hint()!;
+    expect(h.textContent).toBe(
+      "First launch or update? If D2RLoader asks for plugin approval, select Allow. Avoid Always allow this mod.",
+    );
+    expect([...h.querySelectorAll("b")].map((b) => b.textContent)).toEqual(["Allow", "Always allow this mod"]);
+    // Inline in the action row after Play and its status line: no dialog, no notice, nothing launched.
+    const act = h.parentElement!;
+    expect(act.classList.contains("act")).toBe(true);
+    expect(act.firstElementChild?.contains(await play())).toBe(true);
+    expect(act.lastElementChild).toBe(h);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(h.closest(".notice")).toBeNull();
+    expect(accountCalls(api)).toEqual([]);
+    // Its own full-width row under Play, quiet; not repeated in the compact Patch Notes row.
+    const css = readFileSync("src/product/product.css", "utf8");
+    expect(css).toMatch(/\.act > \.alpha-hint \{\s*flex: 1 0 100%;\s*margin: -6px 0 0;\s*font-size: 12px;[^}]*color: var\(--muted\);/);
+    expect(css).toMatch(/\.bottom:has\(\.alpha-hint\) \{\s*bottom: 16px;/);
+    await user.click(await screen.findByRole("tab", { name: "Patch Notes" }));
+    await toggle();
+    expect(hint()).toBeNull();
+    await user.click(await screen.findByRole("tab", { name: "Overview" }));
+    await choose(user, "Standard");
+    expect(hint()).toBeNull();
+  });
+
   it("Standard plays account-free, whatever the account says", async () => {
     const { api, user } = mount({ account: "signed_out", access: "unavailable", league: "pending" });
     await choose(user, "Alpha League");
@@ -229,6 +260,7 @@ describe("Alpha League Play", () => {
     await user.click(await play());
     expect(await screen.findByText(/can't be reached/)).toBeTruthy();
     expect(screen.getByText(/Try again in 30 s/)).toBeTruthy();
+    expect(document.querySelector(".alpha-hint")).toBeNull();
     // A role-service outage leaves the public board alone.
     sameBoard();
     expect(blocked(await play())).toBe(true);

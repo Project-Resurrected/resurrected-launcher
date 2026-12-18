@@ -414,6 +414,159 @@ fn debug_tools_refuse_alpha_in_every_toml_spelling() {
         .unwrap();
 }
 
+/// The global configuration's bytes after [`untrust_alpha`] on `text`.
+fn untrusted(i: &Install, text: &str) -> (Result<bool, Refusal>, String) {
+    i.config(text);
+    let result = untrust_alpha(&i.root);
+    (result, fs::read_to_string(at(&i.root, CONFIG)).unwrap())
+}
+
+#[test]
+fn untrust_alpha_removes_only_the_exact_entry_and_keeps_every_other_byte() {
+    let i = install();
+    let crlf = "# player notes\r\n[d2rloader.advanced]\r\n# trusted\r\ntrusted_mods = [\r\n  \
+                \"PD2Resurrected\", # mine\r\n  \"PD2RLeague\",\r\n  \"Other\",\r\n]\r\n\
+                entity_pool_mb = 2040\r\n";
+    for (before, after) in [
+        (
+            "[d2rloader.advanced]\ntrusted_mods = [\"PD2Resurrected\", \"pd2rleague\"]\n",
+            "[d2rloader.advanced]\ntrusted_mods = [\"PD2Resurrected\"]\n",
+        ),
+        (
+            "[d2rloader.advanced]\ntrusted_mods = ['PD2RLeague']\n",
+            "[d2rloader.advanced]\ntrusted_mods = []\n",
+        ),
+        (
+            "[d2rloader.advanced]\ntrusted_mods = [ \"PD2RLeague\" , \"Other\" ] # x\n",
+            "[d2rloader.advanced]\ntrusted_mods = [ \"Other\" ] # x\n",
+        ),
+        (
+            crlf,
+            "# player notes\r\n[d2rloader.advanced]\r\n# trusted\r\ntrusted_mods = [\r\n  \
+             \"PD2Resurrected\", # mine\r\n  \"Other\",\r\n]\r\nentity_pool_mb = 2040\r\n",
+        ),
+        (
+            "[d2rloader]\nadvanced = { trusted_mods = [\"PD2RLeague\", \"Other\"] }\n",
+            "[d2rloader]\nadvanced = { trusted_mods = [\"Other\"] }\n",
+        ),
+        (
+            "d2rloader.advanced.trusted_mods = [\"Other\", \"PD2RLeague\", \"PD2RLEAGUE\"]\n",
+            "d2rloader.advanced.trusted_mods = [\"Other\"]\n",
+        ),
+        (
+            "\u{feff}[d2rloader.advanced]\ntrusted_mods = [\n  \"PD2RLeague\"\n]\n",
+            "\u{feff}[d2rloader.advanced]\ntrusted_mods = [\n]\n",
+        ),
+    ] {
+        assert_eq!(
+            untrusted(&i, before),
+            (Ok(true), after.to_owned()),
+            "{before}"
+        );
+        i.preflight().unwrap();
+        // Nothing left to remove: no write.
+        assert_eq!(untrust_alpha(&i.root), Ok(false));
+        assert_eq!(
+            fs::read_dir(at(&i.root, "d2rloader/config"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn untrust_alpha_writes_nothing_without_an_exact_entry_or_on_refusal() {
+    let i = install();
+    for text in [
+        SAFE_GLOBAL,
+        "[d2rloader.advanced]\ntrusted_mods = [\"PD2Resurrected\"]\n",
+        "[d2rloader.advanced]\ntrusted_mods = [\"PD2RLeague. \"]\n",
+        "[d2rloader.advanced]\ntrusted_mods = [\"*\"]\n",
+    ] {
+        assert_eq!(untrusted(&i, text), (Ok(false), text.to_owned()), "{text}");
+    }
+    let unchecked = Err(Refusal::ModExtensionsUnchecked("trusted_mods".into()));
+    for (text, refusal) in [
+        (
+            "[d2rloader.advanced]\ntrusted_mods = [\"PD2RLeague\", \"*\"]\n",
+            unchecked.clone(),
+        ),
+        (
+            "[d2rloader.advanced]\ntrusted_mods = [\"PD2RLeague\", \"PD2RLeague. \"]\n",
+            unchecked,
+        ),
+        (
+            "[d2rloader.developer]\nenable_console = true\n\
+             [d2rloader.advanced]\ntrusted_mods = [\"PD2RLeague\"]\n",
+            Err(Refusal::DebugEnabled("enable_console".into())),
+        ),
+        (
+            "[d2rloader.advanced]\ntrusted_mods = [\"PD2RLeague\"]\nTrusted_Mods = []\n",
+            Err(Refusal::ConfigInvalid(
+                "d2rloader.advanced.trusted_mods is set twice".into(),
+            )),
+        ),
+    ] {
+        assert_eq!(untrusted(&i, text), (refusal, text.to_owned()), "{text}");
+    }
+    let sibling = at(&i.root, "d2rloader/config/d2rloader.toml.pd2r-launcher.tmp");
+    fs::write(&sibling, b"unrelated").unwrap();
+    // A change since the read is never overwritten.
+    let text = "[d2rloader.advanced]\ntrusted_mods = [\"PD2RLeague\"]\n";
+    i.config(text);
+    assert!(matches!(
+        replace_config(&at(&i.root, CONFIG), b"earlier", b"later"),
+        Err(Refusal::ConfigInvalid(_))
+    ));
+    assert_eq!(fs::read_to_string(at(&i.root, CONFIG)).unwrap(), text);
+    assert_eq!(fs::read(&sibling).unwrap(), b"unrelated");
+    assert_eq!(fs::read_dir(sibling.parent().unwrap()).unwrap().count(), 2);
+    // Strict preflight still refuses the entry; only Play's own preflight lets it by.
+    assert_eq!(
+        i.preflight(),
+        Err(Refusal::ModExtensionsUnchecked("trusted_mods".into()))
+    );
+    super::play_preflight(
+        &i.root,
+        &i.alpha,
+        &i.standard,
+        &Readiness::Ready,
+        &i.state,
+        &trusted(),
+    )
+    .unwrap();
+}
+
+/// A configuration folder reached through a junction is never written.
+#[cfg(windows)]
+#[test]
+fn untrust_alpha_refuses_a_linked_config_folder() {
+    let i = install();
+    let text = "[d2rloader.advanced]\ntrusted_mods = [\"PD2RLeague\"]\n";
+    i.config(text);
+    let real = i.root.join("elsewhere");
+    fs::rename(at(&i.root, "d2rloader/config"), &real).unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(at(&i.root, "d2rloader/config"))
+        .arg(&real)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !made {
+        eprintln!("SKIPPED: mklink /J failed");
+        return;
+    }
+    assert!(matches!(
+        untrust_alpha(&i.root),
+        Err(Refusal::ConfigInvalid(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(real.join("d2rloader.toml")).unwrap(),
+        text
+    );
+}
+
 #[test]
 fn unchecked_mod_extensions_refuse_alpha_in_every_toml_spelling() {
     let i = install();

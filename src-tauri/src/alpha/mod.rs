@@ -5,8 +5,10 @@
 //! ([`check_release`] first), so it writes only under `mods/PD2RLeague` and keeps
 //! every [`crate::contract::WriteGuard`] rule. [`preflight`] then checks, read-only,
 //! that a launch would load only release-approved extensions with debug tools off,
-//! and returns the [`AlphaProfile`] Play (#328, #329) starts. Nothing here writes,
-//! changes the loader's global configuration or starts a process. Every check fails
+//! and returns the [`AlphaProfile`] Play (#328, #329) starts. Nothing here starts a
+//! process, and the loader's global configuration changes in one narrow case only:
+//! [`untrust_alpha`], called by an authorized Alpha Play before publishing saves,
+//! removes the exact `PD2RLeague` entry from `trusted_mods` (#347). Every check fails
 //! closed: anything unread, unexpected or ambiguous refuses Alpha. Passing preflight is
 //! not runtime proof of isolation (see `docs/specs/alpha-profile.md`).
 //!
@@ -369,6 +371,32 @@ pub(crate) fn preflight_with(
     state: &Mutex<StateStore>,
     trusted: &TrustedLoader,
 ) -> Result<AlphaProfile, Refusal> {
+    checked_preflight(d2r, alpha, standard, readiness, state, trusted, false)
+}
+
+/// [`preflight_with`] for an authorized Alpha Play, which then calls [`untrust_alpha`]:
+/// the exact `PD2RLeague` entry in the global `trusted_mods` is let through here and
+/// nothing else is relaxed.
+pub(crate) fn play_preflight(
+    d2r: &Path,
+    alpha: &ReleaseManifest,
+    standard: &ReleaseManifest,
+    readiness: &Readiness,
+    state: &Mutex<StateStore>,
+    trusted: &TrustedLoader,
+) -> Result<AlphaProfile, Refusal> {
+    checked_preflight(d2r, alpha, standard, readiness, state, trusted, true)
+}
+
+fn checked_preflight(
+    d2r: &Path,
+    alpha: &ReleaseManifest,
+    standard: &ReleaseManifest,
+    readiness: &Readiness,
+    state: &Mutex<StateStore>,
+    trusted: &TrustedLoader,
+    alpha_trusted_ok: bool,
+) -> Result<AlphaProfile, Refusal> {
     check_release(alpha, standard)?;
     if !matches!(readiness, Readiness::Ready | Readiness::UpdateAvailable) {
         return Err(Refusal::NotReady(format!("{readiness:?}")));
@@ -389,7 +417,7 @@ pub(crate) fn preflight_with(
             alpha.release_id
         )));
     };
-    check_global_config(&global_config(d2r)?)?;
+    check_global_config(&global_config(d2r)?.1, alpha_trusted_ok)?;
     let found: Vec<_> = [(PLUGINS, "dll"), (PATCHES, "json")]
         .into_iter()
         .map(|(dir, ext)| {
@@ -503,10 +531,10 @@ fn invalid<T>(s: String) -> Result<T, Refusal> {
     Err(Refusal::ConfigInvalid(s))
 }
 
-/// The global `d2rloader.toml`, parsed. Missing, unreadable, linked or malformed
-/// (duplicate keys included) refuses; so does a second `d2rloader.toml` in the game
-/// folder, as which file the loader reads then is not verified.
-fn global_config(d2r: &Path) -> Result<Table, Refusal> {
+/// The global `d2rloader.toml`'s text and parsed table. Missing, unreadable, linked or
+/// malformed (duplicate keys included) refuses; so does a second `d2rloader.toml` in
+/// the game folder, as which file the loader reads then is not verified.
+fn global_config(d2r: &Path) -> Result<(String, Table), Refusal> {
     if fs::symlink_metadata(at(d2r, "d2rloader.toml")).is_ok() {
         return invalid(
             "d2rloader.toml in the game folder makes the configuration ambiguous".into(),
@@ -522,8 +550,193 @@ fn global_config(d2r: &Path) -> Result<Table, Refusal> {
         Err(e) => return Err(io("reading the loader configuration", e)),
     }
     let text = fs::read_to_string(&path).map_err(|e| io("reading the loader configuration", e))?;
+    let table = parse_config(&text)?;
+    Ok((text, table))
+}
+
+fn parse_config(text: &str) -> Result<Table, Refusal> {
     text.parse::<Table>()
         .or_else(|e| invalid(format!("{CONFIG} is not valid TOML: {}", e.message())))
+}
+
+/// The strict global configuration check ([`preflight`]'s), run again by Alpha Play
+/// right before it publishes the save set and starts the game.
+pub(crate) fn check_global(d2r: &Path) -> Result<(), Refusal> {
+    check_global_config(&global_config(d2r)?.1, false)
+}
+
+const TRUSTED_MODS: [&str; 3] = ["d2rloader", "advanced", "trusted_mods"];
+
+/// An exact `PD2RLeague` entry, as D2RLoader's "Always allow this mod" writes it.
+fn trusts_alpha(v: &Value) -> bool {
+    v.as_str()
+        .is_some_and(|n| n.eq_ignore_ascii_case(ALPHA_FOLDER))
+}
+
+/// Removes every exact `PD2RLeague` entry from the global `trusted_mods` and returns
+/// whether it wrote (#347): the one global loader setting Alpha changes, so D2RLoader
+/// checks Alpha's plugins and patches again and Allow approves only the current set.
+/// It never adds trust or relaxes another setting.
+///
+/// Called only by an authorized Alpha Play after [`play_preflight`], under the
+/// operation lock with no game running. Writes nothing when no exact entry is listed,
+/// and refuses, writing nothing, when the folders are links, the file is unsafe or
+/// unparsable, any other setting would change, or the result fails [`check_global`]
+/// (a wildcard, or a name differing only in trailing dots or spaces, is refused, never
+/// removed). Only the entries' text, their separators and lines holding nothing else
+/// are cut; every other byte (BOM, comments, line endings, other mods) is kept. The
+/// file is replaced by a rename from a sibling, and only if it still has the bytes read.
+pub(crate) fn untrust_alpha(d2r: &Path) -> Result<bool, Refusal> {
+    for dir in ["d2rloader", "d2rloader/config"] {
+        match fs::symlink_metadata(at(d2r, dir)) {
+            Ok(m) if real_dir(&m) => {}
+            _ => return invalid(format!("{dir} is not a real folder")),
+        }
+    }
+    let (text, old) = global_config(d2r)?;
+    match lookup(&old, &TRUSTED_MODS)? {
+        Some(Value::Array(names)) if names.iter().any(trusts_alpha) => {}
+        _ => return Ok(false),
+    }
+    let bom = if text.starts_with('\u{feff}') {
+        "\u{feff}"
+    } else {
+        ""
+    };
+    let body = &text[bom.len()..];
+    let de = toml::de::DeTable::parse(body)
+        .or_else(|e| invalid(format!("{CONFIG} is not valid TOML: {}", e.message())))?;
+    let mut cur = de.get_ref();
+    let mut spans = Vec::new();
+    for (i, key) in TRUSTED_MODS.iter().enumerate() {
+        let Some((_, v)) = cur
+            .iter()
+            .find(|(k, _)| k.get_ref().eq_ignore_ascii_case(key))
+        else {
+            return invalid("trusted_mods could not be located".into());
+        };
+        match v.get_ref() {
+            toml::de::DeValue::Table(t) if i < 2 => cur = t,
+            toml::de::DeValue::Array(a) if i == 2 => {
+                spans = (a.iter())
+                    .filter(|e| matches!(e.get_ref(), toml::de::DeValue::String(n) if n.eq_ignore_ascii_case(ALPHA_FOLDER)))
+                    .map(|e| e.span())
+                    .collect();
+            }
+            _ => return invalid("trusted_mods could not be located".into()),
+        }
+    }
+    let mut edited = body.to_owned();
+    for span in spans.into_iter().rev() {
+        cut_entry(&mut edited, span);
+    }
+    let mut expected = old;
+    let names = trusted_mods_mut(&mut expected)
+        .ok_or_else(|| Refusal::ConfigInvalid("trusted_mods could not be located".into()))?;
+    names.retain(|v| !trusts_alpha(v));
+    if parse_config(&edited)? != expected {
+        return invalid("removing PD2RLeague from trusted_mods would change other settings".into());
+    }
+    check_global_config(&expected, false)?;
+    replace_config(
+        &at(d2r, CONFIG),
+        text.as_bytes(),
+        format!("{bom}{edited}").as_bytes(),
+    )?;
+    Ok(true)
+}
+
+fn trusted_mods_mut(t: &mut Table) -> Option<&mut Vec<Value>> {
+    let mut cur = t;
+    for key in &TRUSTED_MODS[..2] {
+        cur = (cur.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(key))?.1).as_table_mut()?;
+    }
+    let key = TRUSTED_MODS[2];
+    (cur.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(key))?.1).as_array_mut()
+}
+
+/// Cuts the array entry at `span` with its comma (the one after it, else the one
+/// before it on its line), and the whole line when nothing else is on it.
+fn cut_entry(text: &mut String, span: std::ops::Range<usize>) {
+    let b = text.as_bytes();
+    let blank = |i: usize| matches!(b.get(i), Some(b' ' | b'\t'));
+    let (mut start, mut end) = (span.start, span.end);
+    let mut after = end;
+    while blank(after) {
+        after += 1;
+    }
+    if b.get(after) == Some(&b',') {
+        end = after + 1;
+        while blank(end) {
+            end += 1;
+        }
+    } else {
+        let mut before = start;
+        while before > 0 && blank(before - 1) {
+            before -= 1;
+        }
+        if before > 0 && b[before - 1] == b',' {
+            start = before - 1;
+        }
+    }
+    let mut line = start;
+    while line > 0 && blank(line - 1) {
+        line -= 1;
+    }
+    let line_break = [&b"\r\n"[..], b"\n"]
+        .into_iter()
+        .find(|n| b[end..].starts_with(n));
+    if let Some(n) = line_break.filter(|_| line == 0 || b[line - 1] == b'\n') {
+        start = line;
+        end += n.len();
+    }
+    text.replace_range(start..end, "");
+}
+
+/// Replaces `path`, which held `was`, with `now`: written beside it and renamed over
+/// it, and only if it still holds `was` just before the rename.
+fn replace_config(path: &Path, was: &[u8], now: &[u8]) -> Result<(), Refusal> {
+    use std::io::Write;
+    let failed = |e| io("updating the loader configuration", e);
+    // A unique sibling belongs to this launch only. Never unlink an existing file.
+    let nonce = sync::random_hex().map_err(|_| Refusal::Io("no system randomness".into()))?;
+    let tmp = path.with_file_name(format!(".pd2r-{nonce}.tmp"));
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(failed)?;
+    let result = (|| {
+        f.write_all(now)
+            .and_then(|()| f.sync_all())
+            .map_err(failed)?;
+        drop(f);
+        // Deny concurrent writers while comparing and replacing on Windows.
+        // Share delete so the atomic rename can replace the old file.
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const SHARE_READ_DELETE: u32 = 1 | 4;
+            opts.share_mode(SHARE_READ_DELETE);
+        }
+        let mut current = opts.open(path).map_err(failed)?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut current, &mut bytes).map_err(failed)?;
+        if bytes != was {
+            return invalid(format!("{CONFIG} changed while it was updated; try again"));
+        }
+        fs::rename(&tmp, path).map_err(failed)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result?;
+    if fs::read(path).map_err(failed)? != now {
+        return invalid(format!("{CONFIG} changed while it was updated; try again"));
+    }
+    Ok(())
 }
 
 /// The value at `path` (keys compared ignoring ASCII case), `None` when absent. Two
@@ -559,8 +772,9 @@ fn flag(table: &Table, path: &[&str]) -> Result<Option<bool>, Refusal> {
 }
 
 /// Absent keys take the [`ALPHA_LOADER`] defaults, which are safe: console off, mod
-/// extensions loaded and asked about, `trusted_mods = []`.
-fn check_global_config(t: &Table) -> Result<(), Refusal> {
+/// extensions loaded and asked about, `trusted_mods = []`. With `alpha_trusted_ok`,
+/// an exact `PD2RLeague` entry (which [`untrust_alpha`] removes) is let through.
+fn check_global_config(t: &Table, alpha_trusted_ok: bool) -> Result<(), Refusal> {
     if flag(t, &["d2rloader", "developer", "enable_console"])? == Some(true) {
         return Err(Refusal::DebugEnabled("enable_console".into()));
     }
@@ -588,10 +802,13 @@ fn check_global_config(t: &Table) -> Result<(), Refusal> {
             return Err(Refusal::ModExtensionsUnchecked(key.into()));
         }
     }
-    match lookup(t, &["d2rloader", "advanced", "trusted_mods"])? {
+    match lookup(t, &TRUSTED_MODS)? {
         None => {}
         Some(Value::Array(names)) => {
-            for name in names {
+            for name in names
+                .iter()
+                .filter(|n| !(alpha_trusted_ok && trusts_alpha(n)))
+            {
                 let Some(name) = name.as_str() else {
                     return invalid("trusted_mods must list mod names".into());
                 };
