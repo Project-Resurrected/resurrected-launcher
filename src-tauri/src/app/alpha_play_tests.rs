@@ -1603,3 +1603,52 @@ fn a_stale_claim_or_malformed_journal_refuses_and_touches_nothing() {
         assert!(r.standard_record().is_none());
     }
 }
+
+#[test]
+fn the_same_departure_survives_old_bytes_and_an_incomplete_pair() {
+    let r = rig();
+    r.play().unwrap();
+    let run = r.host.spawned.lock().unwrap()[0].2[0].1.clone();
+    let live = r.world.live();
+    let marker = |generation, state: &str| {
+        let text = format!(
+            r#"{{"version":1,"run":"{run}","pid":{PID},"generation":{generation},"state":"{state}"}}"#
+        );
+        fs::write(live.join("pd2r-session.json"), text).unwrap();
+    };
+    let accesses = || r.world.mock.hits("/v1/alpha/access").len();
+    let before = accesses();
+    marker(1, "left");
+    // An access refresh follows a completed pass over the old, empty profile.
+    wait_until("the unchanged departure pass", || accesses() > before);
+    let files = session(7);
+    r.world.play(&files[..1]);
+    std::thread::sleep(Duration::from_millis(2300));
+    assert_eq!(r.world.server("a", "softcore").len(), 1);
+    r.world.play(&files[1..]);
+    wait_until("the delayed pair and stash", || {
+        r.world.server("a", "softcore").len() == 2
+    });
+    assert_eq!(r.host.processes.lock().unwrap()[0].pid, PID);
+
+    marker(2, "in-game");
+    r.world.play(&session(8));
+    std::thread::sleep(Duration::from_millis(2300));
+    assert_eq!(r.world.server("a", "softcore").len(), 2);
+    // Restore the accepted bytes before exit. Neither exit nor the next pull
+    // may create a second accepted revision for this departure.
+    r.world.play(&files);
+    r.host.processes.lock().unwrap().clear();
+    wait_until("exit", || {
+        r.launcher.exit_watches.load(Ordering::SeqCst) == 0
+    });
+    r.play().unwrap();
+    for (name, bytes) in files {
+        assert_eq!(fs::read(live.join(name)).unwrap(), bytes);
+    }
+    assert_eq!(r.world.server("a", "softcore").len(), 2);
+    r.host.processes.lock().unwrap().clear();
+    wait_until("second exit", || {
+        r.launcher.exit_watches.load(Ordering::SeqCst) == 0
+    });
+}

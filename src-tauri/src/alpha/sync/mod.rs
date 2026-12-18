@@ -646,7 +646,7 @@ impl AlphaSync {
         let _g = self.guard();
         self.recover_locked()?;
         // No game runs, so nothing is moving: one read is settled.
-        self.capture_locked(None, Duration::ZERO)
+        self.capture_locked(None, Duration::ZERO).map(|_| ())
     }
 
     fn recover_locked(&self) -> Result<(), LauncherError> {
@@ -667,7 +667,8 @@ impl AlphaSync {
     /// Settles the owner's save set for each mode and queues changed progress for
     /// upload. `still_left` (after a departure hint) is asked after the files
     /// settled; `false` (a rejoin) abandons the capture.
-    pub fn capture(&self, still_left: Option<StillLeft<'_>>) -> Result<(), LauncherError> {
+    /// Returns true only after a complete pass, including unchanged bytes.
+    pub fn capture(&self, still_left: Option<StillLeft<'_>>) -> Result<bool, LauncherError> {
         let _g = self.guard();
         self.capture_locked(still_left, self.settle)
     }
@@ -676,20 +677,20 @@ impl AlphaSync {
         &self,
         still_left: Option<StillLeft<'_>>,
         pause: Duration,
-    ) -> Result<(), LauncherError> {
+    ) -> Result<bool, LauncherError> {
         let Some(profile) = self.owner()?.current else {
-            return Ok(());
+            return Ok(false);
         };
         let mut settled = Vec::new();
         for mode in Mode::BOTH {
             let id = line_id(&profile.account_id, &profile.season, mode);
             match saves::settled(&self.live, mode, pause) {
                 Ok(files) => settled.push((mode, id, files)),
-                Err(Unsettled::Moving) => return Ok(()),
+                Err(Unsettled::Moving) => return Ok(false),
                 Err(Unsettled::Io(e)) => return Err(io_err("reading saves", e)),
                 // Mid-session the game may still be writing a pair; exit decides.
                 Err(Unsettled::Set(wire::SetProblem::Incomplete(_))) if still_left.is_some() => {
-                    return Ok(())
+                    return Ok(false)
                 }
                 // Incomplete at exit or unsendable: the files stay in place and are
                 // kept before any pull replaces them; never uploaded.
@@ -697,12 +698,12 @@ impl AlphaSync {
             }
         }
         if still_left.is_some_and(|f| !f()) {
-            return Ok(());
+            return Ok(false);
         }
         for (mode, id, files) in settled {
             self.queue(&profile, mode, &id, files)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn queue(
