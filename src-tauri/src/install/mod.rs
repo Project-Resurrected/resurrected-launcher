@@ -20,4 +20,5 @@ pub mod plan;
 pub mod preflight;
 pub mod preserve;
 pub(crate) mod record;
+pub mod reuse;
 pub mod transaction;

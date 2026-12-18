@@ -1895,3 +1895,123 @@ fn a_locked_global_plugin_refuses_alpha_and_moves_nothing() {
     assert_eq!(r.loader(), before);
     assert!(r.host.spawned.lock().unwrap().is_empty());
 }
+
+/// A challenges body with `goals` goals and `rewards` rewards per mode.
+fn challenges(season: &str, build: &str, goals: usize, rewards: usize) -> String {
+    let track = serde_json::json!({
+        "completed": 1,
+        "goals": (0..goals)
+            .map(|i| serde_json::json!({"label": format!("Goal {i}"), "value": i, "target": 10}))
+            .collect::<Vec<_>>(),
+        "rewards": (0..rewards)
+            .map(|i| serde_json::json!({"threshold": 3 * (i + 1), "unlocked": false,
+                "title": "t", "badge": "b", "cosmetic": "c"}))
+            .collect::<Vec<_>>(),
+    });
+    serde_json::json!({"season": season, "build": build, "frozen": false,
+        "softcore": track, "hardcore": track})
+    .to_string()
+}
+
+#[test]
+fn alpha_challenges_are_only_this_seasons_and_installed_builds() {
+    use crate::account::tests::Answer;
+    let r = rig();
+    let build = r.alpha_record().unwrap().release_id;
+    let ok = challenges("s1", &build, 12, 4);
+    r.world
+        .force("GET /v1/alpha/challenges", Answer::new(200, ok.clone()));
+    let report = r.launcher.alpha_challenges(&r.account, &r.sync).unwrap();
+    assert_eq!(
+        (report.season.as_str(), report.build.as_str()),
+        ("s1", build.as_str())
+    );
+    assert_eq!(report.hardcore.goals.len(), 12);
+    assert_eq!(
+        r.world.mock.hits("/v1/alpha/challenges")[0].auth.as_deref(),
+        Some("Bearer at-a")
+    );
+
+    // Through the registered handler and the capability ACL.
+    r.world
+        .force("GET /v1/alpha/challenges", Answer::new(200, ok.clone()));
+    let v = invoke(&r.launcher, &r.account, &r.sync, "get_alpha_challenges").unwrap();
+    assert_eq!(v["softcore"]["rewards"].as_array().unwrap().len(), 4);
+
+    for (status, body, code) in [
+        (503, ok.clone(), ErrorCode::AccountUnavailable),
+        (403, ok, ErrorCode::AccountUnavailable),
+        (200, "{\"season\":".into(), ErrorCode::AccountUnavailable),
+        (
+            200,
+            challenges("s1", &build, 11, 4),
+            ErrorCode::AccountUnavailable,
+        ),
+        (
+            200,
+            challenges("s1", &build, 12, 3),
+            ErrorCode::AccountUnavailable,
+        ),
+        (
+            200,
+            challenges("s2", &build, 12, 4),
+            ErrorCode::GameBuildUnsupported,
+        ),
+        (
+            200,
+            challenges("s1", "pd2r-alpha-other", 12, 4),
+            ErrorCode::GameBuildUnsupported,
+        ),
+    ] {
+        r.world.force(
+            "GET /v1/alpha/challenges",
+            Answer::new(status, body.clone()),
+        );
+        let e = r
+            .launcher
+            .alpha_challenges(&r.account, &r.sync)
+            .unwrap_err();
+        assert_eq!(e.code, code, "{status} {body}");
+    }
+
+    r.account.sign_out().unwrap();
+    let hits = r.world.mock.hits("/v1/alpha/challenges").len();
+    let e = r
+        .launcher
+        .alpha_challenges(&r.account, &r.sync)
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotSignedIn);
+    assert_eq!(
+        r.world.mock.hits("/v1/alpha/challenges").len(),
+        hits,
+        "nothing sent"
+    );
+}
+
+/// An account that signs out or switches while the request is in flight gets
+/// nothing: the answer was for the previous account.
+#[test]
+fn an_account_change_during_the_challenges_request_returns_nothing() {
+    use crate::account::tests::Answer;
+    for switch in [false, true] {
+        let r = rig();
+        let build = r.alpha_record().unwrap().release_id;
+        r.world.force(
+            "GET /v1/alpha/challenges",
+            Answer::new(200, challenges("s1", &build, 12, 4)),
+        );
+        let (entered, release) = r.world.hold("/v1/alpha/challenges");
+        let fetch = {
+            let (launcher, account, sync) = (r.launcher.clone(), r.account.clone(), r.sync.clone());
+            std::thread::spawn(move || launcher.alpha_challenges(&account, &sync))
+        };
+        entered.recv_timeout(Duration::from_secs(30)).unwrap();
+        r.account.sign_out().unwrap();
+        if switch {
+            r.account.sign_in().unwrap();
+        }
+        release.send(()).unwrap();
+        let e = fetch.join().unwrap().unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotSignedIn, "switch: {switch}");
+    }
+}

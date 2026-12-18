@@ -65,6 +65,19 @@ Local only: it reads the in-memory cache and the launcher's sync files, never th
 
 **Eligibility cleared** (each emits `product-state-changed`): sign-out, an account switch or expiry (within 5 s); a refusal (`eligible: false` or 403), an outage (transport error, 5xx, unreadable answer) or a lost session. The UI rereads the status on the event. `get_alpha_access` clears the cache on every answer but `eligible`, an outage included.
 
+## Challenges (`get_alpha_challenges`, #355)
+
+`GET /v1/alpha/challenges` is sent with `Account::send_as` as the signed-in account (bearer, renewed once on 401, 64 KiB JSON limit). No UI reads it yet. The command answers `{season, build, frozen, softcore, hardcore}`; each mode is `{completed, goals, rewards}` with exactly 12 goals (`{label, value, target}`) and 4 rewards (`{threshold, unlocked, title, badge, cosmetic}`), and `completed` at most 12. It fails closed and nothing is cached:
+
+| Case | Error |
+|---|---|
+| No pinned season or no account service | `account_unavailable` |
+| Signed out (nothing is sent) | `not_signed_in` |
+| Alpha League not installed (nothing is sent) | `product_not_installed` |
+| Signed out or another account signed in while the request ran | `not_signed_in` |
+| Non-200, unreadable JSON or the wrong shape | `account_unavailable` |
+| `season` other than this build's pinned season, or `build` other than the installed Alpha release id | `game_build_unsupported` |
+
 ## Integration evidence (#330)
 
 Unit tests on disposable fixtures (`src-tauri/src/app/alpha_play_tests.rs`): verified Alpha and Standard install records in one root and state store, D2R 3.4.95032 by stamp, the loopback HTTPS league mock with the real `Account` client, a fake game host, and the real `Launcher::play_alpha` from readiness and preflight to publish, spawn, departure and exit. The only test substitutes are the injected game host and the fixture loader bytes, trusted through a `#[cfg(test)]` field; release builds always check `alpha::ALPHA_LOADER`.
