@@ -1,5 +1,6 @@
 //! PD2R's local MPQ is a physical representation of the same release inventory.
-//! Only the managed files under PD2Resurrected.mpq enter the archive. The journal
+//! Only the managed files under `<mod>.mpq` enter the archive: `PD2Resurrected.mpq`
+//! for Standard, `PD2RLeague.mpq` for Alpha League. The journal
 //! owns the candidate and activation just as it owns other staged entries.
 
 use std::path::Path;
@@ -15,7 +16,8 @@ use crate::state::{InstalledRelease, PackedArchive};
 #[cfg(all(windows, feature = "packed-mpq"))]
 mod storm;
 
-pub(crate) const ARCHIVE: &str = "PD2Resurrected.mpq";
+/// The products that may pack, with their mod folders.
+const PRODUCTS: [(&str, &str); 2] = [("pd2r", "PD2Resurrected"), ("pd2r-alpha", "PD2RLeague")];
 const WORK: &str = ".resurrected-mpq-work";
 #[cfg(all(windows, feature = "packed-mpq"))]
 const V1_LIMIT: u64 = 1 << 32;
@@ -28,14 +30,25 @@ pub(crate) struct Source {
 
 pub(super) fn entry(path: &str) -> Option<&str> {
     let (outer, entry) = path.split_once('/')?;
-    outer.eq_ignore_ascii_case(ARCHIVE).then_some(entry)
+    PRODUCTS
+        .iter()
+        .any(|(_, folder)| outer.eq_ignore_ascii_case(&format!("{folder}.mpq")))
+        .then_some(entry)
+}
+
+/// The MPQ of the product root `root` (or of a manifest's mod folder): `<folder>.mpq`.
+pub(crate) fn name(folder: impl AsRef<Path>) -> String {
+    let folder = folder.as_ref();
+    let folder = folder.file_name().unwrap_or(folder.as_os_str());
+    format!("{}.mpq", folder.to_string_lossy())
 }
 
 pub(super) fn logical_manifest(m: &ReleaseManifest) -> bool {
     // Exclude player-editable defaults, custom directories, and settings that
     // must remain directly addressable by the launcher.
-    m.product_id.0 == "pd2r"
-        && m.mod_folder() == "PD2Resurrected"
+    let archive = name(m.mod_folder());
+    let prefix = format!("{archive}/");
+    PRODUCTS.contains(&(m.product_id.0.as_str(), m.mod_folder()))
         && !m.packs.is_empty()
         && m.inventory
             .files()
@@ -43,16 +56,16 @@ pub(super) fn logical_manifest(m: &ReleaseManifest) -> bool {
             .any(|f| entry(f.path.as_str()) == Some("modinfo.json"))
         && m.inventory.files().iter().all(|f| {
             entry(f.path.as_str()).is_none_or(|name| {
-                f.path.as_str().starts_with("PD2Resurrected.mpq/")
+                f.path.as_str().starts_with(&prefix)
                     && (name == "modinfo.json" || name.starts_with("data/"))
                     && name.is_ascii()
                     && m.ownership_of(&f.path) == Ownership::Managed
-            }) && !f.path.as_str().eq_ignore_ascii_case(ARCHIVE)
+            }) && !f.path.as_str().eq_ignore_ascii_case(&archive)
         })
         && m.inventory
             .empty_dirs()
             .iter()
-            .all(|p| !p.as_str().eq_ignore_ascii_case(ARCHIVE) && entry(p.as_str()).is_none())
+            .all(|p| !p.as_str().eq_ignore_ascii_case(&archive) && entry(p.as_str()).is_none())
         && super::preserve::mandatory_settings(m).all(|s| entry(s.file.as_str()).is_none())
 }
 
@@ -85,7 +98,7 @@ pub(super) fn requested(req: &Request, root: &Path, source: Option<Source>) -> b
     match req.kind {
         OperationKind::Install => {
             supported(req.release)
-                && std::fs::symlink_metadata(root.join(ARCHIVE))
+                && std::fs::symlink_metadata(root.join(name(root)))
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         }
         OperationKind::Update => {
@@ -129,7 +142,8 @@ pub(super) fn check_tree(
             .filter_map(|(p, _)| entry(p).map(str::to_ascii_lowercase))
             .collect();
     }
-    let base = root.join(ARCHIVE);
+    let archive = name(installed.mod_folder());
+    let base = root.join(&archive);
     let mut pending = vec![base.clone()];
     while let Some(dir) = pending.pop() {
         let io = |e| super::journal::io_error("checking loose content", &dir, e);
@@ -151,7 +165,7 @@ pub(super) fn check_tree(
                 pending.push(path);
             } else if !meta.is_file() || !names.remove(&name) {
                 return Err(failure(format!(
-                    "Move the custom override {ARCHIVE}/{name} outside the mod before updating"
+                    "Move the custom override {archive}/{name} outside the mod before updating"
                 )));
             }
         }
@@ -159,8 +173,8 @@ pub(super) fn check_tree(
     Ok(())
 }
 
-pub(super) fn path() -> RelativePath {
-    RelativePath::new(ARCHIVE).expect("fixed MPQ path")
+pub(super) fn path(root: &Path) -> RelativePath {
+    RelativePath::new(name(root)).expect("a product root names a valid MPQ path")
 }
 
 pub(super) fn digest(archive: PackedArchive) -> Digest {
@@ -191,7 +205,8 @@ pub(super) fn prepare(
     let scratch = paths.staging.join(WORK);
     // create_dir refuses a collision with any staged release entry.
     std::fs::create_dir(&scratch).map_err(|e| super::journal::io_error("creating", &scratch, e))?;
-    let candidate = scratch.join(ARCHIVE);
+    let archive = name(&paths.root);
+    let candidate = scratch.join(&archive);
     let built = build(
         req,
         paths,
@@ -224,7 +239,7 @@ pub(super) fn prepare(
     record.packed_archive = Some(receipt);
     *value = serde_json::to_value(record).map_err(|e| failure(e.to_string()))?;
 
-    let staged_content = paths.staging.join(ARCHIVE);
+    let staged_content = paths.staging.join(&archive);
     if staged_content.is_dir() {
         // The staged inventory has already been verified and contains only pack members.
         std::fs::remove_dir_all(&staged_content)
@@ -238,17 +253,17 @@ pub(super) fn prepare(
     plan.to_live.retain(|p| entry(p.as_str()).is_none());
     plan.to_backup.retain(|p| entry(p.as_str()).is_none());
     plan.prune_if_empty
-        .retain(|p| entry(p.as_str()).is_none() && p.as_str() != ARCHIVE);
-    plan.to_live.push(path());
+        .retain(|p| entry(p.as_str()).is_none() && p.as_str() != archive);
+    plan.to_live.push(path(&paths.root));
     inspection
         .expect
-        .retain(|(p, _)| entry(p).is_none() && p != ARCHIVE);
+        .retain(|(p, _)| entry(p).is_none() && *p != archive);
     inspection
         .expect
-        .push((ARCHIVE.into(), Want::File(digest(receipt))));
+        .push((archive.clone(), Want::File(digest(receipt))));
     if inspection.loose_tree {
         // One same-volume rename keeps the complete previous tree recoverable.
-        plan.to_backup.push(path());
+        plan.to_backup.push(path(&paths.root));
     } else {
         inspection.expect_backup.retain(|(p, _)| entry(p).is_none());
     }
@@ -264,6 +279,26 @@ pub(super) struct Metrics {
 
 #[cfg(all(windows, feature = "packed-mpq"))]
 use storm::build;
+#[cfg(all(windows, feature = "packed-mpq"))]
+pub(crate) use storm::{read_member, unpack};
+
+#[cfg(not(all(windows, feature = "packed-mpq")))]
+pub(crate) fn read_member(_: &Path, _: &str) -> Result<Vec<u8>, LauncherError> {
+    Err(failure(
+        "this launcher build does not include local MPQ support",
+    ))
+}
+
+#[cfg(not(all(windows, feature = "packed-mpq")))]
+pub(crate) fn unpack(
+    _: &Path,
+    _: &[(&str, std::path::PathBuf, u64)],
+    _: &std::sync::atomic::AtomicBool,
+) -> Result<(), LauncherError> {
+    Err(failure(
+        "this launcher build does not include local MPQ support",
+    ))
+}
 
 #[cfg(not(all(windows, feature = "packed-mpq")))]
 fn build(

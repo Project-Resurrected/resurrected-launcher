@@ -577,6 +577,86 @@ fn build_pack_chain_for(top: &str) -> Vec<FixtureRelease> {
     out
 }
 
+/// [`PD2R_REAL_LAYOUT`] as a schema-4 Standard `0.8.1` release, in packs `config`
+/// (`d2rloader/config/`), `core` and `data` (`PD2Resurrected.mpq/`). `packed` adds
+/// the managed `d2rloader/packed-mpq-v1.txt`, so it installs as a packed MPQ.
+pub fn real_layout_packs(packed: bool) -> FixtureRelease {
+    let base = release(PD2R_REAL_LAYOUT);
+    let mut doc: Value = serde_json::from_slice(&base.manifest_json).unwrap();
+    let mut payload = base.payload.clone();
+    let mut files = doc["files"].as_array().unwrap().clone();
+    if packed {
+        let marker = b"supported".to_vec();
+        files.push(
+            json!({ "path": "d2rloader/packed-mpq-v1.txt", "size": marker.len(),
+                           "sha256": hex(&marker), "ownership": "managed" }),
+        );
+        payload.insert("d2rloader/packed-mpq-v1.txt".into(), marker);
+    }
+    let group = |p: &str| {
+        if p.starts_with("d2rloader/config/") {
+            "config"
+        } else if p.starts_with("PD2Resurrected.mpq/") {
+            "data"
+        } else {
+            "core"
+        }
+    };
+    let names = ["config", "core", "data"];
+    let id = if packed {
+        "pd2r-real-packed-1"
+    } else {
+        "pd2r-real-loose-1"
+    };
+    for f in &mut files {
+        let path = f["path"].as_str().unwrap().to_owned();
+        f["pack"] = json!(names.iter().position(|n| *n == group(&path)).unwrap());
+    }
+    let mut packs = Vec::new();
+    let mut packs_json = Vec::new();
+    for name in names {
+        let members: BTreeMap<String, Vec<u8>> = (payload.iter())
+            .filter(|(p, _)| group(p) == name)
+            .map(|(p, b)| (p.clone(), b.clone()))
+            .collect();
+        let mut canonical = String::from("d2r-pack-content-v1\n");
+        for (path, bytes) in &members {
+            canonical.push_str(&format!("{path}\t{}\t{}\n", bytes.len(), hex(bytes)));
+        }
+        let cid = hex(canonical.as_bytes());
+        let bytes = archive("PD2Resurrected", &members, &[], None);
+        packs_json.push(json!({
+            "name": name,
+            "content_id": cid,
+            "archive": {
+                "url": format!("{FIXTURE_HOST}/pd2r/{id}/pack-{cid}.7z"),
+                "format": "7z",
+                "size": bytes.len(),
+                "sha256": hex(&bytes),
+                "file_count": members.len(),
+                "total_size": members.values().map(Vec::len).sum::<usize>(),
+            }
+        }));
+        packs.push(bytes);
+    }
+    doc["schema_version"] = json!(4);
+    doc["release_id"] = json!(id);
+    doc["display_version"] = json!("0.8.1");
+    doc.as_object_mut().unwrap().remove("archive");
+    doc["packs"] = json!(packs_json);
+    doc["files"] = json!(files);
+    let manifest_json = serde_json::to_vec_pretty(&doc).unwrap();
+    let manifest = ReleaseManifest::parse(&manifest_json)
+        .unwrap_or_else(|e| panic!("fixture {id} fails validation: {e:?}"));
+    FixtureRelease {
+        manifest,
+        manifest_json,
+        archive: Vec::new(),
+        packs,
+        payload,
+    }
+}
+
 /// A schema-3 release feed recommending each of `releases` (one per product).
 /// The URLs are public-looking; the bytes are served at
 /// [`FixtureRelease::manifest_path`] by [`FixtureServer::serve`].

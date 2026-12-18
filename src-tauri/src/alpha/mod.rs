@@ -161,10 +161,11 @@ fn io(what: &str, e: io::Error) -> Refusal {
 /// The manifest paths of the mod's two `modinfo.json` files: the mod root's and its
 /// data folder's.
 fn modinfo_paths(m: &ReleaseManifest) -> [String; 2] {
-    [
-        "modinfo.json".into(),
-        format!("{}.mpq/modinfo.json", m.mod_folder()),
-    ]
+    modinfo_paths_of(m.mod_folder())
+}
+
+fn modinfo_paths_of(folder: &str) -> [String; 2] {
+    ["modinfo.json".into(), format!("{folder}.mpq/modinfo.json")]
 }
 
 /// `path` without `prefix`, compared ignoring ASCII case as Windows does.
@@ -229,6 +230,130 @@ pub fn check_release(alpha: &ReleaseManifest, standard: &ReleaseManifest) -> Res
         }
     }
     check_same_build(alpha, standard)
+}
+
+/// The Alpha League release of the verified Standard release manifest `standard`
+/// (its exact bytes), as PD2R's `tools/alpha_stage.py` stages it (#352): product
+/// `pd2r-alpha`, release id `pd2r-alpha-<version>`, installed to `mods/PD2RLeague`
+/// with saves in `PD2RLeague`, `PD2Resurrected.mpq/` as `PD2RLeague.mpq/`, both
+/// `modinfo.json` files [`ALPHA_MODINFO`], `d2rloader.toml` managed and no required
+/// settings. Every other byte, and every pack download, is Standard's: a schema-4
+/// release's packs keep Standard's assets, so the install extracts them through
+/// Standard's listing ([`crate::install::extract::extract_packs`]). Deterministic.
+///
+/// Returns the manifest and the bytes it parses from (whose SHA-256 identifies it);
+/// the parsed packs' `content_id` and `archive` are then set back to Standard's. It
+/// passes [`check_release`] against `standard`, or is refused.
+pub fn derive_manifest(standard: &[u8]) -> Result<(ReleaseManifest, Vec<u8>), Refusal> {
+    use serde_json::{json, Value as Json};
+    let refuse = |s: String| Refusal::NotAlphaRelease(s);
+    let source = ReleaseManifest::parse(standard).map_err(|e| refuse(e.to_string()))?;
+    if source.product_id.0 != STANDARD_PRODUCT || source.mod_folder() != STANDARD_FOLDER {
+        return Err(refuse(format!(
+            "{} is not the Standard release",
+            source.release_id
+        )));
+    }
+    let mut doc: Json = serde_json::from_slice(standard).map_err(|e| refuse(e.to_string()))?;
+    doc["product_id"] = json!(ALPHA_PRODUCT);
+    doc["release_id"] = json!(format!("{ALPHA_PRODUCT}-{}", source.display_version));
+    doc["install_root"] = json!(format!("mods/{ALPHA_FOLDER}"));
+    doc["saves"]["folder"] = json!(ALPHA_FOLDER);
+    doc["compatibility"]["required_settings"] = json!([]);
+    let data = format!("{STANDARD_FOLDER}.mpq/");
+    let modinfo = hex(&Sha256::digest(ALPHA_MODINFO));
+    let mut files = Vec::new();
+    for f in doc["files"].as_array_mut().into_iter().flatten() {
+        let path = f["path"].as_str().unwrap_or_default();
+        let path = match strip_ci(path, &data) {
+            Some(rest) => format!("{ALPHA_FOLDER}.mpq/{rest}"),
+            None => path.to_owned(),
+        };
+        if modinfo_paths(&source)
+            .iter()
+            .chain(&modinfo_paths_of(ALPHA_FOLDER))
+            .any(|m| m.eq_ignore_ascii_case(&path))
+        {
+            f["size"] = json!(ALPHA_MODINFO.len());
+            f["sha256"] = json!(modinfo);
+        }
+        if path.eq_ignore_ascii_case(CONFIG) {
+            f["ownership"] = json!("managed");
+            if let Some(o) = f.as_object_mut() {
+                o.remove("previous_default_sha256");
+            }
+        }
+        f["path"] = json!(path);
+        let parsed = || -> Option<ExpectedFile> {
+            Some(ExpectedFile {
+                path: crate::contract::RelativePath::new(f["path"].as_str()?).ok()?,
+                size: f["size"].as_u64()?,
+                sha256: f["sha256"].as_str()?.parse().ok()?,
+            })
+        };
+        files.push((
+            f["pack"].as_u64(),
+            parsed().ok_or_else(|| refuse("malformed file".into()))?,
+        ));
+    }
+    let total = |members: &[ExpectedFile]| members.iter().map(|f| f.size).sum::<u64>();
+    if let Some(packs) = doc.get_mut("packs").and_then(Json::as_array_mut) {
+        // Valid identities over the renamed members, for parsing only.
+        for (i, p) in packs.iter_mut().enumerate() {
+            let members: Vec<_> = (files.iter())
+                .filter(|(pack, _)| *pack == Some(i as u64))
+                .map(|(_, f)| f.clone())
+                .collect();
+            // `pack_content_id` (docs/specs/release-packs.md), which catalog keeps private.
+            let mut lines: Vec<_> = (members.iter())
+                .map(|f| format!("{}\t{}\t{}\n", f.path.as_str(), f.size, f.sha256))
+                .collect();
+            lines.sort();
+            let id = hex(&Sha256::digest(
+                format!("d2r-pack-content-v1\n{}", lines.concat()).as_bytes(),
+            ));
+            let url = p["archive"]["url"].as_str().unwrap_or_default();
+            let base = url.rsplit_once("/pack-").map_or(url, |(b, _)| b);
+            p["archive"]["url"] = json!(format!("{base}/pack-{id}.7z"));
+            p["archive"]["total_size"] = json!(total(&members));
+            p["content_id"] = json!(id);
+        }
+        // The complete archive is Standard's, for manual installs only.
+        if let Some(o) = doc.as_object_mut() {
+            o.remove("archive");
+        }
+    } else if doc["archive"].is_object() {
+        let all: Vec<_> = files.iter().map(|(_, f)| f.clone()).collect();
+        doc["archive"]["total_size"] = json!(total(&all));
+    }
+    let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| refuse(e.to_string()))?;
+    let mut alpha = ReleaseManifest::parse(&bytes).map_err(|e| refuse(e.to_string()))?;
+    for (a, s) in alpha.packs.iter_mut().zip(&source.packs) {
+        a.content_id = s.content_id.clone();
+        a.archive = s.archive.clone();
+    }
+    if source.packs.is_empty() {
+        alpha.archive = source.archive.clone();
+    }
+    check_release(&alpha, &source)?;
+    Ok((alpha, bytes))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Standard's verified installation in `d2r`, to seed a fresh Alpha install of the
+/// [`derive_manifest`] release with ([`crate::install::ops::run_seeded`]): matching
+/// files are taken from it, and both `modinfo.json` files are [`ALPHA_MODINFO`].
+/// `None` when State records no verified `standard` installation there.
+pub fn seed<'a>(
+    state: &Mutex<StateStore>,
+    d2r: &Path,
+    standard: &'a ReleaseManifest,
+) -> Result<Option<crate::install::reuse::Seed<'a>>, LauncherError> {
+    let fixed = modinfo_paths_of(ALPHA_FOLDER).map(|p| (p, ALPHA_MODINFO));
+    crate::install::reuse::Seed::installed(state, d2r, standard, fixed.into())
 }
 
 /// The two releases carry the same PD2R build: the same version and game builds, and
@@ -444,10 +569,16 @@ fn checked_preflight(
     }
     check_extensions(&root, alpha)?;
     check_mod_config(&root, alpha)?;
-    check_modinfo(&root, alpha)?;
-    check_data_folder(&root, alpha)?;
     let stamps = record::load(&record_path, &root, &installed).unwrap_or_default();
-    check_inventory(&root, alpha, stamps)?;
+    let packed = installed.packed_archive;
+    if let Some(receipt) = packed {
+        check_mpq(&root, alpha, receipt, stamps.clone())?;
+    }
+    check_modinfo(&root, alpha, packed.is_some())?;
+    if packed.is_none() {
+        check_data_folder(&root, alpha)?;
+    }
+    check_inventory(&root, alpha, stamps, packed.is_some())?;
     check_loader(d2r, alpha, trusted)?;
     Ok(AlphaProfile {
         root,
@@ -460,13 +591,18 @@ fn checked_preflight(
 /// SHA-256, or is a startup rewrite that [`rewritten`] maps back to them. A file the
 /// installed-file record (#300) vouches for by its size and modified time is not read
 /// again; with no record every managed file is hashed.
+///
+/// Packed, the MPQ's members are vouched for by [`check_mpq`] and skipped here.
 fn check_inventory(
     root: &Path,
     alpha: &ReleaseManifest,
     trusted: record::Stamps,
+    packed: bool,
 ) -> Result<(), Refusal> {
+    let data = format!("{}.mpq/", alpha.mod_folder());
     let managed: Vec<_> = (alpha.inventory.files().iter())
         .filter(|f| alpha.ownership_of(&f.path) == Ownership::Managed)
+        .filter(|f| !packed || strip_ci(f.path.as_str(), &data).is_none())
         .collect();
     let paths: Vec<_> = (managed.iter())
         .map(|f| (at(root, f.path.as_str()), f.path.as_str().to_owned()))
@@ -1032,16 +1168,45 @@ fn check_mod_config(root: &Path, alpha: &ReleaseManifest) -> Result<(), Refusal>
     Ok(())
 }
 
+/// The packed `PD2RLeague.mpq` is a regular file (not a link or junction) with the
+/// size and SHA-256 recorded when its every member was verified against the release
+/// (#352), or one the installed-file record vouches for by size and modified time.
+fn check_mpq(
+    root: &Path,
+    alpha: &ReleaseManifest,
+    receipt: crate::state::PackedArchive,
+    trusted: record::Stamps,
+) -> Result<(), Refusal> {
+    let name = crate::install::packed::name(alpha.mod_folder());
+    let path = at(root, &name);
+    let regular = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+    let want = OnDisk::File((receipt.size, *receipt.sha256.as_bytes()));
+    if !regular || Files::trusting(trusted).on_disk(&path, &name)? != want {
+        return Err(Refusal::MissingFile(name));
+    }
+    Ok(())
+}
+
 /// Both `modinfo.json` files have the release's bytes and name `PD2RLeague` with
-/// savepath `PD2RLeague`.
-fn check_modinfo(root: &Path, alpha: &ReleaseManifest) -> Result<(), Refusal> {
+/// savepath `PD2RLeague`. Packed, the data folder's is read from the MPQ.
+fn check_modinfo(root: &Path, alpha: &ReleaseManifest, packed: bool) -> Result<(), Refusal> {
+    let data = format!("{}.mpq/", alpha.mod_folder());
     for rel in modinfo_paths(alpha) {
         let f = find(alpha, &rel).ok_or_else(|| Refusal::MissingFile(rel.clone()))?;
         let path = at(root, f.path.as_str());
-        if !file_matches(&path, f)? {
-            return Err(Refusal::MissingFile(rel));
-        }
-        let bytes = fs::read(&path).map_err(|e| io("reading modinfo.json", e))?;
+        let bytes = match strip_ci(f.path.as_str(), &data).filter(|_| packed) {
+            Some(member) => {
+                let mpq = at(root, &crate::install::packed::name(alpha.mod_folder()));
+                let bytes = crate::install::packed::read_member(&mpq, member)?;
+                let sha = hex(&Sha256::digest(&bytes));
+                if bytes.len() as u64 != f.size || sha != f.sha256.to_string() {
+                    return Err(Refusal::MissingFile(rel));
+                }
+                bytes
+            }
+            None if !file_matches(&path, f)? => return Err(Refusal::MissingFile(rel)),
+            None => fs::read(&path).map_err(|e| io("reading modinfo.json", e))?,
+        };
         if !names_alpha(&bytes) {
             return Err(Refusal::NotAlphaRelease(format!(
                 "{rel} does not name {ALPHA_FOLDER} with savepath {ALPHA_FOLDER}/"

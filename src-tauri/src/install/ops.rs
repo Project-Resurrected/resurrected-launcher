@@ -21,6 +21,7 @@ use super::plan::{self, Conflict, Inspection, Request};
 use super::preflight::Host;
 use super::preserve::{walk, Files};
 use super::record::{self, Stamps};
+use super::reuse::Seed;
 use super::transaction::{self, Context, InstalledRecordSink, RecordChange, Recovery, Steps};
 use crate::catalog::ReleaseManifest;
 use crate::contract::{
@@ -220,6 +221,8 @@ struct OpSteps<'a> {
     /// What live verification read, for the installed-file record (#300).
     live: Stamps,
     packed_prepared: bool,
+    /// A seeded install: the source and the target paths it supplies.
+    seed: Option<(&'a Seed<'a>, std::collections::BTreeSet<String>)>,
 }
 
 impl Steps for OpSteps<'_> {
@@ -335,12 +338,17 @@ impl Steps for OpSteps<'_> {
                     packs,
                     &tx,
                     local,
+                    self.seed.as_ref().map(|s| s.0.manifest),
                     cancel,
                     &mut unpacked,
-                )
+                )?;
+                match &self.seed {
+                    Some((seed, reusable)) => seed.fill(m, tx.staging(), reusable, cancel),
+                    None => Ok(()),
+                }
             }
             Boundary::StagedInventoryVerified => {
-                let inventory = staged_inventory(self.req, packs)?;
+                let inventory = staged_inventory(self.req, packs, self.seed.is_some())?;
                 verify_staging(&tx, &inventory, cancel, &mut |d, t| injector.files(d, t))?;
                 // Recheck preservation right before the first live mutation; a file
                 // unchanged since the first inspection, by size and time, is not reread.
@@ -496,9 +504,14 @@ impl Steps for OpSteps<'_> {
 /// What staging must hold exactly: the whole inventory for schema 3 and clean
 /// install (staging becomes the live root), otherwise the members of the packs
 /// fetched plus every required empty dir. Only the planned entries move live.
-fn staged_inventory(req: &Request, packs: &[usize]) -> Result<ExpectedInventory, LauncherError> {
+/// A seeded install stages the whole inventory too.
+fn staged_inventory(
+    req: &Request,
+    packs: &[usize],
+    seeded: bool,
+) -> Result<ExpectedInventory, LauncherError> {
     let m = req.release;
-    if m.packs.is_empty() || req.kind == OperationKind::CleanInstall {
+    if m.packs.is_empty() || req.kind == OperationKind::CleanInstall || seeded {
         return Ok(m.inventory.clone());
     }
     let files = packs
@@ -534,7 +547,26 @@ pub fn clean_install_backups(root: &Path) -> Vec<PathBuf> {
 /// failure or [`ErrorCode::Cancelled`] restores the previous installation; see
 /// [`transaction::run`].
 pub fn run(env: &Env, req: &Request) -> Result<Report, LauncherError> {
+    run_seeded(env, req, None)
+}
+
+/// [`run`] for a fresh schema-4 install that takes the files `seed`, another
+/// product's verified installation, has with the release's bytes, and downloads
+/// only the packs holding the rest (#352). The seed is only read.
+pub fn run_seeded(env: &Env, req: &Request, seed: Option<&Seed>) -> Result<Report, LauncherError> {
     use OperationKind::*;
+    if let Some(seed) = seed {
+        if req.kind != Install
+            || req.release.packs.is_empty()
+            || seed.manifest.product_id == req.release.product_id
+            || seed.root == plan::product_root(req.d2r, req.release)
+        {
+            return Err(LauncherError::new(
+                ErrorCode::InvalidRequest,
+                "only a fresh schema-4 install takes files from another product",
+            ));
+        }
+    }
     if req.kind == CleanInstall && !req.consent_clean_install {
         return Err(LauncherError::new(
             ErrorCode::CleanInstallConsentRequired,
@@ -566,8 +598,31 @@ pub fn run(env: &Env, req: &Request) -> Result<Report, LauncherError> {
     } else {
         plan::trusted_record(env.state, req)?.unwrap_or_default()
     };
-    let insp = plan::inspect(env.state, req, guard.root(), trusted, &mut |_, _| {})?;
+    let mut insp = plan::inspect(env.state, req, guard.root(), trusted, &mut |_, _| {})?;
     refuse(&insp.conflicts)?;
+    let seed = match seed {
+        Some(seed) => {
+            let reusable = seed.reusable(req.release, env.cancel)?;
+            let m = req.release;
+            let needed = |i: &usize| {
+                (m.packs[*i].inventory.files().iter())
+                    .any(|f| !reusable.contains(&f.path.as_str().to_uppercase()))
+            };
+            let dropped: u64 = (insp.packs.iter())
+                .filter(|i| !needed(i))
+                .map(|&i| m.packs[i].archive.size)
+                .sum();
+            insp.packs.retain(needed);
+            // Staging holds the whole inventory; nothing reused is downloaded.
+            let space = &mut insp.plan.space;
+            space.download = space.download.saturating_sub(dropped);
+            space.staging = space
+                .staging
+                .saturating_add(m.inventory.files().iter().map(|f| f.size).sum());
+            Some((seed, reusable))
+        }
+        None => None,
+    };
     let preserved = insp.preserved.clone();
     let kept_files = !insp.plan.to_keep.is_empty();
     let sink = Records {
@@ -596,6 +651,7 @@ pub fn run(env: &Env, req: &Request) -> Result<Report, LauncherError> {
         insp,
         live: Stamps::new(),
         packed_prepared: false,
+        seed,
     };
     transaction::run(&guard, &op_lock, tx_plan, &mut steps, &ctx)?;
     if req.kind != Uninstall {
