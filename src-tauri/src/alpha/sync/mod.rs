@@ -222,6 +222,8 @@ impl Cache {
 pub struct Pulled {
     pub profile: Profile,
     heads: Vec<(Mode, Snapshot)>,
+    /// The confirmed challenge track, when the service gave one.
+    track: Option<wire::Track>,
 }
 
 /// Re-checks the departure hint after the save set settled; `false` abandons.
@@ -869,7 +871,11 @@ impl AlphaSync {
                 upload.base_revision,
                 &upload.content_digest,
             ) {
-                Some(r) => self.committed(&id, upload, r).map(|()| true),
+                Some(r) => {
+                    self.committed(&id, upload, r)?;
+                    self.confirm_track(account, upload);
+                    Ok(true)
+                }
                 // Not our receipt: never counted; the identical request goes again.
                 None => self.later(&path, upload, None).map(|()| false),
             },
@@ -1017,7 +1023,78 @@ impl AlphaSync {
             season,
             build: build.to_owned(),
         };
-        Ok(Pulled { profile, heads })
+        // Unavailable: Play goes on and the profile keeps its last confirmed file.
+        let track = self.challenges(account, account_id, build).ok();
+        Ok(Pulled {
+            profile,
+            heads,
+            track,
+        })
+    }
+
+    /// `GET /v1/alpha/challenges` as `me`, only for this build's season and the
+    /// Alpha release `build`; anything else is refused and nothing is kept.
+    pub fn challenges(
+        &self,
+        account: &Account,
+        me: &str,
+        build: &str,
+    ) -> Result<wire::Track, LauncherError> {
+        let season = self.season()?;
+        let reply = account.send_as(me, Method::Get, "/v1/alpha/challenges", None, Limit::Json)?;
+        let still_me = matches!(account.status(),
+            crate::account::AccountStatus::SignedIn { account_id, .. } if account_id == me);
+        if !still_me {
+            return Err(err(
+                ErrorCode::NotSignedIn,
+                "the account changed during the request",
+            ));
+        }
+        let track = (reply.status == 200)
+            .then(|| wire::track(&reply.body))
+            .flatten()
+            .ok_or_else(|| {
+                err(
+                    ErrorCode::AccountUnavailable,
+                    "challenge progress is unavailable",
+                )
+            })?;
+        if track.season != season || track.build != build {
+            return Err(err(
+                ErrorCode::GameBuildUnsupported,
+                "the challenge season or build does not match this install",
+            ));
+        }
+        Ok(track)
+    }
+
+    /// After a matching receipt: the confirmed track replaces the game's file,
+    /// only while the save folder holds the upload's own profile. Any failure
+    /// keeps the last confirmed file.
+    fn confirm_track(&self, account: &Account, upload: &Upload) {
+        let profile = Profile {
+            account_id: upload.account_id.clone(),
+            season: upload.season.clone(),
+            build: upload.build.clone(),
+        };
+        if self.owner().ok().and_then(|o| o.current) != Some(profile) {
+            return;
+        }
+        if let Ok(track) = self.challenges(account, &upload.account_id, &upload.build) {
+            let _ = saves::replace_file(&self.live, saves::TRACK, track.file().as_bytes());
+        }
+    }
+
+    /// Removes the game's confirmed track once another account is signed in
+    /// than the one whose profile the save folder holds. Call with no game running.
+    pub fn drop_track_unless(&self, signed_in: Option<&str>) {
+        let _g = self.guard();
+        let owner = self.owner().ok().and_then(|o| o.current);
+        if let (Some(me), Some(cur)) = (signed_in, owner) {
+            if cur.account_id != me {
+                let _ = fs::remove_file(self.live.join(saves::TRACK));
+            }
+        }
     }
 
     /// Puts a [`pull`](AlphaSync::pull)'s profile into the save folder in one swap;
@@ -1062,11 +1139,8 @@ impl AlphaSync {
         Ok(())
     }
 
-    fn publish_locked(
-        &self,
-        profile: &Profile,
-        heads: &[(Mode, Snapshot)],
-    ) -> Result<(), LauncherError> {
+    fn publish_locked(&self, pulled: &Pulled) -> Result<(), LauncherError> {
+        let (profile, heads) = (&pulled.profile, &pulled.heads);
         let mut owner = self.owner()?;
         let parked = |p: &Profile| self.path(&["parked", &p.id()]);
         let staged = saves::suffixed(&self.live, ".pd2r-staging");
@@ -1128,6 +1202,11 @@ impl AlphaSync {
             line.digest.clone_from(&head.digest);
             line.content_digest.clone_from(&head.content_digest);
             lines.push((id, line));
+        }
+        // The new track rides in the swap; without one the profile keeps its own.
+        if let Some(track) = &pulled.track {
+            saves::replace_file(&staged, saves::TRACK, track.file().as_bytes())
+                .map_err(|e| io_err("staging", e))?;
         }
         let files = saves::fingerprint(&staged).map_err(|e| io_err("staging", e))?;
         let swap = Swap {
@@ -1212,7 +1291,7 @@ impl Handoff<'_> {
     pub fn publish(&self, pulled: &Pulled) -> Result<(), LauncherError> {
         self.sync.recover_locked()?;
         self.sync.still_fresh(pulled)?;
-        self.sync.publish_locked(&pulled.profile, &pulled.heads)?;
+        self.sync.publish_locked(pulled)?;
         // Under the lock, as an upload notifies: `notify` only emits an event.
         (self.sync.notify)();
         Ok(())

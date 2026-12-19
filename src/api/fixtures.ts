@@ -4,7 +4,7 @@
 import type {
   AccountStatus,
   AlphaAccess,
-  AlphaChallengeTrack,
+  AlphaChallenges,
   AlphaLeagueStatus,
   AlphaPublicStandings,
   AlphaSync,
@@ -532,18 +532,30 @@ function leagueStatus({ league, cache, board }: AccountFixture, eligibleNow: boo
   };
 }
 
-/** Illustrative challenge progress for one mode; every label is made up. */
-function challengeTrack(completed: number): AlphaChallengeTrack {
+/** Illustrative account-wide challenge track; every id and label is made up. */
+function challengeTrack(completed: number): AlphaChallenges {
   return {
+    season: FIXTURE_SEASON,
+    build: "pd2r-alpha-fixture",
+    frozen: false,
+    end: null,
+    catalog: { revision: 1, sha256: "0".repeat(64) },
     completed,
-    goals: Array.from({ length: 12 }, (_, i) => ({ label: `Fixture goal ${i + 1}`, value: i < completed ? 1 : 0, target: 1 })),
-    rewards: [3, 6, 9, 12].map((threshold, i) => ({
-      threshold,
-      unlocked: completed >= threshold,
-      title: `Fixture title ${i + 1}`,
-      badge: `fixture-badge-${i + 1}`,
-      cosmetic: `fixture-cosmetic-${i + 1}`,
+    objectives: Array.from({ length: 12 }, (_, i) => ({
+      id: `fixture-${i + 1}`,
+      label: `Fixture objective ${i + 1}`,
+      value: i < completed ? 1 : 0,
+      target: 1,
+      done: i < completed,
     })),
+    rewards: [3, 6, 9, 12].map((objectives, i) => ({
+      id: `fixture-milestone-${i + 1}`,
+      label: `Fixture milestone ${i + 1}`,
+      objectives,
+      reward: null,
+      unlocked: completed >= objectives,
+    })),
+    facts: { level: 85 },
   };
 }
 
@@ -1041,13 +1053,7 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
       if (sessionLost) endSession();
       if (league().state === "unavailable") return refuse("account_unavailable", "Alpha League isn't available in this launcher build.");
       if (account.state !== "signed_in") return refuse("not_signed_in", "Sign in first.");
-      return Promise.resolve({
-        season: FIXTURE_SEASON,
-        build: "pd2r-alpha-fixture",
-        frozen: false,
-        softcore: challengeTrack(4),
-        hardcore: challengeTrack(1),
-      });
+      return Promise.resolve(challengeTrack(5));
     },
     finishSignIn: (ok) => signingIn?.finish(ok),
     setAccess: (next) => {

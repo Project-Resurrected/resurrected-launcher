@@ -650,20 +650,23 @@ export async function updateAlpha(): Promise<AlphaUpdateResult> {
   return current(await invoke<Versioned<AlphaUpdateResult>>("update_alpha"));
 }
 
-/** Mirrors `app::alpha::ChallengeTrack`: 12 goals and 4 rewards per mode. */
-export type AlphaChallengeTrack = {
-  completed: number;
-  goals: { label: string; value: number; target: number }[];
-  rewards: { threshold: number; unlocked: boolean; title: string; badge: string; cosmetic: string }[];
-};
-
-/** Mirrors `app::alpha::ChallengeReport`, always this build's season and the installed Alpha release. */
+/**
+ * Mirrors `alpha::sync::wire::Track`: the account's one Season Challenges track, merged from both modes and
+ * always this build's season and the installed Alpha release. Objective and milestone counts come from the
+ * season's pinned catalog.
+ */
 export type AlphaChallenges = {
   season: string;
   build: string;
   frozen: boolean;
-  softcore: AlphaChallengeTrack;
-  hardcore: AlphaChallengeTrack;
+  /** Configured season end, `YYYY-MM-DDTHH:MM:SSZ`. */
+  end: string | null;
+  catalog: { revision: number; sha256: string };
+  completed: number;
+  objectives: { id: string; label: string; value: number; target: number; done: boolean }[];
+  /** Milestones: each unlocks when `objectives` objectives are done; `reward` is a cosmetic id. */
+  rewards: { id: string; label: string; objectives: number; reward: string | null; unlocked: boolean }[];
+  facts: Record<string, number>;
 };
 
 /**
