@@ -15,6 +15,8 @@ use super::wire::{self, check_set, save_mode, synced_name, Files, Mode, SetProbl
 pub const HINT: &str = "pd2r-session.json";
 /// The service's confirmed challenge track for the game; never synced.
 pub const TRACK: &str = "pd2r-challenges-track.txt";
+/// The season's pinned challenge catalog for the game (#382); never synced.
+pub const CATALOG: &str = "pd2r-challenges-catalog.json";
 
 /// Regular files directly in `dir` (links, folders and the hint skipped). A
 /// missing folder is empty.
