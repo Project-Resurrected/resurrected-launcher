@@ -219,9 +219,10 @@ describe("Alpha League Play", () => {
     expect(accountCalls(api)).toEqual([]);
     sameBoard();
     await user.click(within(notice.closest(".notice") as HTMLElement).getByRole("button", { name: "Sign in" }));
-    expect(await within(sidebar()).findByText("Finish in browser")).toBeTruthy();
+    await user.click(await screen.findByRole("button", { name: /^Signing in…/ }));
+    expect(await within(screen.getByRole("menu")).findByText("Finish in browser")).toBeTruthy();
     api.finishSignIn(true);
-    expect(await within(sidebar()).findByText("Signed in")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Signed in" })).toBeTruthy();
     await waitFor(() => expect(screen.queryByText(/Alpha League needs a Project account/)).toBeNull());
     expect(accountCalls(api)).toEqual(["signIn"]);
   });
@@ -281,6 +282,47 @@ describe("Alpha League Play", () => {
     expect(screen.getByText(/Both are kept/)).toBeTruthy();
     expect(screen.getByText(/your progress is kept on this PC/)).toBeTruthy();
   });
+
+  it("#361: Loader settings refusals use verified UI steps or concise file steps without suggesting Repair or Clean install", async () => {
+    const cases: [string, RegExp, RegExp?][] = [
+      ["enable_console", /General → Modding Tools.*turn off Enable Developer Console/, /toml|enable_console =/i],
+      ["allow_mod_extensions", /General → Advanced.*turn on Allow mod extensions/, /toml|allow_mod_extensions =/i],
+      ["launch_arguments_debug", /launch_arguments includes a debug option/],
+      ["ask_before_mod_extensions", /ask_before_mod_extensions is turned off/],
+      ["trusted_mods", /trusted_mods includes a wildcard/],
+      ["config_malformed", /isn't valid TOML/],
+      ["config_missing", /d2rloader\/config\/d2rloader\.toml is missing/],
+    ];
+    for (const [reason, pattern, forbidden] of cases) {
+      const { api, user } = mount({ account: "signed_in", league: "committed" });
+      api.playAlpha = () =>
+        Promise.reject({
+          code: "alpha_loader_settings",
+          message: `${reason}: Alpha League refused: C:\\secret\\path`,
+        });
+      await choose(user, "Alpha League");
+      await user.click(await play());
+      const toast = await screen.findByText(pattern);
+      expect(toast.textContent).not.toMatch(/Repair|Clean install|aren't the ones|secret/i);
+      if (forbidden) expect(toast.textContent).not.toMatch(forbidden);
+      cleanup();
+      api.dispose();
+    }
+  });
+
+  it("#361: genuine install mismatch on Alpha Play still recommends Repair or Clean install", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed" });
+    api.playAlpha = () =>
+      Promise.reject({
+        code: "inventory_mismatch",
+        message: 'Alpha League refused: MissingFile("d2rloader/patches/fix.json")',
+      });
+    await choose(user, "Alpha League");
+    await user.click(await play());
+    const toast = await screen.findByText(/aren't the ones the launcher installed/);
+    expect(toast.textContent).toMatch(/Repair or Clean install/);
+    expect(toast.textContent).not.toContain("MissingFile");
+  });
 });
 
 describe("who sees Alpha League data", () => {
@@ -299,8 +341,9 @@ describe("who sees Alpha League data", () => {
     const { user } = mount({ account: "signed_in", league: "committed" });
     await choose(user, "Alpha League");
     sameBoard();
-    await user.click(await within(sidebar()).findByRole("button", { name: "Sign out" }));
-    await within(sidebar()).findByRole("button", { name: "Sign in" });
+    await user.click(await screen.findByRole("button", { name: "Signed in" }));
+    await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
+    await screen.findByRole("button", { name: "Account" });
     sameBoard();
     expect(screen.queryByText(/progress uploaded/)).toBeNull();
     expect(screen.getByText(/Alpha League · sign in to play/)).toBeTruthy();
@@ -324,11 +367,11 @@ describe("who sees Alpha League data", () => {
   it("a lost session refreshes the shared account and asks for a sign-in; the board stays", async () => {
     const { api, user } = mount({ account: "signed_in", league: "committed" });
     await choose(user, "Alpha League");
-    expect(await within(sidebar()).findByText("Signed in")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Signed in" })).toBeTruthy();
     api.loseSession();
     await user.click(await play());
     expect(await screen.findByText(/Alpha League needs a Project account/)).toBeTruthy();
-    expect(await within(sidebar()).findByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Account" })).toBeTruthy();
     sameBoard();
     expect(accountCalls(api)).toEqual(["getAlphaAccess"]);
   });
@@ -402,42 +445,70 @@ describe("who sees Alpha League data", () => {
 });
 
 describe("the global Sign in", () => {
-  it("sits above Settings on every product and keeps one row through every state", async () => {
+  it("sits in the top-right menu above Settings on every product", async () => {
     const { user } = mount({ account: "signed_out" });
-    await within(sidebar()).findByRole("button", { name: "Sign in" });
-    const items = [...sidebar().querySelectorAll("button")].map((b) => b.textContent);
-    expect(items.indexOf("Sign in")).toBe(items.indexOf("Settings") - 1);
+    const trigger = await screen.findByRole("button", { name: "Account" });
+    expect(within(sidebar()).queryByRole("button", { name: /^Sign (in|out)/ })).toBeNull();
+    expect(within(sidebar()).queryByRole("button", { name: /^Settings/ })).toBeNull();
+    await user.click(trigger);
+    expect(within(screen.getByRole("menu")).getAllByRole("menuitem").map((m) => m.textContent?.trim())).toEqual([
+      "Sign in",
+      "Settings",
+    ]);
+    await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Diablo II: Resurrected 09" }));
-    expect(within(sidebar()).getByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Account" })).toBeTruthy();
     // The league panel is PD2R's only.
     expect(screen.queryByRole("region", { name: /^Alpha League/ })).toBeNull();
     const css = readFileSync("src/shell/shell.css", "utf8");
-    expect(css).toMatch(/\.sidebar \.account \{\s*margin-top: auto;\s*min-height: 50px;/);
+    expect(css).toMatch(/\.launcher-header \{\s*position: absolute;\s*z-index: 4;\s*top: var\(--titlebar-height\);/);
   });
 
-  it("cancel while waiting for the browser: no error, and a late answer does not sign in", async () => {
+  it("cancel while waiting for the browser: aria-disabled while cancelling, no error, and a late answer does not sign in", async () => {
     const { api, user } = mount({ account: "signed_out" });
-    await user.click(await within(sidebar()).findByRole("button", { name: "Sign in" }));
-    await within(sidebar()).findByText("Finish in browser");
-    const cancel = await within(sidebar()).findByRole("button", { name: "Cancel sign-in" });
+    let finishCancel!: () => void;
+    const realCancel = api.cancelSignIn.bind(api);
+    api.cancelSignIn = () =>
+      new Promise<boolean>((resolve) => {
+        finishCancel = () => void realCancel().then(resolve);
+      });
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("menuitem", { name: "Sign in" }));
+    await user.click(await screen.findByRole("button", { name: /^Signing in…/ }));
+    await within(screen.getByRole("menu")).findByText("Finish in browser");
+    const cancel = screen.getByRole("menuitem", { name: /Cancel sign-in/ });
+    expect(cancel.getAttribute("aria-disabled")).toBeNull();
     await user.click(cancel);
-    expect(await within(sidebar()).findByRole("button", { name: "Sign in" })).toBeTruthy();
+    const cancellingTrigger = await screen.findByRole("button", { name: /^Cancelling…/ });
+    await user.click(cancellingTrigger);
+    const cancellingItem = screen.getByRole("menuitem", { name: /Cancel sign-in/ });
+    expect(cancellingItem.getAttribute("aria-disabled")).toBe("true");
+    await user.click(cancellingItem);
+    // Still open because a disabled item is a true no-op (doesn't close the menu).
+    expect(screen.getByRole("menu")).toBeTruthy();
+    finishCancel();
+    expect(await screen.findByRole("button", { name: "Account" })).toBeTruthy();
     api.finishSignIn(true);
-    await waitFor(() => expect(within(sidebar()).queryByText("Signed in")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Signed in" })).toBeNull());
     expect(screen.queryByRole("alert")).toBeNull();
     expect(accountCalls(api)).toEqual(["signIn", "cancelSignIn"]);
   });
 
   it("a refused sign-in says so; sign-out returns to Sign in", async () => {
     const { api, user } = mount({ account: "signed_out" });
-    await user.click(await within(sidebar()).findByRole("button", { name: "Sign in" }));
-    await within(sidebar()).findByText("Finish in browser");
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("menuitem", { name: "Sign in" }));
+    await user.click(await screen.findByRole("button", { name: /^Signing in…/ }));
+    await within(screen.getByRole("menu")).findByText("Finish in browser");
+    await user.keyboard("{Escape}");
     api.finishSignIn(false);
     expect(await screen.findByText("Sign-in didn't complete. Try again.")).toBeTruthy();
-    await user.click(await within(sidebar()).findByRole("button", { name: "Sign in" }));
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("menuitem", { name: "Sign in" }));
     api.finishSignIn(true);
-    await user.click(await within(sidebar()).findByRole("button", { name: "Sign out" }));
-    expect(await within(sidebar()).findByRole("button", { name: "Sign in" })).toBeTruthy();
+    await user.click(await screen.findByRole("button", { name: "Signed in" }));
+    await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
+    expect(await screen.findByRole("button", { name: "Account" })).toBeTruthy();
   });
 });
 
@@ -451,11 +522,13 @@ describe("axe-core (#328)", () => {
     await screen.findByText(/Alpha League needs a Project account/);
     sameBoard();
     expect(await violations()).toEqual([]);
-    await user.click(within(sidebar()).getByRole("button", { name: "Sign in" }));
-    await within(sidebar()).findByText("Finish in browser");
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("menuitem", { name: "Sign in" }));
+    await user.click(await screen.findByRole("button", { name: /^Signing in…/ }));
+    await within(screen.getByRole("menu")).findByText("Finish in browser");
     expect(await violations()).toEqual([]);
     api.finishSignIn(true);
-    await within(sidebar()).findByText("Signed in");
+    await screen.findByRole("button", { name: "Signed in" });
     expect(await violations()).toEqual([]);
   });
 
@@ -518,7 +591,8 @@ describe("Alpha League setup progress and outcomes (#365)", () => {
     expect(screen.queryByRole("button", { name: "Manage PD2R" })).toBeNull();
 
     // Leaving PD2R for Settings and returning keeps progress visible and Play locked.
-    await user.click(screen.getByRole("button", { name: /^Settings/ }));
+    await user.click(await screen.findByRole("button", { name: "Signed in" }));
+    await user.click(screen.getByRole("menuitem", { name: "Settings" }));
     await user.click(screen.getByRole("button", { name: "Project Diablo 2: Resurrected" }));
     expect(await screen.findByRole("progressbar", { name: "Preparing Alpha League MPQ" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Play" })).toBeNull();

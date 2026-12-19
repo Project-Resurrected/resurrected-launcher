@@ -2478,3 +2478,78 @@ fn alpha_setup_failure_emits_failed_outcome_without_succeeded() {
         "{seen_outcomes:?}"
     );
 }
+
+#[test]
+fn loader_settings_refusals_report_alpha_loader_settings_not_inventory_mismatch() {
+    for (config, want_reason) in [
+        (
+            "[d2rloader.developer]\nenable_console = true\n",
+            "enable_console",
+        ),
+        (
+            "[d2rloader]\nlaunch_arguments = \"-debug_mode\"\n",
+            "launch_arguments_debug",
+        ),
+        (
+            "[d2rloader.advanced]\nallow_mod_extensions = false\n",
+            "allow_mod_extensions",
+        ),
+        (
+            "[d2rloader.advanced]\nask_before_mod_extensions = false\n",
+            "ask_before_mod_extensions",
+        ),
+        (
+            "[d2rloader.advanced]\ntrusted_mods = [\"*\"]\n",
+            "trusted_mods",
+        ),
+        ("[d2rloader\n", "config_malformed"),
+        (
+            "[d2rloader.advanced]\ntrusted_mods = []\nTrusted_Mods = []\n",
+            "config_duplicate_key",
+        ),
+        (
+            "[d2rloader]\nlaunch_arguments = \"-mod PD2Resurrected\"\n",
+            "launch_arguments_mod",
+        ),
+    ] {
+        let r = rig();
+        r.set_global(config);
+        let err = r.play().unwrap_err();
+        assert_eq!(
+            err.code,
+            ErrorCode::AlphaLoaderSettings,
+            "config={config:?} err={err:?}"
+        );
+        assert!(
+            err.message.starts_with(&format!("{want_reason}: ")),
+            "expected reason {want_reason:?}, got {:?}",
+            err.message
+        );
+        assert!(r.host.spawned.lock().unwrap().is_empty());
+    }
+
+    // Missing global config is also a Loader settings refusal, not an install mismatch.
+    let r = rig();
+    fs::remove_file(r.root.join(GLOBAL_CONFIG)).unwrap();
+    let err = r.play().unwrap_err();
+    assert_eq!(err.code, ErrorCode::AlphaLoaderSettings, "{err:?}");
+    assert!(err.message.starts_with("config_missing: "), "{err:?}");
+    assert!(r.host.spawned.lock().unwrap().is_empty());
+
+    // Genuine file mismatch still maps to InventoryMismatch.
+    let r = rig();
+    fs::write(
+        r.root
+            .join("mods/PD2RLeague/d2rloader/plugins/unapproved.dll"),
+        b"extra",
+    )
+    .unwrap();
+    let err = r.play().unwrap_err();
+    assert_eq!(err.code, ErrorCode::InventoryMismatch, "{err:?}");
+    assert!(r.host.spawned.lock().unwrap().is_empty());
+
+    // Exhaustive check for ModConfigUnsafe mapping.
+    let err = super::refused(Refusal::ModConfigUnsafe("d2rloader.developer".into()));
+    assert_eq!(err.code, ErrorCode::AlphaLoaderSettings, "{err:?}");
+    assert!(err.message.starts_with("mod_config_unsafe: "), "{err:?}");
+}

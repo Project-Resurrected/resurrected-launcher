@@ -13,6 +13,7 @@ import { RestartingScreen } from "../selfupdate/RestartingScreen";
 import { useSelfUpdate } from "../selfupdate/SelfUpdate";
 import { Settings } from "../settings";
 import { useToast } from "../ui/Toast";
+import { AccountControl } from "./AccountControl";
 import { QuitDialog } from "./QuitDialog";
 import { Sidebar, type View } from "./Sidebar";
 import { TitleBar } from "./TitleBar";
@@ -34,8 +35,8 @@ export interface ShellProps {
   tab?: Tab;
 }
 
-/** The window: seamless title bar, sidebar, and the product page or Settings in the main area. */
-/** The one Project account (#328) is shared by the sidebar and every product page. */
+/** The window: seamless title bar, header row below window controls, sidebar, and the product page or Settings in the main area. */
+/** The one Project account (#328) is shared by the header menu and every product page. */
 export function Shell(props: ShellProps) {
   return (
     <AccountProvider>
@@ -111,6 +112,9 @@ function Window({ product, open, tab }: ShellProps) {
   return (
     <div className="window">
       <TitleBar />
+      <div className="launcher-header">
+        <AccountControl settingsOpen={view.kind === "settings"} onOpenSettings={() => select({ kind: "settings" })} />
+      </div>
       <Sidebar view={view} badges={badges} onSelect={select} />
       <main className="main" aria-label={current ? current.name : "Settings"}>
         {/* Switching product or Settings swaps at once; only the hero art crossfades (Hero.tsx). */}

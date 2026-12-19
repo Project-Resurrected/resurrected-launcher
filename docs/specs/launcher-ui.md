@@ -58,9 +58,16 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 **Sidebar** (220px, `--rail`):
 - Umbrella branding at the top: `/` glyph in accent at 44px, plus **Project Resurrected** in uppercase, 16px, weight 900. The label is provisional and lives in one swappable place.
 - A text-only product list in this order: Project Diablo 2: Resurrected, Diablo II: Resurrected Forever, Diablo II: Resurrected 09. The active product is white with a 2px accent inset, and the others are muted. Items are 16px apart vertically (16px padding each side of the name; #135).
-- Settings sits at the bottom with a cog icon, 34px from the bottom edge.
-- An optional **Sign in** row sits directly above Settings on every product, one 50px row in every state (Sign in, waiting for the browser with Cancel, Signed in with Sign out, Signing out). A build without the account service shows none ([alpha-play-ui.md](alpha-play-ui.md), #328).
+- Community links (GitHub, Discord, Ko-fi) sit at the bottom of the sidebar, 34px from the bottom edge.
 - There is no Home entry; the launcher opens on a product. D2R Tools does not appear.
+
+**Launcher header** (separate row below the 32px title bar, right-aligned over the main area; #363):
+- A single compact **Account / Settings** dropdown menu sits right-aligned below the native window controls (never in the same row as minimise and close).
+- Signed out: shows **Account** with a person icon and chevron; opens **Sign in** and **Settings**.
+- Waiting for the browser: shows **Signing in…** (or **Cancelling…**) with a spinner; opens **Cancel sign-in** (with "Finish in browser" or "Cancelling…", `aria-disabled` while cancelling) and **Settings**.
+- Signed in: shows a neutral **Signed in** label with a person icon and chevron (never an account id); opens **Settings** and **Sign out** (while signing out, shows **Signing out…** and disables Sign out).
+- A build without the account service (`unavailable`) renders a direct **Settings** button with a cog icon (no dropdown, no account label; [alpha-play-ui.md](alpha-play-ui.md), #328).
+- When a launcher self-update needs attention, the red dot appears on both the closed menu trigger and the **Settings** item inside the menu (or on the direct **Settings** button when the account service is unavailable), clearing when Settings opens.
 
 **Sidebar badges**: a small square after the product name shows progress %, `↑` (update), `●` (running) or `!` (error, on `--button`).
 
@@ -150,11 +157,11 @@ Variant A (plain menu), approved in [#27](https://github.com/synpoox/resurrected
 
 ## Launcher self-update
 
-Variant C (toast, then a dot on Settings), approved in [#28](https://github.com/synpoox/resurrected-launcher/issues/28). Variants A (sidebar block) and B (titlebar chip) are kept on the prototype branch for the record only. Updates are signed Tauri updates ([ADR 0003](../adr/0003-tauri-with-signed-launcher-updates.md)). The notice never enters a product's hero, notice or action row.
+Variant C (toast, then a dot on Settings — moved to the top-right Account/Settings menu and its Settings item in #363), approved in [#28](https://github.com/synpoox/resurrected-launcher/issues/28). Variants A (sidebar block) and B (titlebar chip) are kept on the prototype branch for the record only. Updates are signed Tauri updates ([ADR 0003](../adr/0003-tauri-with-signed-launcher-updates.md)). The notice never enters a product's hero, notice or action row.
 
 - **Download** happens in the background with no notice. Settings → Launcher shows "Downloading 1.3.0 · 38%".
 - **Automatic downloads off**: the launcher still checks for updates. When one exists, an information toast, "Launcher 1.3.0 is available", offers **Download**, **What's new** and **Later**, and Settings → Launcher shows **Download** in place of Check for updates. After Download, the flow is the same as above.
-- **Ready**: an information toast, "Launcher 1.3.0 is ready", with **Restart to update**, **What's new** and **Later**. It does not auto-dismiss. Later closes it and puts a red dot on the Settings sidebar item until the update installs or the player opens Settings.
+- **Ready**: an information toast, "Launcher 1.3.0 is ready", with **Restart to update**, **What's new** and **Later**. It does not auto-dismiss. Later closes it and puts a red dot on the top-right Account/Settings menu trigger and its **Settings** item (or on the direct **Settings** button when the account service is unavailable) until the update installs or the player opens Settings (#363).
 - **Install** happens on Restart to update, or the next time the player quits the launcher (tray Quit or the window's Quit, #113). Both check the kept installer's signature again first. Quit installs without relaunching the launcher. Quit is refused while an operation runs, so it never installs during an install transaction. While a game runs, Quit still exits but leaves the update kept for a later Quit or Restart to update.
 - **Held restart**: while a product is running or any of its operations is in progress, Restart to update is disabled and the text says why, naming the operation: "Restarts after you quit PD2R", or "Restarts after PD2R finishes downloading" (install, update, clean install), "…finishes repairing", "…finishes uninstalling" or "…finishes setting up" (adopt). The ready toast adds what Quit does meanwhile. While a game runs, Quit closes the launcher without installing, and the update stays ready ("Quitting the launcher while PD2R runs doesn't install it; it stays ready for later"). While an operation runs, Quit itself waits, so the toast says "After that, it also installs when you Quit".
 - **Restarting**: the main area shows the mark, "Updating the launcher…" and "Back in a few seconds." When Quit installs the update instead, the second line is "The launcher closes now. Start it again whenever you like.", because Quit doesn't relaunch.
@@ -222,10 +229,10 @@ Target **WCAG 2.2 AA**: 4.5:1 for text, 3:1 for large text (24px, or 18.66px bol
 - Hero art has no visible credit line. Each hero has an accessible name (e.g. "Reign of the Warlock key art (official D2R promotional art)"). The art credit is not shown in the launcher.
 
 **Keyboard and focus** (drafted in #20; check them in implementation):
-- Tab order: window controls (minimise, close) → sidebar → tabs → main action and its row (or the Patch Notes action) → main content → news feed.
+- Tab order: window controls (minimise, close) → account/settings menu → sidebar → tabs → main action and its row (or the Patch Notes action) → main content → news feed.
 - Arrow keys move within the sidebar list, the tab list and open menus. Enter and Space activate. The vertical Settings section list takes ← → as well as ↑ ↓ (#127).
 - Esc closes the open menu or dialog.
-- Dialogs trap focus and return it to the control that opened them. Menus return focus to `⋯`.
+- Dialogs trap focus and return it to the control that opened them. Menus return focus to the control that opened them (`⋯` or the account/settings menu trigger).
 - Every focusable element shows the 3px `--focus` ring at a 2px offset. The window controls use an **inset** ring, because an outset ring is clipped at the window's top edge.
 - Tabs use `tablist`/`tab`/`tabpanel` roles. The Overview attention dot has an accessible label ("needs attention").
 - Disabled controls keep their visible label and explain why next to them (e.g. "Quit the game to change this").

@@ -67,6 +67,31 @@ describe("error copy (#272)", () => {
     expect(screen.queryByText(/Debug/)).toBeNull();
   });
 
+  it("#361: alpha_loader_settings leads with D2RLoader UI steps for enable_console without suggesting Repair, Clean install, TOML edits, or leaking paths", async () => {
+    const { api, user } = mount("ready");
+    api.playProduct = () =>
+      Promise.reject({
+        code: "alpha_loader_settings",
+        message: 'enable_console: Alpha League refused: DebugEnabled("C:\\\\Games\\\\D2R")',
+      });
+    await user.click(await screen.findByRole("button", { name: "Play" }));
+    const toast = await screen.findByText(/Enable Developer Console is on/);
+    expect(toast.textContent).toMatch(/General → Modding Tools.*turn off Enable Developer Console/i);
+    expect(toast.textContent).not.toMatch(/toml|enable_console =|Repair|Clean install|aren't the ones|C:\\/i);
+  });
+
+  it("#361: unknown alpha_loader_settings reason uses safe fallback without leaking Rust diagnostics", async () => {
+    const { api, user } = mount("ready");
+    api.playProduct = () =>
+      Promise.reject({
+        code: "alpha_loader_settings",
+        message: 'constructor: Debug { path: "C:\\\\secret" }',
+      });
+    await user.click(await screen.findByRole("button", { name: "Play" }));
+    const toast = await screen.findByText(/Alpha League is blocked by a D2RLoader setting/);
+    expect(toast.textContent).not.toMatch(/Repair|Clean install|Debug|secret|constructor/i);
+  });
+
   it("a tray toast shows human sizes for insufficient_space", async () => {
     const { api } = mount("update");
     await screen.findByRole("tablist");
@@ -127,7 +152,8 @@ describe("Settings (#272)", () => {
     const { user } = mount("ready", (a) => {
       a.scene.state.running = "update";
     });
-    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
     const change = await screen.findByRole("button", { name: "Change…" });
     expect((change as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("Wait for the update to finish")).toBeTruthy();
