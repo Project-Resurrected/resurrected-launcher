@@ -44,6 +44,8 @@ pub(crate) struct League {
     frozen: bool,
     /// The public board answers this season instead of the active one.
     board_season: Option<String>,
+    /// `GET /v1/alpha/challenges` for every eligible account (`None`: 404).
+    pub(crate) track: Option<Value>,
 }
 
 fn rev_digest(n: u64, c: &str) -> String {
@@ -121,6 +123,12 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
     }
     if !l.eligible.contains(&acct) {
         return Answer::new(403, r#"{"error":"not_eligible"}"#);
+    }
+    if hit.path == "/v1/alpha/challenges" {
+        return match &l.track {
+            Some(t) => Answer::new(200, t.to_string()),
+            None => Answer::new(404, r#"{"error":"not_found"}"#),
+        };
     }
     let parts: Vec<&str> = hit.path.split('/').collect();
     let (season, mode, what) = (parts[3].to_owned(), parts[4].to_owned(), parts[5]);
@@ -360,6 +368,40 @@ impl Mock {
     }
 }
 
+/// A challenges answer: `objectives` objectives (the first two done) and
+/// `rewards` milestones at 1, 2, ... objectives. Sizes are the caller's.
+pub(crate) fn track_json(season: &str, build: &str, objectives: usize, rewards: usize) -> Value {
+    let completed = objectives.min(2);
+    json!({
+        "season": season, "build": build, "frozen": false, "end": "2027-03-01T00:00:00Z",
+        "catalog": {"revision": 2, "sha256": "c".repeat(64)},
+        "completed": completed,
+        "objectives": (0..objectives).map(|i| {
+            let value = if i < completed { 10 } else { i % 10 };
+            json!({"id": format!("obj-{i}"), "label": format!("Objective {i}"),
+                "value": value, "target": 10, "done": value == 10})
+        }).collect::<Vec<_>>(),
+        "rewards": (1..=rewards).map(|n| json!({"id": format!("reward-{n}"),
+            "label": format!("Milestone {n}"), "objectives": n,
+            "reward": (n % 2 == 0).then(|| format!("cosmetic-{n}")), "unlocked": completed >= n}))
+            .collect::<Vec<_>>(),
+        "facts": {"clear:dclone": 10, "level": 85},
+    })
+}
+
+/// A facts file of `mode` with `level`.
+fn facts(mode: Mode, level: u32) -> Vec<u8> {
+    format!(
+        "pd2r-challenge-facts 1\nseason s1\nmode {}\nlevel {level}\n",
+        mode.as_str()
+    )
+    .into_bytes()
+}
+
+fn track_file(w: &World) -> Option<String> {
+    fs::read_to_string(w.live().join(saves::TRACK)).ok()
+}
+
 #[test]
 fn content_digest_is_the_services_canonical_json() {
     assert_eq!(content_digest(&Files::new()), EMPTY_DIGEST);
@@ -385,6 +427,18 @@ fn a_pull_is_refused_whole_on_any_bad_byte() {
     };
     let body = good(&ok, &content_digest(&ok));
     assert!(snapshot(body.to_string().as_bytes(), S1, Mode::Softcore).is_ok());
+    let mut with_facts = ok.clone();
+    let mut big = facts(Mode::Softcore, 1);
+    big.resize(MAX_FACTS, b'\n');
+    with_facts.insert(Mode::Softcore.facts(), big);
+    let body = good(&with_facts, &content_digest(&with_facts));
+    assert_eq!(
+        snapshot(body.to_string().as_bytes(), S1, Mode::Softcore)
+            .unwrap()
+            .files,
+        with_facts,
+        "the mode's facts file rides with its saves, up to 16 KiB"
+    );
     let mut cases = vec![
         good(&ok, EMPTY_DIGEST), // digest mismatch
         json!({"season": "s2"}), // malformed
@@ -414,6 +468,20 @@ fn a_pull_is_refused_whole_on_any_bad_byte() {
         Files::from([(
             "SharedStashSoftCoreV2.d2i".to_owned(),
             vec![0; MAX_FILE + 1],
+        )]),
+        // Facts: the other mode's file, content of the other mode, empty, over
+        // 16 KiB, and the launcher's own track file.
+        Files::from([(Mode::Hardcore.facts(), facts(Mode::Hardcore, 1))]),
+        Files::from([(Mode::Softcore.facts(), facts(Mode::Hardcore, 1))]),
+        Files::from([(Mode::Softcore.facts(), vec![])]),
+        Files::from([(Mode::Softcore.facts(), {
+            let mut b = facts(Mode::Softcore, 1);
+            b.resize(MAX_FACTS + 1, b'\n');
+            b
+        })]),
+        Files::from([(
+            saves::TRACK.to_owned(),
+            b"pd2r-challenge-track 1\n".to_vec(),
         )]),
     ] {
         cases.push(good(&files, &content_digest(&files)));
@@ -1385,4 +1453,159 @@ fn an_outage_then_a_stale_softcore_write_keeps_both_stashes_isolated() {
     for mode in ["softcore", "hardcore"] {
         assert_eq!(w.server("a", mode).len(), 2);
     }
+}
+
+// ---- #378: challenge facts and the confirmed track ----
+
+#[test]
+fn each_modes_facts_file_syncs_with_its_saves_and_a_facts_only_change_uploads() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    w.play(&session(1));
+    let (sc, hc) = (Mode::Softcore.facts(), Mode::Hardcore.facts());
+    w.play(&[
+        (sc.as_str(), facts(Mode::Softcore, 5)),
+        (hc.as_str(), facts(Mode::Hardcore, 3)),
+    ]);
+    sync.capture(None).unwrap();
+    assert!(!sync.flush(&a));
+    let files = |mode: &str| w.server("a", mode).last().unwrap().files.clone();
+    assert_eq!(files("softcore").len(), 4);
+    assert_eq!(files("softcore")[&sc], facts(Mode::Softcore, 5));
+    assert_eq!(
+        files("hardcore"),
+        Files::from([(hc.clone(), facts(Mode::Hardcore, 3))]),
+        "each mode carries only its own file"
+    );
+    assert_eq!(w.puts().len(), 2);
+    // Only the facts changed: that mode uploads, the other does not.
+    w.play(&[(sc.as_str(), facts(Mode::Softcore, 6))]);
+    sync.capture(None).unwrap();
+    assert!(!sync.flush(&a));
+    assert_eq!(w.puts().len(), 3);
+    assert_eq!(files("softcore")[&sc], facts(Mode::Softcore, 6));
+    assert_eq!(w.server("a", "hardcore").len(), 2);
+    // Unchanged: nothing is sent.
+    sync.capture(None).unwrap();
+    sync.flush(&a);
+    assert_eq!(w.puts().len(), 3);
+    // A fresh PC pulls both files back with their saves.
+    fs::remove_dir_all(w.dir.path().join("data")).unwrap();
+    fs::remove_dir_all(w.live()).unwrap();
+    w.launch(&w.sync(), &a, "a", BUILD).unwrap();
+    assert_eq!(
+        fs::read(w.live().join(&sc)).unwrap(),
+        facts(Mode::Softcore, 6)
+    );
+    assert_eq!(
+        fs::read(w.live().join(&hc)).unwrap(),
+        facts(Mode::Hardcore, 3)
+    );
+}
+
+#[test]
+fn a_refused_upload_keeps_the_facts_with_the_saves_they_came_from() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    w.play(&session(1));
+    let sc = Mode::Softcore.facts();
+    w.play(&[(sc.as_str(), facts(Mode::Softcore, 5))]);
+    w.force("PUT", Answer::new(422, r#"{"error":"invalid_snapshot"}"#));
+    sync.capture(None).unwrap();
+    assert!(!sync.flush(&a));
+    assert_eq!(sync_state(&sync, "a"), SyncState::KeptLocal);
+    let kept: Vec<_> = fs::read_dir(w.dir.path().join("data/kept"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(kept.len(), 1);
+    let mut want: Files = session(1)
+        .into_iter()
+        .map(|(n, b)| (n.to_owned(), b))
+        .collect();
+    want.insert(sc, facts(Mode::Softcore, 5));
+    assert_eq!(
+        saves::read_mode(&kept[0].path(), Mode::Softcore).unwrap(),
+        want
+    );
+    assert_eq!(w.server("a", "softcore").len(), 1, "nothing merged or sent");
+}
+
+#[test]
+fn the_confirmed_track_follows_each_pull_and_receipt_and_is_never_synced() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    let mut track = track_json(S1, BUILD, 3, 2);
+    w.league.lock().unwrap().track = Some(track.clone());
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    let want = format!(
+        "pd2r-challenge-track 1\nseason s1\nrevision 2\ncatalog-sha256 {}\nstate open\n\
+         objective obj-0 10 10 done\nobjective obj-1 10 10 done\nobjective obj-2 2 10\n\
+         milestone reward-1 unlocked\nmilestone reward-2 unlocked\n",
+        "c".repeat(64)
+    );
+    assert_eq!(track_file(&w).as_deref(), Some(want.as_str()));
+    assert!(saves::list(&w.live())
+        .unwrap()
+        .keys()
+        .all(|n| !n.ends_with(".tmp")));
+
+    // A receipt brings the newer track; the track file is never uploaded.
+    track["frozen"] = json!(true);
+    w.league.lock().unwrap().track = Some(track);
+    w.play(&session(1));
+    sync.capture(None).unwrap();
+    assert!(!sync.flush(&a));
+    assert!(track_file(&w).unwrap().contains("\nstate closed\n"));
+    assert!(w
+        .puts()
+        .iter()
+        .all(|p| p.body["files"].get(saves::TRACK).is_none()));
+
+    // Unreachable or refused: Play and sync go on; the game keeps the last file.
+    let last = track_file(&w);
+    for answer in [
+        None,
+        Some(track_json("s2", BUILD, 3, 2)),
+        Some(track_json(S1, "pd2r-alpha-other", 3, 2)),
+    ] {
+        w.league.lock().unwrap().track = answer;
+        w.launch(&sync, &a, "a", BUILD).unwrap();
+        w.play(&session(2));
+        sync.capture(None).unwrap();
+        assert!(!sync.flush(&a));
+        assert_eq!(track_file(&w), last);
+    }
+}
+
+#[test]
+fn another_account_never_reads_the_previous_accounts_track() {
+    let w = World::new();
+    let sync = w.sync();
+    let (a, b) = (w.account("a"), w.account("b"));
+    w.league.lock().unwrap().track = Some(track_json(S1, BUILD, 3, 2));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    let a_track = track_file(&w).unwrap();
+    // B's first Play with the service's track unavailable: A's file is parked
+    // with A's profile, B's fresh profile has none.
+    w.league.lock().unwrap().track = None;
+    w.launch(&sync, &b, "b", BUILD).unwrap();
+    assert_eq!(track_file(&w), None);
+    // Back to A, still unavailable: A's own last confirmed file returns.
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    assert_eq!(track_file(&w).as_deref(), Some(a_track.as_str()));
+    // Signing in as B removes A's track before B plays; A itself keeps it.
+    sync.drop_track_unless(Some("a"));
+    sync.drop_track_unless(None);
+    assert!(track_file(&w).is_some());
+    sync.drop_track_unless(Some("b"));
+    assert_eq!(track_file(&w), None);
+    // B's Play writes B's track.
+    w.league.lock().unwrap().track = Some(track_json(S1, BUILD, 1, 1));
+    w.launch(&sync, &b, "b", BUILD).unwrap();
+    assert!(track_file(&w)
+        .unwrap()
+        .contains("objective obj-0 10 10 done\nmilestone reward-1 unlocked\n"));
 }

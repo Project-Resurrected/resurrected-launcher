@@ -25,7 +25,7 @@ Status: connected to the Play UI (#330): `get_alpha_league_status`, `get_alpha_a
 
 ## Verification before publication
 
-Every file of both snapshots, before any write: flat names by the service's rules (`<name>.d2s`/`.d2rl`, 2-15 characters, the mode's shared stash, unique ignoring case), standard padded base64 that re-encodes to itself and is bounded before decoding, at most 1 MiB a file, 8 MiB and 24 characters a mode, complete pairs, each save's Hardcore bit matching the mode, and `content_digest` recomputed. Snapshot replies are read up to 12 MiB through `Account::send_as(.., Limit::Snapshot)`, only on `/v1/alpha/` routes; sign-in routes keep 64 KiB. A truncated, oversized or malformed reply refuses the pull and changes nothing.
+Every file of both snapshots, before any write: flat names by the service's rules (`<name>.d2s`/`.d2rl`, 2-15 characters, the mode's shared stash, the mode's challenge facts file, unique ignoring case; any other name, the other mode's facts file and the confirmed-track file included, refuses the pull), standard padded base64 that re-encodes to itself and is bounded before decoding, at most 1 MiB a file, 8 MiB and 24 characters a mode, complete pairs, each save's Hardcore bit matching the mode, a facts file of 1 byte to 16 KiB whose header is `pd2r-challenge-facts 1` and whose `mode` line names its file's mode, and `content_digest` recomputed. Snapshot replies are read up to 12 MiB through `Account::send_as(.., Limit::Snapshot)`, only on `/v1/alpha/` routes; sign-in routes keep 64 KiB. A truncated, oversized or malformed reply refuses the pull and changes nothing.
 
 ## Profile isolation
 
@@ -37,6 +37,8 @@ Every file of both snapshots, before any write: flat names by the service's rule
 
 ## Capture and upload
 
+- **Challenge facts (#378).** PD2R's facts files (`pd2r-challenges-softcore.txt`, `pd2r-challenges-hardcore.txt`; PD2R `docs/features/season-challenges/`) are part of their mode's set: settled, checked (as above), digested, kept, queued and uploaded with that mode's saves, and pulled and published with them. A facts-only change uploads; an unchanged set is still not sent. A conflict or refusal keeps the facts in `alpha/kept/` with the saves they came from; nothing is merged across modes or revisions. The launcher reads no fact values.
+
 - **Departure**: a `pd2r-session.json` (PD2R `docs/alpha-session-hint.md`) with this launch's run, version 1, `left`, a new generation, and a pid running under the D2R root. The set must read the same twice (2 s apart) and be complete; then the hint is read again, and a rejoin (another generation or `in-game`) abandons the capture. A half-written pair mid-session waits for exit. The hint is never synced.
 - **Process exit** is the final departure: the same settled read, then upload. An incomplete set at exit is kept, not sent.
 - Unchanged sets and empty sets are never sent. Committed files that vanish are a local problem (`kept_local`), never a deletion.
@@ -44,7 +46,7 @@ Every file of both snapshots, before any write: flat names by the service's rule
 - **Scope**: an upload is sent only while the service confirms its season and build (`GET /v1/alpha/access`, cached for 300 s, fetched when not current). Another season's or build's upload is never sent, never blocks a launch and stays in the outbox (`kept_local`). A 404 (the service no longer serves that season) drops the confirmation and keeps the upload; nothing goes there again until an answer confirms that season. A lost receipt resends the identical request; a later save waits as `next` and is based on that receipt. A 200 counts only when request id, content digest and revision (`base + 1`) match.
 - **Retry**: 503 and 429 honour `Retry-After` (30 s without, at most 300 s); transport failures retry in 30 s; 403 keeps the upload pending (`kept_local` shown) and retries; 401 after one renewal stops until sign-in. 409 (conflict, frozen), 422 and 400 keep the local copy in `alpha/kept/`, leave the server copy alone and never resend it.
 - **Account binding**: an upload is sent only with `Account::send_as` as the account that played it; another signed-in account never sends or sees it.
-- **Background**: every 30 s, with no game under the root and no exit watch, the launcher puts back held global extensions (#353), recovers what a crash or tray quit left and retries due uploads of the signed-in account. Every 5 s it clears the cache on sign-out, an account switch or expiry; on startup, sign-in, a switch and every 120 s it refreshes the signed-in account's access. On startup and every 120 s (longer after a `Retry-After`) it fetches the public board (below), signed in or not. No prompt, no launch.
+- **Background**: every 30 s, with no game under the root and no exit watch, the launcher puts back held global extensions (#353), recovers what a crash or tray quit left, removes the confirmed-track file when another account is signed in (#378) and retries due uploads of the signed-in account. Every 5 s it clears the cache on sign-out, an account switch or expiry; on startup, sign-in, a switch and every 120 s it refreshes the signed-in account's access. On startup and every 120 s (longer after a `Retry-After`) it fetches the public board (below), signed in or not. No prompt, no launch.
 
 ## Status (`get_alpha_league_status`, local)
 
@@ -65,9 +67,9 @@ Local only: it reads the in-memory cache and the launcher's sync files, never th
 
 **Eligibility cleared** (each emits `product-state-changed`): sign-out, an account switch or expiry (within 5 s); a refusal (`eligible: false` or 403), an outage (transport error, 5xx, unreadable answer) or a lost session. The UI rereads the status on the event. `get_alpha_access` clears the cache on every answer but `eligible`, an outage included.
 
-## Challenges (`get_alpha_challenges`, #355)
+## Challenges (`get_alpha_challenges`, #355, #378)
 
-`GET /v1/alpha/challenges` is sent with `Account::send_as` as the signed-in account (bearer, renewed once on 401, 64 KiB JSON limit). No UI reads it yet. The command answers `{season, build, frozen, softcore, hardcore}`; each mode is `{completed, goals, rewards}` with exactly 12 goals (`{label, value, target}`) and 4 rewards (`{threshold, unlocked, title, badge, cosmetic}`), and `completed` at most 12. It fails closed and nothing is cached:
+`GET /v1/alpha/challenges` is sent with `Account::send_as` as the signed-in account (bearer, renewed once on 401, 64 KiB JSON limit). No UI reads it yet. The answer is the account's one track, merged by the service from both modes: `{season, build, frozen, end?, catalog: {revision, sha256}, completed, objectives: [{id, label, value, target, done}], rewards: [{id, label, objectives, reward, unlocked}], facts: {key: count}}`. The command answers it as parsed (`end` is `null` when not configured). Sizes come from the season's pinned catalog; no objective or milestone count is fixed here. It is refused whole unless it is consistent: catalog revision from 1 and a 64-hex SHA-256; `end` as `YYYY-MM-DDTHH:MM:SSZ`; ids `a-z`, `0-9`, `-` (1-40), unique across objectives and milestones; labels of 1-80 characters; each objective's `target` at least 1, `value` at most `target` and `done` exactly when they are equal; `completed` the number done; milestone `objectives` strictly growing up to the number of objectives, `unlocked` exactly when `completed` reaches it; fact keys printable ASCII. It fails closed and the command caches nothing:
 
 | Case | Error |
 |---|---|
@@ -75,8 +77,17 @@ Local only: it reads the in-memory cache and the launcher's sync files, never th
 | Signed out (nothing is sent) | `not_signed_in` |
 | Alpha League not installed (nothing is sent) | `product_not_installed` |
 | Signed out or another account signed in while the request ran | `not_signed_in` |
-| Non-200, unreadable JSON or the wrong shape | `account_unavailable` |
+| Non-200 (404 in a season without a catalog), unreadable JSON or the wrong shape | `account_unavailable` |
 | `season` other than this build's pinned season, or `build` other than the installed Alpha release id | `game_build_unsupported` |
+
+### Confirmed-track file (#378)
+
+`pd2r-challenges-track.txt` in the Alpha save folder, PD2R's confirmed-track format (`docs/features/season-challenges/`): `pd2r-challenge-track 1`, `season`, `revision` and `catalog-sha256` (the answer's `catalog`), `state open` (`closed` when `frozen`), then `objective <id> <value> <target> [done]` in order and `milestone <id> unlocked|locked`. LF line ends, no BOM.
+
+- **Written** from the track above, as the account that played, for this season and the profile's Alpha release id: after each Play pull, into the staged folder so it arrives with the profile's swap; after each matching receipt, only while the save folder holds that upload's own profile, replacing the file atomically (`<name>.tmp` flushed, then renamed over it) even while the game runs.
+- **Kept** on any failure (unreachable, non-200, malformed, another season or build): Play and sync go on as before and the profile keeps its last confirmed file. It is never uploaded (not a synced name) and a snapshot carrying it is refused.
+- **Profile-scoped**: it travels with its profile when the folder is parked and comes back with it; a profile swapped in without a fetched track keeps only its own earlier file, or none. With no game running, the background pass removes it once another account than the folder's owner is signed in.
+- Not written: PD2R's `pd2r-challenges-catalog.json` (the pinned catalog bytes); the service names the catalog's revision and SHA-256 but does not serve its bytes.
 
 ## Integration evidence (#330)
 

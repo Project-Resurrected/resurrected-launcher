@@ -13,6 +13,8 @@ use super::wire::{self, check_set, save_mode, synced_name, Files, Mode, SetProbl
 
 /// The departure marker core-rules writes; never synced.
 pub const HINT: &str = "pd2r-session.json";
+/// The service's confirmed challenge track for the game; never synced.
+pub const TRACK: &str = "pd2r-challenges-track.txt";
 
 /// Regular files directly in `dir` (links, folders and the hint skipped). A
 /// missing folder is empty.
@@ -126,6 +128,14 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut f = fs::File::create(path)?;
     f.write_all(bytes)?;
     f.sync_all()
+}
+
+/// Replaces `dir/name` atomically: `<name>.tmp` written and flushed, then renamed
+/// over it, so a reader sees the old or the new file, never a partial one.
+pub fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let tmp = dir.join(format!("{name}.tmp"));
+    write_synced(&tmp, bytes)?;
+    fs::rename(&tmp, dir.join(name))
 }
 
 pub fn remove_dir(dir: &Path) -> io::Result<()> {

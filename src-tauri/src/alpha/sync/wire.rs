@@ -42,6 +42,11 @@ impl Mode {
             ],
         }
     }
+
+    /// The game's challenge facts file for this mode (PD2R season challenges).
+    pub fn facts(self) -> String {
+        format!("pd2r-challenges-{}.txt", self.as_str())
+    }
 }
 
 /// A whole profile for one mode: flat file name to bytes.
@@ -50,6 +55,8 @@ pub type Files = BTreeMap<String, Vec<u8>>;
 pub const MAX_FILE: usize = 1024 * 1024;
 pub const MAX_TOTAL: usize = 8 * 1024 * 1024;
 pub const MAX_CHARACTERS: usize = 24;
+/// A facts file is 1 byte to 16 KiB.
+pub const MAX_FACTS: usize = 16 * 1024;
 /// `sha256("[]")`: the empty profile.
 pub const EMPTY_DIGEST: &str = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
 
@@ -92,7 +99,14 @@ fn character_stem(name: &str) -> Option<(&str, bool)> {
 
 /// Whether `name` is a file of `mode`'s synced profile by name alone.
 pub fn synced_name(name: &str, mode: Mode) -> bool {
-    character_stem(name).is_some() || mode.stashes().contains(&name)
+    character_stem(name).is_some() || mode.stashes().contains(&name) || name == mode.facts()
+}
+
+/// Whether a facts file says it is `mode`'s: header line 1, `mode` line 3.
+fn facts_mode(bytes: &[u8], mode: Mode) -> bool {
+    let mut lines = bytes.split(|b| *b == b'\n');
+    lines.next() == Some(&b"pd2r-challenge-facts 1"[..])
+        && lines.nth(1) == Some(format!("mode {}", mode.as_str()).as_bytes())
 }
 
 /// The mode a character save says it is, `None` when too short to tell.
@@ -131,6 +145,15 @@ pub fn check_set(files: &Files, mode: Mode) -> Result<(), SetProblem> {
         total += bytes.len();
         if mode.stashes().contains(&name.as_str()) {
             if stash.replace(name).is_some() {
+                return Err(SetProblem::Mixed(name.clone()));
+            }
+            continue;
+        }
+        if *name == mode.facts() {
+            if bytes.is_empty() || bytes.len() > MAX_FACTS {
+                return Err(SetProblem::TooLarge);
+            }
+            if !facts_mode(bytes, mode) {
                 return Err(SetProblem::Mixed(name.clone()));
             }
             continue;
@@ -287,4 +310,137 @@ pub fn public_standings(
     let cut = |rows: Vec<super::Standing>| rows.into_iter().take(top).collect();
     (b.season == season && !b.frozen && b.status == "provisional")
         .then(|| (cut(b.softcore), cut(b.hardcore)))
+}
+
+/// `GET /v1/alpha/challenges`: the account's one Season Challenges track,
+/// merged from both modes by the service. Counts and sizes come from the
+/// season's pinned catalog, never from code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Track {
+    pub season: String,
+    pub build: String,
+    pub frozen: bool,
+    /// The configured season end, `YYYY-MM-DDTHH:MM:SSZ`.
+    #[serde(default)]
+    pub end: Option<String>,
+    pub catalog: Catalog,
+    pub completed: u32,
+    pub objectives: Vec<Objective>,
+    pub rewards: Vec<Reward>,
+    pub facts: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Catalog {
+    pub revision: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Objective {
+    pub id: String,
+    pub label: String,
+    pub value: u64,
+    pub target: u64,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reward {
+    pub id: String,
+    pub label: String,
+    /// Unlocks when this many objectives are done.
+    pub objectives: u32,
+    /// A cosmetic id, or none.
+    pub reward: Option<String>,
+    pub unlocked: bool,
+}
+
+/// A catalog id: `a-z`, `0-9`, `-`, 1-40 characters (PD2R catalog rules).
+fn catalog_id(s: &str) -> bool {
+    (1..=40).contains(&s.len())
+        && s.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+fn label(s: &str) -> bool {
+    (1..=80).contains(&s.chars().count()) && !s.chars().any(char::is_control)
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` by shape.
+fn utc_stamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 20
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            19 => *c == b'Z',
+            _ => c.is_ascii_digit(),
+        })
+}
+
+impl Track {
+    /// Whether the track is internally consistent; anything else is refused
+    /// whole. Season and build are the caller's to compare.
+    fn valid(&self) -> bool {
+        let done = self.objectives.iter().filter(|o| o.done).count();
+        let mut ids = std::collections::HashSet::new();
+        let mut last = 0;
+        self.catalog.revision >= 1
+            && hex64(&self.catalog.sha256)
+            && self.end.as_deref().is_none_or(utc_stamp)
+            && self.completed as usize == done
+            && self.objectives.iter().all(|o| {
+                ids.insert(o.id.as_str())
+                    && catalog_id(&o.id)
+                    && label(&o.label)
+                    && o.target >= 1
+                    && o.value <= o.target
+                    && o.done == (o.value == o.target)
+            })
+            && self.rewards.iter().all(|r| {
+                let grows = r.objectives > last;
+                last = r.objectives;
+                ids.insert(r.id.as_str())
+                    && catalog_id(&r.id)
+                    && label(&r.label)
+                    && grows
+                    && r.objectives as usize <= self.objectives.len()
+                    && r.unlocked == (self.completed >= r.objectives)
+                    && r.reward
+                        .as_deref()
+                        .is_none_or(|c| !c.is_empty() && !c.chars().any(char::is_control))
+            })
+            && self
+                .facts
+                .keys()
+                .all(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_graphic()))
+    }
+
+    /// The confirmed-track file the game reads (PD2R
+    /// `docs/features/season-challenges/`, "Confirmed-track file").
+    pub fn file(&self) -> String {
+        let state = if self.frozen { "closed" } else { "open" };
+        let mut out = format!(
+            "pd2r-challenge-track 1\nseason {}\nrevision {}\ncatalog-sha256 {}\nstate {state}\n",
+            self.season, self.catalog.revision, self.catalog.sha256
+        );
+        for o in &self.objectives {
+            let done = if o.done { " done" } else { "" };
+            out += &format!("objective {} {} {}{done}\n", o.id, o.value, o.target);
+        }
+        for r in &self.rewards {
+            let state = if r.unlocked { "unlocked" } else { "locked" };
+            out += &format!("milestone {} {state}\n", r.id);
+        }
+        out
+    }
+}
+
+/// Parses a challenges answer; `None` when malformed or inconsistent.
+pub fn track(body: &[u8]) -> Option<Track> {
+    serde_json::from_slice::<Track>(body)
+        .ok()
+        .filter(Track::valid)
 }

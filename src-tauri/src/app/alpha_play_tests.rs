@@ -1907,21 +1907,9 @@ fn a_locked_global_plugin_refuses_alpha_and_moves_nothing() {
     assert!(r.host.spawned.lock().unwrap().is_empty());
 }
 
-/// A challenges body with `goals` goals and `rewards` rewards per mode.
-fn challenges(season: &str, build: &str, goals: usize, rewards: usize) -> String {
-    let track = serde_json::json!({
-        "completed": 1,
-        "goals": (0..goals)
-            .map(|i| serde_json::json!({"label": format!("Goal {i}"), "value": i, "target": 10}))
-            .collect::<Vec<_>>(),
-        "rewards": (0..rewards)
-            .map(|i| serde_json::json!({"threshold": 3 * (i + 1), "unlocked": false,
-                "title": "t", "badge": "b", "cosmetic": "c"}))
-            .collect::<Vec<_>>(),
-    });
-    serde_json::json!({"season": season, "build": build, "frozen": false,
-        "softcore": track, "hardcore": track})
-    .to_string()
+/// A challenges body with `objectives` objectives and `rewards` milestones.
+fn challenges(season: &str, build: &str, objectives: usize, rewards: usize) -> String {
+    crate::alpha::sync::tests::track_json(season, build, objectives, rewards).to_string()
 }
 
 #[test]
@@ -1937,7 +1925,16 @@ fn alpha_challenges_are_only_this_seasons_and_installed_builds() {
         (report.season.as_str(), report.build.as_str()),
         ("s1", build.as_str())
     );
-    assert_eq!(report.hardcore.goals.len(), 12);
+    assert_eq!(report.objectives.len(), 12);
+    assert_eq!(report.rewards.len(), 4);
+    assert_eq!(report.catalog.revision, 2);
+    // Sizes come from the season's catalog, not from code.
+    r.world.force(
+        "GET /v1/alpha/challenges",
+        Answer::new(200, challenges("s1", &build, 3, 1)),
+    );
+    let small = r.launcher.alpha_challenges(&r.account, &r.sync).unwrap();
+    assert_eq!((small.objectives.len(), small.rewards.len()), (3, 1));
     assert_eq!(
         r.world.mock.hits("/v1/alpha/challenges")[0].auth.as_deref(),
         Some("Bearer at-a")
@@ -1947,7 +1944,7 @@ fn alpha_challenges_are_only_this_seasons_and_installed_builds() {
     r.world
         .force("GET /v1/alpha/challenges", Answer::new(200, ok.clone()));
     let v = invoke(&r.launcher, &r.account, &r.sync, "get_alpha_challenges").unwrap();
-    assert_eq!(v["softcore"]["rewards"].as_array().unwrap().len(), 4);
+    assert_eq!(v["rewards"].as_array().unwrap().len(), 4);
 
     for (status, body, code) in [
         (503, ok.clone(), ErrorCode::AccountUnavailable),
@@ -1955,12 +1952,12 @@ fn alpha_challenges_are_only_this_seasons_and_installed_builds() {
         (200, "{\"season\":".into(), ErrorCode::AccountUnavailable),
         (
             200,
-            challenges("s1", &build, 11, 4),
+            challenges("s1", &build, 12, 4).replace("\"done\":true", "\"done\":false"),
             ErrorCode::AccountUnavailable,
         ),
         (
             200,
-            challenges("s1", &build, 12, 3),
+            challenges("s1", &build, 12, 4).replace("reward-2", "reward-1"),
             ErrorCode::AccountUnavailable,
         ),
         (
