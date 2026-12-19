@@ -299,6 +299,8 @@ pub struct Access {
     pub frozen: Option<bool>,
     #[serde(default)]
     pub modes: Option<Vec<String>>,
+    #[serde(default)]
+    pub compatible_upload_builds: Vec<String>,
 }
 
 /// `GET /v1/alpha/standings`: the account-free current boards.

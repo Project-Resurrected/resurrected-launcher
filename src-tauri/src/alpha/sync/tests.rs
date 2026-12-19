@@ -39,6 +39,7 @@ pub(crate) struct League {
     active: Option<String>,
     /// The build access confirms (`None`: `BUILD`).
     pub(crate) build: Option<String>,
+    pub(crate) compatible_upload_builds: Vec<String>,
     /// Who a browser sign-in signs in as.
     pub(crate) sign_in_as: String,
     frozen: bool,
@@ -120,6 +121,7 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
         let body = if l.eligible.contains(&acct) {
             json!({"eligible": true, "season": l.active.as_deref().unwrap_or(S1),
                 "build": l.build.as_deref().unwrap_or(BUILD), "tables": "t",
+                "compatible_upload_builds": l.compatible_upload_builds,
                 "frozen": l.frozen, "modes": ["softcore", "hardcore"]})
         } else {
             json!({"eligible": false})
@@ -566,6 +568,15 @@ fn a_first_session_uploads_once_and_counts_only_with_its_receipt() {
 
 #[test]
 fn a_lost_receipt_is_retried_with_the_identical_request_only() {
+    retry_lost_receipt(false);
+}
+
+#[test]
+fn lost_receipt_and_followup_drain_across_compatible_cutover() {
+    retry_lost_receipt(true);
+}
+
+fn retry_lost_receipt(cutover: bool) {
     let w = World::new();
     let (sync, a) = (w.sync(), w.account("a"));
     w.launch(&sync, &a, "a", BUILD).unwrap();
@@ -598,7 +609,17 @@ fn a_lost_receipt_is_retried_with_the_identical_request_only() {
     w.play(&session(2));
     sync.capture(None).unwrap();
     sync.due_now();
-    assert!(!sync.flush(&a));
+    if cutover {
+        let next = "pd2r-alpha-next";
+        w.set(|l| {
+            l.build = Some(next.into());
+            l.compatible_upload_builds = vec![BUILD.into()];
+        });
+        sync.check_access(&a, "a", next).unwrap();
+        w.launch(&sync, &a, "a", next).unwrap();
+    } else {
+        assert!(!sync.flush(&a));
+    }
     let puts = w.puts();
     assert_eq!(puts.len(), 3);
     assert_eq!(puts[1].body, first, "exact retry");
@@ -1383,9 +1404,49 @@ fn uploads_are_bound_to_the_build_they_were_played_on() {
     assert!(!sync.flush(&a), "another build's upload is not sent");
     assert_eq!(w.puts().len(), 1);
     assert_eq!(sync_state(&sync, "a"), SyncState::KeptLocal);
-    w.launch(&sync, &a, "a", NEXT).unwrap();
-    assert_eq!(w.puts().len(), 1, "and does not block the new build");
+    assert_eq!(
+        w.launch(&sync, &a, "a", NEXT).unwrap_err().code,
+        ErrorCode::AccountUnavailable
+    );
+    assert_eq!(w.puts().len(), 1);
     assert_eq!(w.outbox_len(), 1);
+
+    // Only an explicit Play or Update for the new build drains the old one.
+    let sync = w.sync();
+    w.set(|l| l.compatible_upload_builds = vec![BUILD.into()]);
+    assert!(sync.check_access(&a, "a", BUILD).is_err());
+    sync.check_access(&a, "a", NEXT).unwrap();
+    assert!(!sync.flush(&a));
+    assert_eq!(w.puts().len(), 1);
+    w.force("PUT", Answer::new(409, "{}"));
+    assert!(w.launch(&sync, &a, "a", NEXT).is_err());
+    assert_eq!(w.outbox_len(), 1);
+    sync.due_now();
+    w.launch(&sync, &a, "a", NEXT).unwrap();
+    assert_eq!(w.outbox_len(), 0);
+    let puts = w.puts();
+    assert_eq!(puts.len(), 3);
+    assert_eq!(puts[0].body, puts[1].body);
+    assert_eq!(puts[0].body, puts[2].body);
+    assert_eq!(w.server("a", "softcore").len(), 2);
+}
+
+#[test]
+fn late_old_build_progress_blocks_profile_swap_even_after_pull() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    let next = "pd2r-alpha-next";
+    w.set(|l| l.build = Some(next.into()));
+    sync.check_access(&a, "a", next).unwrap();
+    let pulled = sync.pull(&a, "a", next, None).unwrap();
+    w.play(&session(2));
+    assert_eq!(
+        sync.publish(&pulled).unwrap_err().code,
+        ErrorCode::AccountUnavailable
+    );
+    assert_eq!(sync.uploads()[0].build, BUILD);
+    assert!(w.puts().is_empty());
 }
 
 #[test]

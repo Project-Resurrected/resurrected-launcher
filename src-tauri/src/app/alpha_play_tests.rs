@@ -2313,6 +2313,13 @@ fn follows_a_standard_update(packed: bool) {
     g.payload
         .insert("d2rloader/patches/fix.json".into(), b"{\"v\":2}".to_vec());
     g.standard("0.8.2", Some(&old));
+    g.derived();
+    // Standard has moved ahead independently. Automatic provisioning
+    // must not replace Alpha while a previous game is still unconfirmed.
+    g.r.world.play(&session(3));
+    assert_eq!(g.r.play().unwrap_err().code, ErrorCode::AccountUnavailable);
+    assert_eq!(g.r.alpha_record().as_ref(), Some(&first));
+    g.r.world.league.lock().unwrap().compatible_upload_builds = vec![first.release_id.clone()];
     let record = g.provisions(0);
     assert_eq!(record.release_id, "pd2r-alpha-0.8.2");
     assert_eq!(record.packed_archive.is_some(), packed);
@@ -2785,6 +2792,29 @@ fn alpha_direct_update_skips_standard_when_already_current() {
     assert_eq!(res.release_id, "pd2r-alpha-0.8.2");
     assert!(!g.r.launcher.alpha_update_available());
     assert_eq!(g.r.alpha_record().unwrap().release_id, "pd2r-alpha-0.8.2");
+}
+
+#[test]
+fn alpha_update_recovers_earlier_save_before_touching_either_install() {
+    let (mut g, rec) = direct_update_rig(false);
+    let standard = g.r.standard();
+    let alpha = g.r.alpha_record().unwrap();
+    g.r.world.play(&session(7));
+    g.payload
+        .insert("d2rloader/patches/fix.json".into(), br#"{"v":2}"#.to_vec());
+    g.publish_standard("0.8.2", &rec, true);
+    g.r.world.league.lock().unwrap().build = Some("pd2r-alpha-0.8.2".into());
+    let update = || {
+        g.r.launcher
+            .update_alpha(g.r.app.handle(), &g.r.account, &g.r.sync)
+    };
+    assert_eq!(update().unwrap_err().code, ErrorCode::AccountUnavailable);
+    assert_eq!(g.r.standard(), standard);
+    assert_eq!(g.r.alpha_record().as_ref(), Some(&alpha));
+
+    g.r.world.league.lock().unwrap().compatible_upload_builds = vec![alpha.release_id];
+    assert!(update().unwrap().alpha_updated);
+    assert_eq!(g.r.world.server("a", "softcore").len(), 2);
 }
 
 #[test]
