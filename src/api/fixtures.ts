@@ -447,7 +447,10 @@ export interface FixtureApi extends LauncherApi {
 /** Dev and tests: the account and Alpha League side of a fixture (#328), orthogonal to the scene. */
 export interface AccountFixture {
   /** Default "signed_out". */
-  account?: "unavailable" | "signed_out" | "signed_in";
+  account?: (typeof ACCOUNT_STATES)[number];
+  /** The Discord display name native reports once signed in (#375); read at each sign-in, so tests can switch accounts.
+   *  `account=signed_in_named` / `signed_in_long` set a normal or 32-character one. */
+  displayName?: string;
   /** What the Alpha role check answers once signed in. Default "eligible". */
   access?: "eligible" | "not_eligible" | "unavailable";
   /** The #329 league status: "unavailable" (default, as live builds today) or the sync state. */
@@ -464,7 +467,11 @@ export interface AccountFixture {
   alphaUpdate?: "updating" | "partial_error" | "standard_error" | "alpha_only";
 }
 
-export const ACCOUNT_STATES = ["unavailable", "signed_out", "signed_in"] as const;
+export const ACCOUNT_STATES = ["unavailable", "signed_out", "signed_in", "signed_in_named", "signed_in_long"] as const;
+const FIXTURE_NAMES: Partial<Record<(typeof ACCOUNT_STATES)[number], string>> = {
+  signed_in_named: "Ember Wanderer",
+  signed_in_long: "Abcdefghijklmnopqrstuvwxyz ABCDE",
+};
 export const ACCESS_STATES = ["eligible", "not_eligible", "unavailable"] as const;
 export const LEAGUE_STATES = ["unavailable", "none", "pending", "committed", "kept_local"] as const;
 export const CACHE_STATES = ["own", "other", "expired"] as const;
@@ -562,8 +569,14 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
   const trays = new Set<(r: TrayRequest) => void>();
   const windowFocus = new Set<() => void>();
   const acct = options.account ?? {};
-  let account: AccountStatus =
-    acct.account === "signed_in" ? { state: "signed_in", account_id: FIXTURE_ACCOUNT } : { state: acct.account ?? "signed_out" };
+  if (acct.account?.startsWith("signed_in")) acct.displayName ??= FIXTURE_NAMES[acct.account];
+  const signedIn = (): AccountStatus =>
+    acct.displayName === undefined
+      ? { state: "signed_in", account_id: FIXTURE_ACCOUNT }
+      : { state: "signed_in", account_id: FIXTURE_ACCOUNT, display_name: acct.displayName };
+  let account: AccountStatus = acct.account?.startsWith("signed_in")
+    ? signedIn()
+    : { state: (acct.account as "unavailable" | "signed_out" | undefined) ?? "signed_out" };
   let access = acct.access ?? "eligible";
   let sessionLost = false;
   let alphaNeedsUpdate = acct.alphaUpdate === "alpha_only" || state.readiness.status === "update_available";
@@ -834,7 +847,7 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
           finish: (ok) => {
             end();
             if (!ok) return reject({ code: "sign_in_refused", message: "Sign-in did not complete." } satisfies LauncherError);
-            account = { state: "signed_in", account_id: FIXTURE_ACCOUNT };
+            account = signedIn();
             resolve(structuredClone(account));
           },
           cancel: () => {

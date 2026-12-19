@@ -182,6 +182,7 @@ impl Memory {
             serde_json::to_vec(&Stored {
                 account_id: account_id.to_owned(),
                 refresh_token: refresh_token.to_owned(),
+                display_name: None,
             })
             .unwrap(),
         );
@@ -216,14 +217,18 @@ impl SecretStore for Memory {
     }
 }
 
-fn tokens(n: usize, expires_in: u64) -> String {
-    json!({
+/// A token reply; `extra` fields (such as `display_name`) are merged over the defaults.
+fn tokens(n: usize, expires_in: u64, extra: &Value) -> String {
+    let mut reply = json!({
         "account_id": "acct-1",
         "access_token": format!("access-{n}"),
         "refresh_token": format!("refresh-{n}"),
         "expires_in": expires_in,
-    })
-    .to_string()
+    });
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        reply[k] = v.clone();
+    }
+    reply.to_string()
 }
 
 /// A service implementing the identity contract. `redirect` receives the
@@ -234,6 +239,7 @@ fn identity(
     refresh_ok: Arc<AtomicBool>,
     slow_exchange: Arc<AtomicBool>,
     logout: Arc<Mutex<u16>>,
+    extra: Arc<Mutex<Value>>,
 ) -> Mock {
     // Every exchange issues a new session; refreshes rotate the newest one.
     let n = Arc::new(AtomicUsize::new(0));
@@ -257,7 +263,14 @@ fn identity(
                 && hit.body["state"] == "st-1"
                 && challenge(v) == *seen.lock().unwrap();
             if ok {
-                (200, tokens(n.fetch_add(1, Ordering::SeqCst) + 1, 900))
+                (
+                    200,
+                    tokens(
+                        n.fetch_add(1, Ordering::SeqCst) + 1,
+                        900,
+                        &extra.lock().unwrap(),
+                    ),
+                )
             } else {
                 (400, "{}".into())
             }
@@ -272,7 +285,7 @@ fn identity(
             {
                 n.store(cur + 1, Ordering::SeqCst);
                 std::thread::sleep(Duration::from_millis(100));
-                (200, tokens(cur + 1, 900))
+                (200, tokens(cur + 1, 900, &extra.lock().unwrap()))
             } else if refresh_ok.load(Ordering::SeqCst) {
                 (401, "{}".into())
             } else {
@@ -331,6 +344,8 @@ struct World {
     revoked: Memory,
     logout: Arc<Mutex<u16>>,
     redirect: Arc<Mutex<String>>,
+    /// Fields merged into every token reply, such as `display_name`.
+    extra: Arc<Mutex<Value>>,
 }
 
 impl World {
@@ -364,12 +379,14 @@ fn world(query: &'static str) -> World {
     let refresh_ok = Arc::new(AtomicBool::new(true));
     let slow_exchange = Arc::new(AtomicBool::new(false));
     let logout = Arc::new(Mutex::new(204));
+    let extra = Arc::new(Mutex::new(json!({})));
     let mock = identity(
         redirect.clone(),
         alpha.clone(),
         refresh_ok.clone(),
         slow_exchange.clone(),
         logout.clone(),
+        extra.clone(),
     );
     let (store, revoked) = (Memory::default(), Memory::default());
     let opened = Arc::new(Mutex::new(Vec::new()));
@@ -391,6 +408,7 @@ fn world(query: &'static str) -> World {
         revoked,
         logout,
         redirect,
+        extra,
     }
 }
 
@@ -420,7 +438,8 @@ fn sign_in_exchanges_the_code_with_state_and_verifier_and_seals_only_the_refresh
     assert_eq!(
         w.account.status(),
         AccountStatus::SignedIn {
-            account_id: "acct-1".into()
+            account_id: "acct-1".into(),
+            display_name: None
         }
     );
     let start = &w.mock.hits("/v1/auth/start")[0];
@@ -1186,4 +1205,121 @@ fn sign_out_during_a_renewal_is_immediate_and_never_reactivates() {
     w.slow_exchange.store(false, Ordering::SeqCst);
     w.account.sign_in().unwrap();
     assert!(matches!(w.account.status(), AccountStatus::SignedIn { .. }));
+}
+
+fn shown(w: &World) -> Option<String> {
+    match w.account.status() {
+        AccountStatus::SignedIn { display_name, .. } => display_name,
+        other => panic!("not signed in: {other:?}"),
+    }
+}
+
+#[test]
+fn display_name_comes_from_exchange_and_refresh_and_is_sealed_with_the_session() {
+    let w = world("state=st-1&code=code-1");
+    *w.extra.lock().unwrap() = json!({ "display_name": " Ann <b> " });
+    w.account.sign_in().unwrap();
+    assert_eq!(shown(&w).as_deref(), Some("Ann <b>"));
+    assert_eq!(
+        w.store.stored().unwrap().display_name.as_deref(),
+        Some("Ann <b>")
+    );
+    let status = serde_json::to_value(w.account.status()).unwrap();
+    assert_eq!(status["display_name"], "Ann <b>");
+
+    // A refresh renames; a refresh without one clears it, never keeping the old name.
+    *w.extra.lock().unwrap() = json!({ "display_name": "Bea" });
+    w.account.session().as_mut().unwrap().access = None;
+    assert_eq!(w.account.alpha_access(), AlphaAccess::Eligible);
+    assert_eq!(shown(&w).as_deref(), Some("Bea"));
+    *w.extra.lock().unwrap() = json!({});
+    w.account.session().as_mut().unwrap().access = None;
+    assert_eq!(w.account.alpha_access(), AlphaAccess::Eligible);
+    assert_eq!(shown(&w), None);
+    assert_eq!(w.store.stored().unwrap().display_name, None);
+    let status = serde_json::to_value(w.account.status()).unwrap();
+    assert!(status.get("display_name").is_none());
+}
+
+#[test]
+fn sign_out_and_another_account_never_keep_a_display_name() {
+    let w = world("state=st-1&code=code-1");
+    *w.extra.lock().unwrap() = json!({ "display_name": "Ann" });
+    w.account.sign_in().unwrap();
+    assert_eq!(shown(&w).as_deref(), Some("Ann"));
+    assert_eq!(w.account.sign_out().unwrap(), AccountStatus::SignedOut);
+    assert_eq!(w.account.status(), AccountStatus::SignedOut);
+    *w.extra.lock().unwrap() = json!({ "account_id": "acct-2" });
+    w.account.sign_in().unwrap();
+    assert_eq!(
+        w.account.status(),
+        AccountStatus::SignedIn {
+            account_id: "acct-2".into(),
+            display_name: None
+        }
+    );
+}
+
+#[test]
+fn an_old_stored_session_loads_without_a_name_and_gains_one_on_refresh() {
+    let w = signed_in();
+    let store = Memory::default();
+    store
+        .save(br#"{"account_id":"acct-1","refresh_token":"refresh-1"}"#)
+        .unwrap();
+    let again = w.device(&store, &Memory::default());
+    assert_eq!(
+        again.status(),
+        AccountStatus::SignedIn {
+            account_id: "acct-1".into(),
+            display_name: None
+        }
+    );
+    *w.extra.lock().unwrap() = json!({ "display_name": "Ann" });
+    assert_eq!(again.alpha_access(), AlphaAccess::Eligible);
+    assert!(matches!(
+        again.status(),
+        AccountStatus::SignedIn { display_name: Some(n), .. } if n == "Ann"
+    ));
+    // Reloaded from the sealed store on the next launch.
+    let third = w.device(&store, &Memory::default());
+    assert!(matches!(
+        third.status(),
+        AccountStatus::SignedIn { display_name: Some(n), .. } if n == "Ann"
+    ));
+}
+
+#[test]
+fn unusable_display_names_are_dropped_but_the_sign_in_stands() {
+    for bad in [
+        json!(""),
+        json!("   "),
+        json!("\u{200d}\u{3164}\u{2800}"),
+        json!("a\u{2028}b"),
+        json!("evil\u{202e}txt"),
+        json!("line\nbreak"),
+        json!("acct-1"),
+        json!("x".repeat(33)),
+        json!(null),
+        json!(7),
+    ] {
+        let w = world("state=st-1&code=code-1");
+        *w.extra.lock().unwrap() = json!({ "display_name": bad });
+        let ok = w.account.sign_in();
+        if bad.is_number() {
+            // A wrong type is a malformed reply, as for any other field.
+            assert!(ok.is_err(), "{bad}");
+            continue;
+        }
+        ok.unwrap();
+        assert_eq!(shown(&w), None, "{bad}");
+    }
+    assert_eq!(
+        shown_name(Some("x".repeat(32)), "a").map(|n| n.len()),
+        Some(32)
+    );
+    assert_eq!(
+        shown_name(Some("👩\u{200d}💻 Dev".into()), "a").as_deref(),
+        Some("👩\u{200d}💻 Dev")
+    );
 }

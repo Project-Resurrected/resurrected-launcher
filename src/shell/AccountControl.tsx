@@ -52,9 +52,26 @@ export interface AccountControlProps {
 
 const ITEM = "[role=menuitem]";
 
+// Mirrors native `shown_name` (#375): bidi, line-break and control characters disqualify a name;
+// invisible or filler characters alone leave nothing to show.
+const BANNED = /[\p{Cc}\u200E\u200F\u2028-\u202E\u2066-\u2069]/u;
+const INVISIBLE = /^[\s\u00AD\u034F\u115F\u1160\u180E\u200B-\u200D\u2060-\u2064\u2800\u3164\uFEFF\uFFA0]*$/u;
+
+/** The signed-in label: the account's display name when usable, else "Signed in". Never `account_id`. */
+export function signedInLabel(status: { account_id: string; display_name?: string }): string {
+  const name = status.display_name?.trim() ?? "";
+  const usable =
+    [...name].length >= 1 &&
+    [...name].length <= 32 &&
+    !BANNED.test(name) &&
+    !INVISIBLE.test(name) &&
+    name !== status.account_id;
+  return usable ? name : "Signed in";
+}
+
 /**
  * Single top-right account and Settings menu in the launcher header row below window controls (#363).
- * - Signed in: shows a neutral "Signed in" label (never account_id) and menu affordance; Settings and Sign out live inside.
+ * - Signed in: shows the Discord display name, else a neutral "Signed in" label (never account_id), and menu affordance; Settings and Sign out live inside.
  * - Signed out / signing in: compact menu keeping Sign in / Cancel sign-in and Settings reachable.
  * - Unavailable (no account service): direct Settings button so Settings stays reachable with no misleading account label.
  */
@@ -126,7 +143,6 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
   const waiting = busy === "signing_in" || busy === "cancelling" || status!.state === "signing_in";
   const cancelling = busy === "cancelling";
   const signingOut = busy === "signing_out";
-  const signedIn = status!.state === "signed_in";
 
   let triggerContent: ReactNode;
   let items: AccountMenuItem[];
@@ -184,11 +200,11 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
         onSelect: () => {},
       },
     ];
-  } else if (signedIn) {
+  } else if (status!.state === "signed_in") {
     triggerContent = (
       <>
         {PERSON}
-        <span className="account-name">Signed in</span>
+        <span className="account-name">{signedInLabel(status!)}</span>
       </>
     );
     items = [

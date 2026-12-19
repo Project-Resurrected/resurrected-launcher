@@ -427,7 +427,8 @@ fn an_account_change_during_the_pull_publishes_and_launches_nothing() {
             assert_eq!(
                 r.account.status(),
                 AccountStatus::SignedIn {
-                    account_id: "b".into()
+                    account_id: "b".into(),
+                    display_name: None
                 }
             );
         }

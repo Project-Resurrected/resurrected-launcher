@@ -535,7 +535,7 @@ export type AccountStatus =
   | { state: "unavailable" }
   | { state: "signed_out" }
   | { state: "signing_in" }
-  | { state: "signed_in"; account_id: string };
+  | { state: "signed_in"; account_id: string; /** Discord name to show (#375), presentation only; absent when unusable. */ display_name?: string };
 
 /** Mirrors `account::AlphaAccess`, separate from sign-in. Anything but "eligible" denies Alpha. */
 export type AlphaAccess =

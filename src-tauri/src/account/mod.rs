@@ -69,6 +69,9 @@ pub enum AccountStatus {
     /// A stored device session; whether the service still accepts it shows on use.
     SignedIn {
         account_id: String,
+        /// The Discord name to show (#375); presentation only, never an identity.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
     },
 }
 
@@ -289,10 +292,33 @@ struct Tokens {
     access_token: String,
     refresh_token: String,
     expires_in: u64,
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
+/// A display name fit to show on one line (#375): trimmed, 1–32 characters, no
+/// control, bidi or line-break characters, something visible, and not the account id.
+/// Anything else is `None`, and the launcher shows "Signed in".
+fn shown_name(name: Option<String>, account_id: &str) -> Option<String> {
+    let name = name?.trim().to_owned();
+    let banned = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    };
+    let invisible = |c: char| {
+        c.is_whitespace()
+            || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{2800}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}')
+    };
+    let ok = (1..=32).contains(&name.chars().count())
+        && !name.chars().any(banned)
+        && !name.chars().all(invisible)
+        && name != account_id;
+    ok.then_some(name)
 }
 
 impl Tokens {
-    fn checked(self) -> Result<Self, LauncherError> {
+    fn checked(mut self) -> Result<Self, LauncherError> {
+        self.display_name = shown_name(self.display_name.take(), &self.account_id);
         let ok = opaque(&self.account_id)
             && self.account_id.len() <= 64
             && opaque(&self.access_token)
@@ -307,12 +333,16 @@ impl Tokens {
 struct Stored {
     account_id: String,
     refresh_token: String,
+    /// Absent in sessions stored before #375.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
 }
 
 /// The live device session. No `Debug`, so tokens cannot be formatted by accident.
 struct Session {
     account_id: String,
     refresh_token: String,
+    display_name: Option<String>,
     access: Option<(String, Instant)>,
     /// The sign-out count when it was signed in; a later sign-out ends it.
     epoch: u64,
@@ -327,6 +357,7 @@ impl Session {
             )),
             account_id: t.account_id,
             refresh_token: t.refresh_token,
+            display_name: t.display_name,
             epoch: 0,
         }
     }
@@ -335,6 +366,7 @@ impl Session {
         serde_json::to_vec(&Stored {
             account_id: self.account_id.clone(),
             refresh_token: self.refresh_token.clone(),
+            display_name: self.display_name.clone(),
         })
         .expect("plain strings serialize")
     }
@@ -378,6 +410,7 @@ impl Account {
             .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
             .filter(|s| opaque(&s.account_id) && opaque(&s.refresh_token))
             .map(|s| Session {
+                display_name: shown_name(s.display_name, &s.account_id),
                 account_id: s.account_id,
                 refresh_token: s.refresh_token,
                 access: None,
@@ -442,11 +475,14 @@ impl Account {
     }
 
     pub fn status(&self) -> AccountStatus {
-        let account_id = self.session().as_ref().map(|s| s.account_id.clone());
-        self.status_of(account_id)
+        let signed_in = self
+            .session()
+            .as_ref()
+            .map(|s| (s.account_id.clone(), s.display_name.clone()));
+        self.status_of(signed_in)
     }
 
-    fn status_of(&self, account_id: Option<String>) -> AccountStatus {
+    fn status_of(&self, signed_in: Option<(String, Option<String>)>) -> AccountStatus {
         if self.service.is_none() {
             return AccountStatus::Unavailable;
         }
@@ -458,8 +494,11 @@ impl Account {
         {
             return AccountStatus::SigningIn;
         }
-        match account_id {
-            Some(account_id) => AccountStatus::SignedIn { account_id },
+        match signed_in {
+            Some((account_id, display_name)) => AccountStatus::SignedIn {
+                account_id,
+                display_name,
+            },
             None => AccountStatus::SignedOut,
         }
     }

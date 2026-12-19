@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -277,6 +278,59 @@ describe("top-right account menu (#363)", () => {
     } finally {
       su.dispose();
     }
+  });
+
+  it("shows the Discord display name as plain text, one line with an ellipsis, never account_id (#375)", async () => {
+    const { user } = mount("ready", undefined, 60_000, { account: "signed_in", displayName: "<script>alert(1)</script>" });
+    await loaded();
+    const trigger = await screen.findByRole("button", { name: "<script>alert(1)</script>" });
+    const label = trigger.querySelector(".account-name")!;
+    expect(label.textContent).toBe("<script>alert(1)</script>");
+    expect(label.children).toHaveLength(0);
+    expect(document.querySelector("script")).toBeNull();
+    expect(screen.queryByText(/fixture-account/)).toBeNull();
+    trigger.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(focused().textContent?.trim()).toBe("Settings");
+    await user.keyboard("{Escape}");
+    expect(focused()).toBe(trigger);
+  });
+
+  it("a long display name stays on one truncated line (#375)", async () => {
+    mount("ready", undefined, 60_000, { account: "signed_in_long" });
+    await loaded();
+    const trigger = await screen.findByRole("button", { name: "Abcdefghijklmnopqrstuvwxyz ABCDE" });
+    expect(trigger.querySelector(".account-name")!.className).toBe("account-name");
+    const css = readFileSync("src/shell/shell.css", "utf8");
+    const rule = css.match(/\.account-name \{([^}]*)\}/)![1];
+    for (const decl of ["max-width: 180px", "white-space: nowrap", "overflow: hidden", "text-overflow: ellipsis"]) {
+      expect(rule).toContain(decl);
+    }
+  });
+
+  it.each([["   "], ["\u200d\u3164\u2800"], ["a\u2028b"], ["evil\u202etxt"], ["fixture-account"], ["x".repeat(33)]])(
+    "falls back to Signed in for an unusable display name %j (#375)",
+    async (displayName) => {
+      mount("ready", undefined, 60_000, { account: "signed_in", displayName });
+      await loaded();
+      expect(await screen.findByRole("button", { name: "Signed in" })).toBeTruthy();
+    },
+  );
+
+  it("sign-out and a new account without a name never keep the old name (#375)", async () => {
+    const account: AccountFixture = { account: "signed_in_named" };
+    const { api, user } = mount("ready", undefined, 60_000, account);
+    await loaded();
+    await user.click(await screen.findByRole("button", { name: "Ember Wanderer" }));
+    await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    expect(screen.queryByText("Ember Wanderer")).toBeNull();
+    account.displayName = undefined;
+    await user.click(screen.getByRole("menuitem", { name: "Sign in" }));
+    await waitFor(() => expect(names(api)).toContain("signIn"));
+    act(() => api.finishSignIn(true));
+    expect(await screen.findByRole("button", { name: "Signed in" })).toBeTruthy();
+    expect(screen.queryByText("Ember Wanderer")).toBeNull();
   });
 });
 
