@@ -766,7 +766,7 @@ impl AlphaSync {
     /// whether something sendable is still pending for it (unconfirmed: any).
     pub fn flush(&self, account: &Account) -> bool {
         let me = match account.status() {
-            crate::account::AccountStatus::SignedIn { account_id } => account_id,
+            crate::account::AccountStatus::SignedIn { account_id, .. } => account_id,
             _ => return false,
         };
         if !self.uploads().iter().any(|u| u.account_id == me) {
@@ -1162,7 +1162,7 @@ impl AlphaSync {
             return;
         }
         match account.status() {
-            crate::account::AccountStatus::SignedIn { account_id } => {
+            crate::account::AccountStatus::SignedIn { account_id, .. } => {
                 let _ = self.fetch_access(account, &account_id);
             }
             _ => self.forget(),

@@ -60,7 +60,7 @@ pub(super) fn refused(r: Refusal) -> LauncherError {
 
 fn signed_in(account: &Account) -> Result<String, LauncherError> {
     match account.status() {
-        AccountStatus::SignedIn { account_id } => Ok(account_id),
+        AccountStatus::SignedIn { account_id, .. } => Ok(account_id),
         AccountStatus::Unavailable => Err(LauncherError::new(
             ErrorCode::AccountUnavailable,
             "this build has no account service",
@@ -490,7 +490,7 @@ pub fn get_alpha_league_status(
     sync: State<'_, Arc<AlphaSync>>,
 ) -> Versioned<LeagueStatus> {
     let me = match account.status() {
-        AccountStatus::SignedIn { account_id } => Some(account_id),
+        AccountStatus::SignedIn { account_id, .. } => Some(account_id),
         _ => None,
     };
     let mut status = sync.status(me.as_deref());

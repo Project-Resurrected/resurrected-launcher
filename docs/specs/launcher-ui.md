@@ -65,7 +65,7 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 - A single compact **Account / Settings** dropdown menu sits right-aligned below the native window controls (never in the same row as minimise and close).
 - Signed out: shows **Account** with a person icon and chevron; opens **Sign in** and **Settings**.
 - Waiting for the browser: shows **Signing in…** (or **Cancelling…**) with a spinner; opens **Cancel sign-in** (with "Finish in browser" or "Cancelling…", `aria-disabled` while cancelling) and **Settings**.
-- Signed in: shows a neutral **Signed in** label with a person icon and chevron (never an account id); opens **Settings** and **Sign out** (while signing out, shows **Signing out…** and disables Sign out).
+- Signed in: shows the Discord display name, or a neutral **Signed in** label when native reports none or it is unusable (#375), with a person icon and chevron (never an account id). The name is plain text on one line, at most 180px wide, ending in an ellipsis when longer; opens **Settings** and **Sign out** (while signing out, shows **Signing out…** and disables Sign out).
 - A build without the account service (`unavailable`) renders a direct **Settings** button with a cog icon (no dropdown, no account label; [alpha-play-ui.md](alpha-play-ui.md), #328).
 - When a launcher self-update needs attention, the red dot appears on both the closed menu trigger and the **Settings** item inside the menu (or on the direct **Settings** button when the account service is unavailable), clearing when Settings opens.
 

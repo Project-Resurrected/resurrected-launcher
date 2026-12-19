@@ -100,7 +100,10 @@
 }
 
 .account-name {
+  /* One line: a long display name ends in an ellipsis instead of wrapping (#375). */
   max-width: 180px;
+  min-width: 0;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }

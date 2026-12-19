@@ -677,7 +677,7 @@ impl Launcher {
             ));
         }
         let account_id = match account.status() {
-            crate::account::AccountStatus::SignedIn { account_id } => account_id,
+            crate::account::AccountStatus::SignedIn { account_id, .. } => account_id,
             crate::account::AccountStatus::Unavailable => {
                 return Err(LauncherError::new(
                     ErrorCode::AccountUnavailable,

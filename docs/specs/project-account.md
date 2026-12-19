@@ -18,10 +18,11 @@ A sign-in ends after 10 minutes (the service's state lifetime) or when `cancel_s
 
 ## Session
 
-- **At rest**: only `{account_id, refresh_token}`, sealed with Windows DPAPI for the current user (`CRYPTPROTECT_UI_FORBIDDEN`, purpose entropy) in `<app local data>/account/session.bin`, written by temp file and rename. DPAPI's MAC refuses tampered bytes; an unreadable file counts as signed out.
+- **At rest**: only `{account_id, refresh_token}` and the optional `display_name`, sealed with Windows DPAPI for the current user (`CRYPTPROTECT_UI_FORBIDDEN`, purpose entropy) in `<app local data>/account/session.bin`, written by temp file and rename. DPAPI's MAC refuses tampered bytes; an unreadable file counts as signed out.
 - **In memory**: the access token and its expiry. It is renewed 60 seconds before it ends, when missing (after a restart), or once when the service answers 401.
 - **Rotation**: every refresh stores the newest refresh token before it is used again. Renewal holds the session lock across the request, so concurrent callers share one rotation and never present a retired token. Sign-out does not wait for that lock (below).
 - **Sign-out** is device-local and makes no network call: the session is forgotten at once and `logout` is queued (below). An outage does not block it; other devices stay signed in.
+- **Display name** (#375): `exchange` and `refresh` may add `display_name` (the Discord name, presentation only; `account_id` stays the identity for authorization, eligibility and sync). Native keeps it only when, trimmed, it is 1–32 characters, has no control, bidi or line-break character, is not only invisible or filler characters, and is not the `account_id`; otherwise it is dropped and the sign-in stands. Every exchange and refresh replaces it, so a reply without one clears it; sign-out, a lost session and another account never keep it. Sessions stored before #375 load without one.
 - **Losing the session**: only a refused refresh (400/401/403: revoked, replaced) signs the device out. Outages, 503 and malformed answers keep the session and report `unavailable`.
 
 ## Pending sign-outs (#334)
@@ -43,7 +44,7 @@ Sign-out, a cancelled late exchange and a session that could not be sealed all q
 
 | Command | Returns |
 |---|---|
-| `get_account_status` | `{state: "unavailable" \| "signed_out" \| "signing_in"}` or `{state: "signed_in", account_id}`; local, no network |
+| `get_account_status` | `{state: "unavailable" \| "signed_out" \| "signing_in"}` or `{state: "signed_in", account_id, display_name?}`; local, no network |
 | `sign_in` | the new status, after the browser flow |
 | `cancel_sign_in` | `true` when a sign-in was open |
 | `sign_out` | the new status |
