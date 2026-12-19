@@ -275,10 +275,22 @@ pub fn error_code(body: &[u8]) -> String {
         .unwrap_or_default()
 }
 
+// Only omission selects the legacy pilot. A present null or malformed pin
+// must never silently turn a tracked Play into an untracked one.
+fn catalog_pin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let pin = String::deserialize(d)?;
+    if !hex64(&pin) {
+        return Err(serde::de::Error::custom("invalid challenge catalog pin"));
+    }
+    Ok(Some(pin))
+}
+
 /// `GET /v1/alpha/access` when eligible.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Access {
     pub eligible: bool,
+    #[serde(default, deserialize_with = "catalog_pin")]
+    pub challenge_catalog_sha256: Option<String>,
     #[serde(default)]
     pub season: Option<String>,
     #[serde(default)]
