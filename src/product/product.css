@@ -224,8 +224,7 @@
 
 /* #364: with Play modes, the action row keeps one size in Standard and Alpha League, hint or not, so switching
    never moves Play, the selector or the news column. It reserves Play, a gap, then two hint lines (the hint
-   wraps at 1280x720); its room comes partly out of the bottom margin, so Alpha notices above Play stay clear
-   of the copy at 1024x640. Only when a row needs more (at 1024x640) does it grow upward instead of clipping. */
+   wraps at 1280x720); its room comes partly out of the bottom margin. Narrower windows reserve more (below). */
 .bottom.alpha {
   bottom: 16px;
 }
@@ -238,6 +237,27 @@
 
 .action-col .play-stack > .menu-wrap {
   bottom: calc(100% + 12px);
+}
+
+/* Below 1280 wide the status line and hint wrap under Play, and Standard's Play x.y pushes ⋯ to a second row,
+   so the row reserves that too (Play plus 72px). */
+@media (max-width: 1279px) {
+  .action-col .act:has(> .play-stack) {
+    min-height: 178px;
+  }
+}
+
+/* Narrow and short too, the longest Alpha notice above that row would meet the hero copy: the copy sits under
+   the wordmark and drops its description, as the news cards drop their summary. */
+@media (max-width: 1279px) and (max-height: 760px) {
+  .tabpanel:has(.bottom.alpha) .copy {
+    top: 170px;
+    translate: none;
+  }
+
+  .tabpanel:has(.bottom.alpha) .copy .description {
+    display: none;
+  }
 }
 
 .alpha-hint b {

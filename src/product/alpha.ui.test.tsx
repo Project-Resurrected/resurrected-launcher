@@ -212,6 +212,9 @@ describe("the Play mode", () => {
     // Room for Play plus two hint lines, whatever is shown; 12px between the selector and Play.
     expect(css).toMatch(/\.action-col \.act:has\(> \.play-stack\) \{\s*padding-top: 46px;\s*min-height: 144px;\s*align-content: flex-start;/);
     expect(css).toMatch(/\.action-col \.play-stack > \.menu-wrap \{\s*bottom: calc\(100% \+ 12px\);/);
+    // Narrower windows reserve the wrapped status line, hint or ⋯ row; short ones keep the hero copy clear of notices.
+    expect(css).toMatch(/@media \(max-width: 1279px\) \{\s*\.action-col \.act:has\(> \.play-stack\) \{\s*min-height: 178px;/);
+    expect(css).toMatch(/@media \(max-width: 1279px\) and \(max-height: 760px\) \{\s*\.tabpanel:has\(\.bottom\.alpha\) \.copy \{\s*top: 170px;\s*translate: none;\s*\}\s*\.tabpanel:has\(\.bottom\.alpha\) \.copy \.description \{\s*display: none;/);
     // Standard's ghost Play x.y no longer narrows Update under the selector.
     expect(css).toMatch(/\.act:has\(> \.btn\.ghost\) > \.btn\.primary \{\s*min-width: 200px;/);
     expect(css).not.toMatch(/\.act:has\(> \.btn\.ghost\) \.play-stack > \.btn\.primary/);
