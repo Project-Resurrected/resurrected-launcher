@@ -67,6 +67,31 @@ describe("error copy (#272)", () => {
     expect(screen.queryByText(/Debug/)).toBeNull();
   });
 
+  it("#361: alpha_loader_settings names the blocking setting without suggesting Repair or Clean install or leaking paths", async () => {
+    const { api, user } = mount("ready");
+    api.playProduct = () =>
+      Promise.reject({
+        code: "alpha_loader_settings",
+        message: 'enable_console: Alpha League refused: DebugEnabled("C:\\\\Games\\\\D2R")',
+      });
+    await user.click(await screen.findByRole("button", { name: "Play" }));
+    const toast = await screen.findByText(/enable_console is turned on in D2RLoader/);
+    expect(toast.textContent).toMatch(/enable_console = false/);
+    expect(toast.textContent).not.toMatch(/Repair|Clean install|aren't the ones|C:\\/i);
+  });
+
+  it("#361: unknown alpha_loader_settings reason uses safe fallback without leaking Rust diagnostics", async () => {
+    const { api, user } = mount("ready");
+    api.playProduct = () =>
+      Promise.reject({
+        code: "alpha_loader_settings",
+        message: 'constructor: Debug { path: "C:\\\\secret" }',
+      });
+    await user.click(await screen.findByRole("button", { name: "Play" }));
+    const toast = await screen.findByText(/Alpha League is blocked by a D2RLoader setting/);
+    expect(toast.textContent).not.toMatch(/Repair|Clean install|Debug|secret|constructor/i);
+  });
+
   it("a tray toast shows human sizes for insufficient_space", async () => {
     const { api } = mount("update");
     await screen.findByRole("tablist");

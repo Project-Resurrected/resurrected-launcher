@@ -152,6 +152,65 @@ pub enum Refusal {
     Io(String),
 }
 
+impl Refusal {
+    /// Stable, allowlisted reason key for D2RLoader setting or configuration
+    /// refusals (#361), used by the frontend to pick safe player copy without
+    /// ever displaying diagnostic messages or paths.
+    pub(crate) fn settings_reason(&self) -> Option<&'static str> {
+        match self {
+            Refusal::DebugEnabled(key) => Some(match key.as_str() {
+                "enable_console" => "enable_console",
+                "launch_arguments" => "launch_arguments_debug",
+                _ => "debug_enabled",
+            }),
+            Refusal::ModExtensionsUnchecked(key) => Some(match key.as_str() {
+                "allow_mod_extensions" => "allow_mod_extensions",
+                "ask_before_mod_extensions" => "ask_before_mod_extensions",
+                "trusted_mods" => "trusted_mods",
+                _ => "mod_extensions_unchecked",
+            }),
+            Refusal::ConfigInvalid(detail) => Some(config_invalid_reason(detail)),
+            Refusal::ModConfigUnsafe(_) => Some("mod_config_unsafe"),
+            Refusal::NotAlphaRelease(_)
+            | Refusal::NotSameBuild(_)
+            | Refusal::NotReady(_)
+            | Refusal::LoaderUnsupported(_)
+            | Refusal::GlobalExtensions(_)
+            | Refusal::UnapprovedFile(_)
+            | Refusal::MissingFile(_)
+            | Refusal::GameBuildUnsupported(_)
+            | Refusal::HeldExtensions(_)
+            | Refusal::Io(_) => None,
+        }
+    }
+}
+
+fn config_invalid_reason(detail: &str) -> &'static str {
+    if detail.contains("in the game folder") {
+        "config_ambiguous"
+    } else if detail.contains("is missing") {
+        "config_missing"
+    } else if detail.contains("is not a regular file") || detail.contains("is not a real folder") {
+        "config_not_regular"
+    } else if detail.contains("changed while it was updated") {
+        "config_changed"
+    } else if detail.contains("is set twice") || detail.contains("duplicate key") {
+        "config_duplicate_key"
+    } else if detail.contains("is not valid TOML") {
+        "config_malformed"
+    } else if detail.contains("is not a table") || detail.contains("must be true or false") {
+        "config_bad_type"
+    } else if detail.contains("launch_arguments names a mod") {
+        "launch_arguments_mod"
+    } else if detail.starts_with("launch_arguments") {
+        "launch_arguments_invalid"
+    } else if detail.contains("trusted_mods") {
+        "trusted_mods_invalid"
+    } else {
+        "config_invalid"
+    }
+}
+
 impl From<LauncherError> for Refusal {
     fn from(e: LauncherError) -> Self {
         Refusal::Io(e.message)
