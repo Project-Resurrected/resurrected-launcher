@@ -57,7 +57,12 @@ function mount() {
 
 const sidebar = () => screen.getByRole("navigation", { name: "Launcher" });
 const sidebarItems = () => [...sidebar().querySelectorAll<HTMLElement>("button")];
-const settingsItem = () => screen.getByRole("button", { name: "Settings" });
+const socialRow = () => screen.getByRole("group", { name: "Community links" });
+
+async function openSettings(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: "Account" }));
+  await user.click(screen.getByRole("menuitem", { name: "Settings" }));
+}
 
 /** Every style rule in `file`, including those inside media queries. */
 function rules(file: string): CSSStyleRule[] {
@@ -82,31 +87,32 @@ describe("the sidebar with every stylesheet loaded (issue 123)", () => {
   for (const view of ["a product page", "Settings"]) {
     it(`keeps every sidebar item in the column's flow on ${view}`, async () => {
       const user = mount();
-      if (view === "Settings") await user.click(settingsItem());
+      if (view === "Settings") await openSettings(user);
       await screen.findByRole("heading", { name: view === "Settings" ? "Settings" : /./ });
       for (const item of sidebarItems()) {
         const style = getComputedStyle(item);
         // An absolute item covers the sidebar (it is position: relative) and takes every click.
         expect([item.textContent, style.position]).toEqual([item.textContent, "static"]);
       }
-      // Settings and the social row sit at the bottom of the flex column, pushed down by an auto top margin
+      // The social row sits at the bottom of the flex column, pushed down by an auto top margin
       // (jsdom resolves a computed auto margin to 0px, so the matching rule is checked).
       expect(getComputedStyle(sidebar()).flexDirection).toBe("column");
-      const pushed = rules("src/shell/shell.css").filter((r) => settingsItem().matches(r.selectorText) && r.style.marginTop === "auto");
+      const pushed = rules("src/shell/shell.css").filter((r) => socialRow().matches(r.selectorText) && r.style.marginTop === "auto");
       expect(pushed.map((r) => r.selectorText)).not.toEqual([]);
     });
   }
 
-  it("no page stylesheet styles anything in the sidebar", async () => {
+  it("no page stylesheet styles anything in the sidebar or title bar", async () => {
     const user = mount();
-    await user.click(settingsItem());
+    await openSettings(user);
     await screen.findByRole("heading", { name: "Settings" });
-    const inSidebar = [sidebar(), ...sidebar().querySelectorAll("*")];
-    // The sidebar's own rules live in shell.css; the Settings dot styles itself (selfupdate.css).
+    const titlebar = document.querySelector<HTMLElement>(".titlebar")!;
+    const inChrome = [sidebar(), ...sidebar().querySelectorAll("*"), titlebar, ...titlebar.querySelectorAll("*")];
+    // The shell's own rules live in shell.css; the self-update dot styles itself (selfupdate.css).
     const pages = sheets.filter((f) => !/^src\/(shell|selfupdate|ui)\/|^src\/(tokens|styles)\.css$/.test(f));
     const leaks = pages.flatMap((file) =>
       rules(file)
-        .filter((r) => inSidebar.some((el) => el.matches(r.selectorText)))
+        .filter((r) => inChrome.some((el) => el.matches(r.selectorText)))
         .map((r) => `${file}: ${r.selectorText}`),
     );
     expect(leaks).toEqual([]);
@@ -120,9 +126,9 @@ describe("scrolling pages and the window controls (issue 135)", () => {
       .flatMap((file) => rules(file).map((r) => ({ file, r })))
       .filter(({ r }) => /auto|scroll/.test(r.style.overflowY || r.style.overflow) && !r.selectorText.includes(".dialog") && r.selectorText !== ".side");
 
-  it("the window controls are --titlebar-height tall", () => {
+  it("the window controls and account trigger are --titlebar-height tall", () => {
     const own = rules("src/shell/shell.css");
-    for (const selector of [".titlebar", ".win"]) {
+    for (const selector of [".titlebar", ".win", ".account-menu-trigger"]) {
       expect(own.find((r) => r.selectorText === selector)!.style.height, selector).toBe("var(--titlebar-height)");
     }
   });

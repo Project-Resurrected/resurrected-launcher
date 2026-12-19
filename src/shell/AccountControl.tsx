@@ -1,68 +1,303 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useAccount } from "../account/account";
+import { SettingsDot } from "../selfupdate/SettingsDot";
+import { arrowKeys } from "../ui/focus";
+import { useExitGhost } from "../ui/motion";
 import { Spinner } from "../ui/pending";
 
 const PERSON = (
-  <svg className="person" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+  <svg className="account-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
     <circle cx="12" cy="8" r="4" />
     <path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" />
   </svg>
 );
 
-/**
- * The optional Project account, above Settings (#328). Hidden when this build has no account
- * service, so shipped builds without one look as before. Always one row tall.
- */
-export function AccountControl() {
-  const { status, busy, signIn, cancelSignIn, signOut } = useAccount();
-  if (!status || status.state === "unavailable") return null;
+const COG = (
+  <svg className="account-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <circle cx="12" cy="12" r="3.2" />
+    <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" />
+    <circle cx="12" cy="12" r="6.5" />
+  </svg>
+);
 
-  if (busy === "signing_in" || busy === "cancelling" || status.state === "signing_in") {
-    const cancelling = busy === "cancelling";
+const CHEVRON = (
+  <svg className="account-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+    <path d="M4 6l4 4 4-4" />
+  </svg>
+);
+
+const SIGN_OUT = (
+  <svg className="account-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+    <path d="M16 17l5-5-5-5M21 12H9" />
+  </svg>
+);
+
+interface AccountMenuItem {
+  id: string;
+  label: string;
+  icon?: ReactNode;
+  dot?: boolean;
+  divider?: boolean;
+  disabledReason?: string;
+  current?: boolean;
+  onSelect: () => void;
+}
+
+export interface AccountControlProps {
+  settingsOpen: boolean;
+  onOpenSettings: () => void;
+}
+
+const ITEM = "[role=menuitem]";
+
+/**
+ * Single top-right account and Settings menu (#363).
+ * - Signed in: shows only the account name and menu affordance; Settings and Sign out live inside.
+ * - Signed out / signing in: compact menu keeping Sign in / Cancel sign-in and Settings reachable.
+ * - Unavailable (no account service): direct Settings button so Settings stays reachable with no misleading account label.
+ */
+export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlProps) {
+  const { status, busy, signIn, cancelSignIn, signOut } = useAccount();
+  const [open, setOpen] = useState(false);
+  const focusEdge = useRef<"first" | "last">("first");
+  const trigger = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const triggerId = useId();
+  const menuId = useId();
+  const hasAccount = Boolean(status && status.state !== "unavailable");
+
+  useExitGhost(list, open && hasAccount);
+
+  useEffect(() => {
+    if (!open || !hasAccount) return;
+    const items = list.current?.querySelectorAll<HTMLElement>(ITEM);
+    if (!items?.length) return;
+    (focusEdge.current === "last" ? items[items.length - 1] : items[0]).focus();
+  }, [open, hasAccount]);
+
+  useEffect(() => {
+    if (!open || !hasAccount) return;
+    const away = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!list.current?.contains(t) && !trigger.current?.contains(t)) setOpen(false);
+    };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open, hasAccount]);
+
+  // `ring`: keyboard close restores a visible focus ring; pointer selection avoids a lingering ring.
+  const close = (refocus: boolean, ring = true) => {
+    setOpen(false);
+    if (refocus) trigger.current?.focus({ focusVisible: ring });
+  };
+
+  if (!hasAccount) {
     return (
-      <div className="account">
-        <span className="account-state" role="status">
-          <Spinner />
-          {cancelling ? "Cancelling…" : "Finish in browser"}
-        </span>
+      <div className="account-menu-wrap">
         <button
           type="button"
-          className="account-action"
-          aria-label="Cancel sign-in"
-          aria-disabled={cancelling || undefined}
-          onClick={() => !cancelling && void cancelSignIn()}
+          className="account-menu-trigger"
+          aria-current={settingsOpen ? "page" : undefined}
+          onClick={() => onOpenSettings()}
         >
-          Cancel
+          {COG}
+          <span className="account-name">Settings</span>
+          <SettingsDot />
         </button>
       </div>
     );
   }
-  if (busy === "signing_out") {
-    return (
-      <div className="account">
-        <span className="account-state" role="status">
-          <Spinner />
-          Signing out…
-        </span>
-      </div>
+
+  const waiting = busy === "signing_in" || busy === "cancelling" || status!.state === "signing_in";
+  const cancelling = busy === "cancelling";
+  const signingOut = busy === "signing_out";
+  const signedIn = status!.state === "signed_in";
+
+  let triggerContent: ReactNode;
+  let items: AccountMenuItem[];
+
+  if (waiting) {
+    triggerContent = (
+      <>
+        <Spinner />
+        <span className="account-name">{cancelling ? "Cancelling…" : "Signing in…"}</span>
+      </>
     );
-  }
-  if (status.state === "signed_in") {
-    return (
-      <div className="account">
-        <span className="account-state">
-          {PERSON}
-          Signed in
-        </span>
-        <button type="button" className="account-action" onClick={() => void signOut()}>
-          Sign out
-        </button>
-      </div>
+    items = [
+      {
+        id: "cancel-sign-in",
+        label: "Cancel sign-in",
+        disabledReason: cancelling ? "Cancelling…" : "Finish in browser",
+        onSelect: () => {
+          if (!cancelling) void cancelSignIn();
+        },
+      },
+      {
+        id: "settings",
+        label: "Settings",
+        icon: COG,
+        dot: true,
+        divider: true,
+        current: settingsOpen,
+        onSelect: onOpenSettings,
+      },
+    ];
+  } else if (signingOut) {
+    triggerContent = (
+      <>
+        <Spinner />
+        <span className="account-name">Signing out…</span>
+      </>
     );
+    items = [
+      {
+        id: "settings",
+        label: "Settings",
+        icon: COG,
+        dot: true,
+        current: settingsOpen,
+        onSelect: onOpenSettings,
+      },
+      {
+        id: "sign-out",
+        label: "Sign out",
+        icon: SIGN_OUT,
+        divider: true,
+        disabledReason: "Signing out…",
+        onSelect: () => {},
+      },
+    ];
+  } else if (signedIn) {
+    triggerContent = (
+      <>
+        {PERSON}
+        <span className="account-name">{status!.account_id}</span>
+      </>
+    );
+    items = [
+      {
+        id: "settings",
+        label: "Settings",
+        icon: COG,
+        dot: true,
+        current: settingsOpen,
+        onSelect: onOpenSettings,
+      },
+      {
+        id: "sign-out",
+        label: "Sign out",
+        icon: SIGN_OUT,
+        divider: true,
+        onSelect: () => void signOut(),
+      },
+    ];
+  } else {
+    triggerContent = (
+      <>
+        {PERSON}
+        <span className="account-name">Account</span>
+      </>
+    );
+    items = [
+      {
+        id: "sign-in",
+        label: "Sign in",
+        icon: PERSON,
+        onSelect: () => void signIn(),
+      },
+      {
+        id: "settings",
+        label: "Settings",
+        icon: COG,
+        dot: true,
+        divider: true,
+        current: settingsOpen,
+        onSelect: onOpenSettings,
+      },
+    ];
   }
+
   return (
-    <button type="button" className="item account account-sign-in" onClick={() => void signIn()}>
-      {PERSON}
-      Sign in
-    </button>
+    <div className="account-menu-wrap">
+      <button
+        ref={trigger}
+        id={triggerId}
+        type="button"
+        className="account-menu-trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => {
+          focusEdge.current = "first";
+          setOpen((o) => !o);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            focusEdge.current = e.key === "ArrowUp" ? "last" : "first";
+            setOpen(true);
+          }
+        }}
+      >
+        {triggerContent}
+        <SettingsDot />
+        {CHEVRON}
+      </button>
+      {open && (
+        <div
+          ref={list}
+          id={menuId}
+          className="menu account-menu"
+          role="menu"
+          aria-labelledby={triggerId}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              close(true);
+            } else if (e.key === "Tab") {
+              close(false);
+            } else {
+              arrowKeys(ITEM, "vertical")(e);
+            }
+          }}
+        >
+          {items.map((item) => {
+            // While waiting for the browser, Cancel sign-in stays clickable with its hint underneath.
+            const blocked = Boolean(item.disabledReason && item.id !== "cancel-sign-in");
+            return (
+              <div key={item.id} role="none">
+                {item.divider && <hr />}
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  aria-current={item.current ? "page" : undefined}
+                  aria-disabled={blocked || undefined}
+                  aria-describedby={item.disabledReason ? `${menuId}-why-${item.id}` : undefined}
+                  onClick={(e) => {
+                    if (blocked) return;
+                    // detail is 0 for Enter or Space, the click count for a pointer.
+                    close(true, e.detail === 0);
+                    item.onSelect();
+                  }}
+                >
+                  <span className="account-menu-item-row">
+                    {item.icon}
+                    <span>{item.label}</span>
+                    {item.dot && <SettingsDot />}
+                  </span>
+                  {item.disabledReason && (
+                    <span id={`${menuId}-why-${item.id}`} className="why">
+                      {item.disabledReason}
+                    </span>
+                  )}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

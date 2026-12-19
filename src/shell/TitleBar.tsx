@@ -1,8 +1,15 @@
 import { useApi } from "../api/context";
+import { AccountControl } from "./AccountControl";
 
-/** Seamless title bar: a drag region plus minimise and close floating top-right. There is no
- *  maximise: the window has a fixed maximum size, like the Riot Client (issue 135). */
-export function TitleBar() {
+export interface TitleBarProps {
+  settingsOpen: boolean;
+  onOpenSettings: () => void;
+}
+
+/** Seamless title bar: a drag region plus the compact account/Settings menu and minimise/close
+ *  floating top-right. There is no maximise: the window has a fixed maximum size, like the Riot
+ *  Client (issue 135). */
+export function TitleBar({ settingsOpen, onOpenSettings }: TitleBarProps) {
   const api = useApi();
   return (
     <header className="titlebar">
@@ -14,6 +21,7 @@ export function TitleBar() {
           <span aria-hidden="true">✕</span>
         </button>
       </div>
+      <AccountControl settingsOpen={settingsOpen} onOpenSettings={onOpenSettings} />
       <div
         className="drag"
         data-testid="drag-region"

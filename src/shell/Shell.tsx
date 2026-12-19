@@ -110,7 +110,7 @@ function Window({ product, open, tab }: ShellProps) {
     (quit?.productId ? productById(quit.productId) : undefined) ?? PRODUCTS.find((p) => products[p.id]?.state?.running);
   return (
     <div className="window">
-      <TitleBar />
+      <TitleBar settingsOpen={view.kind === "settings"} onOpenSettings={() => select({ kind: "settings" })} />
       <Sidebar view={view} badges={badges} onSelect={select} />
       <main className="main" aria-label={current ? current.name : "Settings"}>
         {/* Switching product or Settings swaps at once; only the hero art crossfades (Hero.tsx). */}

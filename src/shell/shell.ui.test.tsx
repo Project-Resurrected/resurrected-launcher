@@ -4,18 +4,20 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { ApiContext } from "../api/context";
-import { createFixtureApi, sceneByKey, type FixtureApi } from "../api/fixtures";
+import { createFixtureApi, sceneByKey, type AccountFixture, type FixtureApi } from "../api/fixtures";
 import { ProductPage, seenKey } from "../product/ProductPage";
 import { productById } from "../products";
 import type { NewsState, ProgressEvent } from "../api/types";
+import { createSelfUpdateFixture } from "../selfupdate/api";
+import { SelfUpdateProvider } from "../selfupdate/SelfUpdate";
 import { ToastProvider } from "../ui/Toast";
 import { BRANDING } from "./branding";
 import { LAST_PRODUCT_KEY, Shell } from "./Shell";
 
 let api: FixtureApi | null = null;
 
-function mount(key: string, prepare?: (api: FixtureApi) => void, tick = 60_000) {
-  api = createFixtureApi(key, { tick });
+function mount(key: string, prepare?: (api: FixtureApi) => void, tick = 60_000, account?: AccountFixture) {
+  api = createFixtureApi(key, { tick, account });
   prepare?.(api);
   const scene = sceneByKey(key)!;
   const user = userEvent.setup();
@@ -29,6 +31,7 @@ function mount(key: string, prepare?: (api: FixtureApi) => void, tick = 60_000) 
   return { api, user };
 }
 
+const FIXTURE_ACCOUNT = "fixture-account";
 const names = (a: FixtureApi) => a.calls.map((c) => c.name);
 const focused = () => document.activeElement as HTMLElement;
 const loaded = () => screen.findByRole("tablist");
@@ -43,17 +46,21 @@ afterEach(() => {
 });
 
 describe("shell", () => {
-  it("shows the branding, products in spec order and Settings at the bottom", async () => {
+  it("shows the branding, products in spec order and the top-right account menu", async () => {
     mount("ready");
     await loaded();
     expect(screen.getByText(BRANDING.name)).toBeTruthy();
+    const sidebar = screen.getByRole("navigation", { name: "Launcher" });
     const products = within(screen.getByRole("list", { name: "Products" })).getAllByRole("button");
     expect(products.map((b) => b.textContent)).toEqual([
       "Project Diablo 2: Resurrected",
       "Diablo II: Resurrected 09",
     ]);
     expect(products[0].getAttribute("aria-current")).toBe("page");
-    expect(screen.getByRole("button", { name: "Settings" })).toBeTruthy();
+    // No redundant Settings or account buttons remain in the sidebar (#363).
+    expect(within(sidebar).queryByRole("button", { name: /^Settings/ })).toBeNull();
+    expect(within(sidebar).queryByRole("button", { name: /^Sign (in|out)/ })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Account" })).toBeTruthy();
   });
 
   it("opens on the last product, or PD2R", async () => {
@@ -84,21 +91,21 @@ describe("shell", () => {
     expect(names(api).slice(before).filter((n) => n !== "startWindowDrag")).toEqual([]);
   });
 
-  it("tab order: window controls → sidebar → tabs → action row → news", async () => {
+  it("tab order: window controls → account menu → sidebar → tabs → action row → news", async () => {
     const { user } = mount("ready");
     await loaded();
     await screen.findByText(/TCP\/IP co-op testing weekend/);
+    await screen.findByRole("button", { name: "Account" });
     const order: string[] = [];
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 14; i++) {
       await user.tab();
       order.push(focused().getAttribute("aria-label") ?? focused().textContent!.replace(/\s+/g, " ").trim());
     }
-    expect(order.slice(0, 12)).toEqual([
+    expect(order.slice(0, 11)).toEqual([
       "Minimise",
       "Close",
+      "Account",
       "Project Diablo 2: Resurrected",
-      "Sign in",
-      "Settings",
       "GitHub",
       "Discord",
       "Ko-fi",
@@ -107,7 +114,7 @@ describe("shell", () => {
       "Play",
       "Manage PD2R",
     ]);
-    expect(order.slice(12).every((t) => /ago/.test(t))).toBe(true);
+    expect(order.slice(11).every((t) => /ago/.test(t))).toBe(true);
   });
 
   it("arrow keys move within the sidebar list; Enter activates", async () => {
@@ -120,14 +127,14 @@ describe("shell", () => {
     expect(focused().getAttribute("aria-current")).toBe("page");
   });
 
-  it("sidebar social links sit below Settings and open by id", async () => {
+  it("sidebar social links sit below the products list and open by id", async () => {
     const { api, user } = mount("ready");
     await loaded();
-    const settings = screen.getByRole("button", { name: "Settings" });
+    const list = screen.getByRole("list", { name: "Products" });
     for (const [label, id] of [["GitHub", "github"], ["Discord", "discord"], ["Ko-fi", "kofi"]]) {
       const link = screen.getByRole("button", { name: label });
       expect(link.getAttribute("title")).toBe(label);
-      expect(link.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+      expect(link.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
       await user.click(link);
       expect(api.calls.at(-1)).toEqual({ name: "openSocialLink", args: [id] });
     }
@@ -144,10 +151,111 @@ describe("shell", () => {
     expect(await screen.findByRole("img", { name: /^\d+% done$/ })).toBeTruthy();
   });
 
-  it("Settings renders src/settings", async () => {
+  it("Settings renders src/settings from the top-right account menu", async () => {
     const { user } = mount("ready");
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("menuitem", { name: "Settings" }));
     expect(screen.getByRole("heading", { name: "Settings" })).toBeTruthy();
+  });
+});
+
+describe("top-right account menu (#363)", () => {
+  it("when signed in: shows only the account name; menu exposes Settings and Sign out", async () => {
+    const { api, user } = mount("ready", undefined, 60_000, { account: "signed_in" });
+    await loaded();
+    const trigger = await screen.findByRole("button", { name: FIXTURE_ACCOUNT });
+    expect(screen.queryByRole("button", { name: /^Settings/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Sign out/ })).toBeNull();
+    await user.click(trigger);
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent?.trim())).toEqual(["Settings", "Sign out"]);
+    await user.click(within(menu).getByRole("menuitem", { name: "Sign out" }));
+    await waitFor(() => expect(names(api)).toContain("signOut"));
+    expect(await screen.findByRole("button", { name: "Account" })).toBeTruthy();
+  });
+
+  it("when signed out: Settings stays reachable and Standard stays playable", async () => {
+    const { api, user } = mount("ready", undefined, 60_000, { account: "signed_out" });
+    await loaded();
+    const trigger = await screen.findByRole("button", { name: "Account" });
+    await user.click(trigger);
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent?.trim())).toEqual(["Sign in", "Settings"]);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Play" }));
+    await waitFor(() => expect(names(api)).toContain("playProduct"));
+  });
+
+  it("when account is unavailable: direct Settings button stays reachable with no account label", async () => {
+    const { api, user } = mount("ready", undefined, 60_000, { account: "unavailable" });
+    await loaded();
+    const settings = await screen.findByRole("button", { name: "Settings" });
+    expect(settings.getAttribute("aria-haspopup")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Account" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Play" }));
+    await waitFor(() => expect(names(api)).toContain("playProduct"));
+    await user.click(settings);
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeTruthy();
+  });
+
+  it("supports keyboard open (Enter/Space/ArrowDown/ArrowUp), arrow navigation, Escape and focus return", async () => {
+    const { user } = mount("ready", undefined, 60_000, { account: "signed_in" });
+    await loaded();
+    const trigger = await screen.findByRole("button", { name: FIXTURE_ACCOUNT });
+
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("menu")).toBeTruthy();
+    expect(focused().textContent?.trim()).toBe("Settings");
+    await user.keyboard("{ArrowDown}");
+    expect(focused().textContent?.trim()).toBe("Sign out");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(focused()).toBe(trigger);
+
+    await user.keyboard(" ");
+    expect(screen.getByRole("menu")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(focused()).toBe(trigger);
+
+    await user.keyboard("{ArrowUp}");
+    expect(focused().textContent?.trim()).toBe("Sign out");
+    await user.keyboard("{ArrowUp}");
+    expect(focused().textContent?.trim()).toBe("Settings");
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeTruthy();
+  });
+
+  it("shows the self-update indicator dot on the closed trigger and Settings menu item", async () => {
+    api = createFixtureApi("ready", { tick: 60_000, account: { account: "signed_in" } });
+    const su = createSelfUpdateFixture("ready", { tick: 20 });
+    const user = userEvent.setup();
+    render(
+      <ApiContext.Provider value={api}>
+        <ToastProvider>
+          <SelfUpdateProvider api={su}>
+            <Shell product="pd2r" />
+          </SelfUpdateProvider>
+        </ToastProvider>
+      </ApiContext.Provider>,
+    );
+    try {
+      await loaded();
+      const later = await screen.findByRole("button", { name: "Later" });
+      await user.click(later);
+      const trigger = await screen.findByRole("button", { name: new RegExp(FIXTURE_ACCOUNT) });
+      expect(within(trigger).getByRole("img", { name: "launcher update" })).toBeTruthy();
+      await user.click(trigger);
+      const settingsItem = screen.getByRole("menuitem", { name: /^Settings/ });
+      expect(within(settingsItem).getByRole("img", { name: "launcher update" })).toBeTruthy();
+      await user.click(settingsItem);
+      expect(screen.getByRole("heading", { name: "Settings" })).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole("img", { name: "launcher update" })).toBeNull());
+    } finally {
+      su.dispose();
+    }
   });
 });
 
