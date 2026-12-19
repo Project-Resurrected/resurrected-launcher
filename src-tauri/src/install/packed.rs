@@ -188,6 +188,7 @@ pub(super) fn failure(message: impl Into<String>) -> LauncherError {
 pub(super) enum Preparation {
     Unchanged,
     Packed(Metrics),
+    SeedFallback(LauncherError),
     LooseFallback(LauncherError),
 }
 
@@ -195,6 +196,7 @@ pub(super) fn prepare(
     req: &Request,
     paths: &Paths,
     inspection: &mut Inspection,
+    seed_mpq: Option<&super::reuse::SeedMpq>,
     cancel: &std::sync::atomic::AtomicBool,
     host: &dyn super::preflight::Host,
     progress: &dyn crate::contract::FaultInjector,
@@ -207,21 +209,30 @@ pub(super) fn prepare(
     std::fs::create_dir(&scratch).map_err(|e| super::journal::io_error("creating", &scratch, e))?;
     let archive = name(&paths.root);
     let candidate = scratch.join(&archive);
-    let built = build(
-        req,
-        paths,
-        inspection.packed_source,
-        &candidate,
-        cancel,
-        host,
-        progress,
-    );
+    let built = match seed_mpq {
+        Some(seed) => patch(req, paths, seed, &candidate, cancel, host, progress),
+        None => build(
+            req,
+            paths,
+            inspection.packed_source,
+            &candidate,
+            cancel,
+            host,
+            progress,
+        ),
+    };
     let (receipt, metrics) = match built {
         Ok(result) => result,
         Err(error) => {
             std::fs::remove_dir_all(&scratch)
                 .map_err(|e| super::journal::io_error("removing", &scratch, e))?;
-            return if req.kind == OperationKind::Install && error.code != ErrorCode::Cancelled {
+            if error.code == ErrorCode::Cancelled {
+                return Err(error);
+            }
+            if seed_mpq.is_some() {
+                return Ok(Preparation::SeedFallback(error));
+            }
+            return if req.kind == OperationKind::Install {
                 Ok(Preparation::LooseFallback(error))
             } else {
                 Err(error)
@@ -275,10 +286,11 @@ pub(super) struct Metrics {
     pub bytes: u64,
     pub assembly: std::time::Duration,
     pub verification: std::time::Duration,
+    pub method: &'static str,
 }
 
 #[cfg(all(windows, feature = "packed-mpq"))]
-use storm::build;
+use storm::{build, patch};
 #[cfg(all(windows, feature = "packed-mpq"))]
 pub(crate) use storm::{read_member, unpack};
 
@@ -313,4 +325,255 @@ fn build(
     Err(failure(
         "this launcher build does not include local MPQ support",
     ))
+}
+
+#[cfg(not(all(windows, feature = "packed-mpq")))]
+fn patch(
+    _: &Request,
+    _: &Paths,
+    _: &super::reuse::SeedMpq,
+    _: &Path,
+    _: &std::sync::atomic::AtomicBool,
+    _: &dyn super::preflight::Host,
+    _: &dyn crate::contract::FaultInjector,
+) -> Result<(PackedArchive, Metrics), LauncherError> {
+    Err(failure(
+        "this launcher build does not include local MPQ support",
+    ))
+}
+
+#[cfg(all(test, windows, feature = "packed-mpq"))]
+mod tests {
+    use super::*;
+    use crate::contract::{NoFaults, Sha256Digest};
+    use crate::install::reuse::SeedMpq;
+    use std::collections::BTreeSet;
+    use std::io;
+    use std::sync::atomic::AtomicBool;
+
+    struct NoSpace;
+    impl super::super::preflight::Host for NoSpace {
+        fn free_space(&self, _: &Path) -> io::Result<u64> {
+            Ok(0)
+        }
+        fn processes_using(&self, _: &[std::path::PathBuf]) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    fn fixture_manifest() -> ReleaseManifest {
+        use sha2::{Digest as _, Sha256};
+        let sha_hex = "02".repeat(32);
+        let modinfo_len = crate::alpha::ALPHA_MODINFO.len();
+        let identity = format!(
+            "d2r-pack-content-v1\nPD2RLeague.mpq/modinfo.json\t{modinfo_len}\t{sha_hex}\nd2rloader/packed-mpq-v1.txt\t1\t{sha_hex}\n"
+        );
+        let content_id: String = Sha256::digest(identity.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let url = format!(
+            "https://github.com/synpoox/pd2-resurrected/releases/download/v0.8.1/pack-{content_id}.7z"
+        );
+        let raw = serde_json::json!({
+            "schema_version": 4,
+            "product_id": "pd2r-alpha",
+            "release_id": "pd2r-alpha-0.8.1",
+            "display_version": "0.8.1",
+            "release_date": "2026-11-01",
+            "status": "alpha",
+            "release_notes": "Unit test fixture.",
+            "min_launcher_version": "0.1.0",
+            "install_root": "mods/PD2RLeague",
+            "packs": [
+                {
+                    "name": "core",
+                    "content_id": content_id,
+                    "archive": {
+                        "url": url,
+                        "format": "7z",
+                        "size": 128,
+                        "sha256": sha_hex,
+                        "file_count": 2,
+                        "total_size": modinfo_len + 1
+                    }
+                }
+            ],
+            "files": [
+                {
+                    "path": "PD2RLeague.mpq/modinfo.json",
+                    "size": modinfo_len,
+                    "sha256": sha_hex,
+                    "ownership": "managed",
+                    "pack": 0
+                },
+                {
+                    "path": "d2rloader/packed-mpq-v1.txt",
+                    "size": 1,
+                    "sha256": sha_hex,
+                    "ownership": "managed",
+                    "pack": 0
+                }
+            ],
+            "empty_dirs": [],
+            "compatibility": {
+                "game_builds": [
+                    {
+                        "build": "3.4.95032",
+                        "platform": "windows_x64",
+                        "executable": "D2R.exe",
+                        "size": 1,
+                        "sha256": sha_hex
+                    }
+                ],
+                "loader_versions": ["1.3.1-beta"],
+                "loader_builds": [
+                    {
+                        "version": "1.3.1-beta",
+                        "file": "D2RLoader.exe",
+                        "size": 1,
+                        "sha256": sha_hex
+                    }
+                ],
+                "required_settings": []
+            },
+            "saves": {
+                "folder": "PD2RLeague",
+                "save_breaking": false,
+                "incompatibility_notice": null
+            }
+        });
+        ReleaseManifest::parse(&serde_json::to_vec(&raw).unwrap()).unwrap()
+    }
+
+    fn empty_inspection(kind: OperationKind) -> Inspection {
+        Inspection {
+            plan: super::super::transaction::Plan {
+                kind,
+                to_backup: vec![],
+                to_live: vec![],
+                to_keep: vec![],
+                carry_forward: vec![],
+                prune_if_empty: vec![],
+                record: RecordChange::Remove,
+                space: super::super::preflight::SpaceNeeds {
+                    download: 0,
+                    staging: 0,
+                    recovery_copy: 0,
+                },
+            },
+            packs: vec![],
+            preserved: vec![],
+            backup_only: vec![],
+            settings_reset: vec![],
+            kept: 0,
+            conflicts: vec![],
+            expect: vec![],
+            expect_backup: vec![],
+            files: Default::default(),
+            packed_source: None,
+            loose_tree: false,
+        }
+    }
+
+    #[test]
+    fn insufficient_space_routes_seed_fast_path_through_seed_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("mods/PD2RLeague");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        let paths = Paths {
+            root,
+            staging,
+            backup: dir.path().join("backup"),
+            archive: dir.path().join("archive.7z"),
+            clean_backup: None,
+        };
+        let manifest = fixture_manifest();
+        let req = Request {
+            kind: OperationKind::Install,
+            d2r: dir.path(),
+            release: &manifest,
+            release_sha256: Sha256Digest::from_bytes([1; 32]).unwrap(),
+            installed: None,
+            earlier: &[],
+            consent_clean_install: false,
+        };
+        let seed_mpq = SeedMpq {
+            path: dir.path().join("missing.mpq"),
+            receipt: PackedArchive {
+                size: 32,
+                sha256: Sha256Digest::from_bytes([3; 32]).unwrap(),
+            },
+            replace: vec![],
+            deferred: BTreeSet::new(),
+        };
+        let cancel = AtomicBool::new(false);
+
+        // Seeded fast path hitting InsufficientSpace returns SeedFallback so ops.rs
+        // runs fill_deferred and falls back to prepare(None).
+        let mut insp = empty_inspection(OperationKind::Install);
+        let res = prepare(
+            &req,
+            &paths,
+            &mut insp,
+            Some(&seed_mpq),
+            &cancel,
+            &NoSpace,
+            &NoFaults,
+        )
+        .unwrap();
+        match res {
+            Preparation::SeedFallback(e) => assert_eq!(e.code, ErrorCode::InsufficientSpace),
+            _ => panic!("expected SeedFallback on seeded InsufficientSpace"),
+        }
+        assert!(!paths.staging.join(WORK).exists());
+
+        // Subsequent prepare(None) on Install still falls back to loose files.
+        let mut insp = empty_inspection(OperationKind::Install);
+        let res = prepare(&req, &paths, &mut insp, None, &cancel, &NoSpace, &NoFaults).unwrap();
+        match res {
+            Preparation::LooseFallback(e) => assert_eq!(e.code, ErrorCode::InsufficientSpace),
+            _ => panic!("expected LooseFallback on Install InsufficientSpace"),
+        }
+
+        // Update with InsufficientSpace on prepare(None) still returns an error.
+        let update_req = Request {
+            kind: OperationKind::Update,
+            installed: Some(&manifest),
+            ..req
+        };
+        let mut insp = empty_inspection(OperationKind::Update);
+        let err = match prepare(
+            &update_req,
+            &paths,
+            &mut insp,
+            None,
+            &cancel,
+            &NoSpace,
+            &NoFaults,
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("expected Err on Update InsufficientSpace"),
+        };
+        assert_eq!(err.code, ErrorCode::InsufficientSpace);
+
+        // Cancellation is never masked by SeedFallback.
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut insp = empty_inspection(OperationKind::Install);
+        let err = match prepare(
+            &req,
+            &paths,
+            &mut insp,
+            Some(&seed_mpq),
+            &cancel,
+            &NoSpace,
+            &NoFaults,
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("expected Cancelled error"),
+        };
+        assert_eq!(err.code, ErrorCode::Cancelled);
+    }
 }

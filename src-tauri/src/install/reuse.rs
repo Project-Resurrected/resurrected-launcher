@@ -23,8 +23,29 @@ use super::paths::under;
 use super::plan::product_root;
 use super::preserve::{at, is, Files, OnDisk};
 use crate::catalog::ReleaseManifest;
-use crate::contract::{ErrorCode, LauncherError};
+use crate::contract::{ErrorCode, LauncherError, RelativePath};
 use crate::state::{PackedArchive, StateStore};
+
+/// Upper bound on differing members patched in-place on a copied seed MPQ.
+/// Larger deltas fall back to the full-build path so StormLib's free-space scan
+/// stays bounded. Same-build Alpha only replaces `modinfo.json` (1 member).
+const MAX_PATCH_MEMBERS: usize = 64;
+
+/// Plan for staging an independent copy of a verified packed seed MPQ and
+/// updating only the target members that differ (#366).
+#[derive(Debug, Clone)]
+pub(crate) struct SeedMpq {
+    /// Verified read-only source MPQ path (e.g. `mods/PD2Resurrected/PD2Resurrected.mpq`).
+    pub path: PathBuf,
+    /// Receipt that `path` must still match while copying.
+    pub receipt: PackedArchive,
+    /// Target manifest paths inside `<target>.mpq/` whose bytes differ from `path`
+    /// and must be replaced in the staged copy (e.g. `PD2RLeague.mpq/modinfo.json`).
+    pub replace: Vec<RelativePath>,
+    /// Upper-cased target manifest paths whose bytes are already verified inside
+    /// `path` and do not need to be unpacked into staging unless falling back.
+    pub deferred: BTreeSet<String>,
+}
 
 /// A verified installation of another product to seed an install from.
 #[derive(Debug, Clone)]
@@ -91,11 +112,14 @@ impl<'a> Seed<'a> {
 
     /// Upper-cased target paths staging can take from this seed: fixed files, and
     /// files the seed has with exactly the target release's size and SHA-256.
+    /// When the seed is a verified packed MPQ with the same member set and only a
+    /// bounded number of differing members, also returns a [`SeedMpq`] copy-and-patch
+    /// plan so callers avoid unpacking and repacking unchanged members (#366).
     pub(crate) fn reusable(
         &self,
         target: &ReleaseManifest,
         cancel: &AtomicBool,
-    ) -> Result<BTreeSet<String>, LauncherError> {
+    ) -> Result<(BTreeSet<String>, Option<SeedMpq>), LauncherError> {
         let mut files = Files::default();
         // The MPQ's members are vouched for only by hashing the whole archive
         // against the receipt written when it was built and verified member by member.
@@ -136,32 +160,91 @@ impl<'a> Seed<'a> {
                 out.insert(key);
             }
         }
-        Ok(out)
+        let seed_mpq = if packed {
+            self.packed
+                .and_then(|receipt| self.plan_mpq_copy(target, receipt))
+        } else {
+            None
+        };
+        Ok((out, seed_mpq))
+    }
+
+    /// Builds a copy-and-patch plan when both manifests have the same packed member
+    /// set (no additions or deletions, so hash/block tables never grow) and at most
+    /// [`MAX_PATCH_MEMBERS`] existing members differ.
+    fn plan_mpq_copy(&self, target: &ReleaseManifest, receipt: PackedArchive) -> Option<SeedMpq> {
+        if !packed::supported(target) || !packed::logical_manifest(self.manifest) {
+            return None;
+        }
+        let seed_members: std::collections::HashMap<_, _> = self
+            .manifest
+            .inventory
+            .files()
+            .iter()
+            .filter_map(|f| packed::entry(f.path.as_str()).map(|e| (e.to_ascii_lowercase(), f)))
+            .collect();
+        if seed_members.is_empty() {
+            return None;
+        }
+        let mut seen = 0usize;
+        let mut replace = Vec::new();
+        let mut deferred = BTreeSet::new();
+        for f in target.inventory.files() {
+            let Some(entry) = packed::entry(f.path.as_str()) else {
+                continue;
+            };
+            seen += 1;
+            let src_file = seed_members.get(&entry.to_ascii_lowercase())?;
+            let same_bytes = self.fixed(f.path.as_str()).is_none()
+                && src_file.size == f.size
+                && src_file.sha256 == f.sha256;
+            if same_bytes {
+                deferred.insert(f.path.as_str().to_uppercase());
+            } else {
+                replace.push(f.path.clone());
+            }
+        }
+        if seen != seed_members.len() || replace.len() > MAX_PATCH_MEMBERS {
+            return None;
+        }
+        Some(SeedMpq {
+            path: self.mpq(),
+            receipt,
+            replace,
+            deferred,
+        })
     }
 
     /// Stages every `target` file still missing from `staging` that `reusable`
     /// (from [`Self::reusable`]) names, and writes every fixed file over whatever a
-    /// pack put there.
+    /// pack put there. When `deferred` is `Some`, unchanged MPQ members named by
+    /// it are left unpacked for the copy-and-patch fast path (#366).
     pub(crate) fn fill(
         &self,
         target: &ReleaseManifest,
         staging: &Path,
         reusable: &BTreeSet<String>,
+        deferred: Option<&BTreeSet<String>>,
         cancel: &AtomicBool,
     ) -> Result<(), LauncherError> {
         let mut from_mpq = Vec::new();
         for f in target.inventory.files() {
+            let key = f.path.as_str().to_uppercase();
             let to = under(staging, &f.path);
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent).map_err(|e| io_error("creating", parent, e))?;
-            }
             if let Some(bytes) = self.fixed(f.path.as_str()) {
+                if let Some(parent) = to.parent() {
+                    fs::create_dir_all(parent).map_err(|e| io_error("creating", parent, e))?;
+                }
                 fs::write(&to, bytes).map_err(|e| io_error("writing", &to, e))?;
                 continue;
             }
-            if fs::symlink_metadata(&to).is_ok()
-                || !reusable.contains(&f.path.as_str().to_uppercase())
-            {
+            if deferred.is_some_and(|d| d.contains(&key)) {
+                continue;
+            }
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).map_err(|e| io_error("creating", parent, e))?;
+            }
+            if fs::symlink_metadata(&to).is_ok() || !reusable.contains(&key) {
                 // Present from a pack, or verify_staging reports it missing.
                 continue;
             }
@@ -179,6 +262,62 @@ impl<'a> Seed<'a> {
                 .map(|(e, to, size)| (e.as_str(), to.clone(), *size))
                 .collect();
             packed::unpack(&self.mpq(), &members, cancel)?;
+        }
+        Ok(())
+    }
+
+    /// Unpacks and verifies the deferred MPQ members when copy-and-patch falls
+    /// back to the full-build path (#366).
+    pub(crate) fn fill_deferred(
+        &self,
+        target: &ReleaseManifest,
+        staging: &Path,
+        deferred: &BTreeSet<String>,
+        cancel: &AtomicBool,
+    ) -> Result<(), LauncherError> {
+        if deferred.is_empty() {
+            return Ok(());
+        }
+        let mut from_mpq = Vec::new();
+        let mut expected = Vec::new();
+        for f in target.inventory.files() {
+            let key = f.path.as_str().to_uppercase();
+            if !deferred.contains(&key) {
+                continue;
+            }
+            let to = under(staging, &f.path);
+            if fs::symlink_metadata(&to).is_ok() {
+                continue;
+            }
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).map_err(|e| io_error("creating", parent, e))?;
+            }
+            let src = self.source_path(target, f.path.as_str());
+            if let Some(entry) = packed::entry(&src) {
+                from_mpq.push((entry.to_owned(), to.clone(), f.size));
+                expected.push((to, f));
+            }
+        }
+        if !from_mpq.is_empty() {
+            let members: Vec<_> = (from_mpq.iter())
+                .map(|(e, to, size)| (e.as_str(), to.clone(), *size))
+                .collect();
+            packed::unpack(&self.mpq(), &members, cancel)?;
+        }
+        for (path, f) in expected {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(LauncherError::new(
+                    ErrorCode::Cancelled,
+                    "cancelled while unpacking seed MPQ",
+                ));
+            }
+            let (size, sha) = super::download::hash_file(&path, cancel)?;
+            if size != f.size || &sha != f.sha256.as_bytes() {
+                return Err(LauncherError::new(
+                    ErrorCode::VerificationFailed,
+                    format!("unpacked seed member {} failed verification", f.path),
+                ));
+            }
         }
         Ok(())
     }
