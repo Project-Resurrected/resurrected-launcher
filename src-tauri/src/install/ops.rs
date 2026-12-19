@@ -21,7 +21,7 @@ use super::plan::{self, Conflict, Inspection, Request};
 use super::preflight::Host;
 use super::preserve::{walk, Files};
 use super::record::{self, Stamps};
-use super::reuse::Seed;
+use super::reuse::{Seed, SeedMpq};
 use super::transaction::{self, Context, InstalledRecordSink, RecordChange, Recovery, Steps};
 use crate::catalog::ReleaseManifest;
 use crate::contract::{
@@ -225,6 +225,8 @@ struct OpSteps<'a> {
     packed_prepared: bool,
     /// A seeded install: the source and the target paths it supplies.
     seed: Option<(&'a Seed<'a>, std::collections::BTreeSet<String>)>,
+    /// Optional copy-and-patch plan for a verified packed seed MPQ (#366).
+    seed_mpq: Option<SeedMpq>,
     /// Pack bytes the download step fetched.
     downloaded: u64,
 }
@@ -348,12 +350,23 @@ impl Steps for OpSteps<'_> {
                     &mut unpacked,
                 )?;
                 match &self.seed {
-                    Some((seed, reusable)) => seed.fill(m, tx.staging(), reusable, cancel),
+                    Some((seed, reusable)) => seed.fill(
+                        m,
+                        tx.staging(),
+                        reusable,
+                        self.seed_mpq.as_ref().map(|s| &s.deferred),
+                        cancel,
+                    ),
                     None => Ok(()),
                 }
             }
             Boundary::StagedInventoryVerified => {
-                let inventory = staged_inventory(self.req, packs, self.seed.is_some())?;
+                let inventory = staged_inventory(
+                    self.req,
+                    packs,
+                    self.seed.is_some(),
+                    self.seed_mpq.as_ref().map(|s| &s.deferred),
+                )?;
                 verify_staging(&tx, &inventory, cancel, &mut |d, t| injector.files(d, t))?;
                 // Recheck preservation right before the first live mutation; a file
                 // unchanged since the first inspection, by size and time, is not reread.
@@ -388,22 +401,52 @@ impl Steps for OpSteps<'_> {
                     ));
                 }
                 self.insp = fresh;
-                match packed::prepare(
+                let prepared = match packed::prepare(
                     self.req,
                     paths,
                     &mut self.insp,
+                    self.seed_mpq.as_ref(),
                     cancel,
                     self.env.host,
                     injector,
                 ) {
+                    Ok(packed::Preparation::SeedFallback(error)) => {
+                        if let Ok(state) = lock(self.env.state) {
+                            state.log(&format!(
+                                "Seeded MPQ copy-and-patch failed, falling back to full repack: {}",
+                                error.message
+                            ));
+                        }
+                        if let (Some((seed, _)), Some(seed_mpq)) = (&self.seed, &self.seed_mpq) {
+                            seed.fill_deferred(
+                                self.req.release,
+                                &paths.staging,
+                                &seed_mpq.deferred,
+                                cancel,
+                            )?;
+                        }
+                        packed::prepare(
+                            self.req,
+                            paths,
+                            &mut self.insp,
+                            None,
+                            cancel,
+                            self.env.host,
+                            injector,
+                        )
+                    }
+                    other => other,
+                };
+                match prepared {
                     Ok(packed::Preparation::Packed(m)) => {
                         self.packed_prepared = true;
                         if let Ok(state) = lock(self.env.state) {
                             state.log(&format!(
-                                "Packed MPQ: {} bytes, {:.3}s assembly, {:.3}s verification",
+                                "Packed MPQ: {} bytes, {:.3}s assembly, {:.3}s verification, mode={}",
                                 m.bytes,
                                 m.assembly.as_secs_f64(),
-                                m.verification.as_secs_f64()
+                                m.verification.as_secs_f64(),
+                                m.method
                             ));
                         }
                     }
@@ -416,6 +459,7 @@ impl Steps for OpSteps<'_> {
                             ));
                         }
                     }
+                    Ok(packed::Preparation::SeedFallback(error)) => return Err(error),
                     Err(error) => return Err(error),
                 }
                 // Files move next: the record stops vouching until the commit rewrites it.
@@ -514,10 +558,24 @@ fn staged_inventory(
     req: &Request,
     packs: &[usize],
     seeded: bool,
+    deferred: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<ExpectedInventory, LauncherError> {
     let m = req.release;
     if m.packs.is_empty() || req.kind == OperationKind::CleanInstall || seeded {
-        return Ok(m.inventory.clone());
+        return match deferred.filter(|d| !d.is_empty()) {
+            Some(deferred) => {
+                let files = m
+                    .inventory
+                    .files()
+                    .iter()
+                    .filter(|f| !deferred.contains(&f.path.as_str().to_uppercase()))
+                    .cloned()
+                    .collect();
+                ExpectedInventory::new(files, m.inventory.empty_dirs().to_vec())
+                    .map_err(|e| LauncherError::new(ErrorCode::Internal, e.to_string()))
+            }
+            None => Ok(m.inventory.clone()),
+        };
     }
     let files = packs
         .iter()
@@ -605,9 +663,9 @@ pub fn run_seeded(env: &Env, req: &Request, seed: Option<&Seed>) -> Result<Repor
     };
     let mut insp = plan::inspect(env.state, req, guard.root(), trusted, &mut |_, _| {})?;
     refuse(&insp.conflicts)?;
-    let seed = match seed {
+    let (seed, seed_mpq) = match seed {
         Some(seed) => {
-            let reusable = seed.reusable(req.release, env.cancel)?;
+            let (reusable, mut seed_mpq) = seed.reusable(req.release, env.cancel)?;
             let m = req.release;
             let needed = |i: &usize| {
                 (m.packs[*i].inventory.files().iter())
@@ -628,9 +686,18 @@ pub fn run_seeded(env: &Env, req: &Request, seed: Option<&Seed>) -> Result<Repor
             space.staging = space
                 .staging
                 .saturating_add(m.inventory.files().iter().map(|f| f.size).sum());
-            Some((seed, reusable))
+            if !packed::requested(req, guard.root(), insp.packed_source) {
+                seed_mpq = None;
+            } else if let Some(plan) = seed_mpq.as_mut() {
+                for &i in &insp.packs {
+                    for f in m.packs[i].inventory.files() {
+                        plan.deferred.remove(&f.path.as_str().to_uppercase());
+                    }
+                }
+            }
+            (Some((seed, reusable)), seed_mpq)
         }
-        None => None,
+        None => (None, None),
     };
     let preserved = insp.preserved.clone();
     let kept_files = !insp.plan.to_keep.is_empty();
@@ -661,6 +728,7 @@ pub fn run_seeded(env: &Env, req: &Request, seed: Option<&Seed>) -> Result<Repor
         live: Stamps::new(),
         packed_prepared: false,
         seed,
+        seed_mpq,
         downloaded: 0,
     };
     transaction::run(&guard, &op_lock, tx_plan, &mut steps, &ctx)?;

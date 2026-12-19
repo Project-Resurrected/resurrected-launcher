@@ -188,6 +188,7 @@ pub(super) fn failure(message: impl Into<String>) -> LauncherError {
 pub(super) enum Preparation {
     Unchanged,
     Packed(Metrics),
+    SeedFallback(LauncherError),
     LooseFallback(LauncherError),
 }
 
@@ -195,6 +196,7 @@ pub(super) fn prepare(
     req: &Request,
     paths: &Paths,
     inspection: &mut Inspection,
+    seed_mpq: Option<&super::reuse::SeedMpq>,
     cancel: &std::sync::atomic::AtomicBool,
     host: &dyn super::preflight::Host,
     progress: &dyn crate::contract::FaultInjector,
@@ -207,21 +209,30 @@ pub(super) fn prepare(
     std::fs::create_dir(&scratch).map_err(|e| super::journal::io_error("creating", &scratch, e))?;
     let archive = name(&paths.root);
     let candidate = scratch.join(&archive);
-    let built = build(
-        req,
-        paths,
-        inspection.packed_source,
-        &candidate,
-        cancel,
-        host,
-        progress,
-    );
+    let built = match seed_mpq {
+        Some(seed) => patch(req, paths, seed, &candidate, cancel, host, progress),
+        None => build(
+            req,
+            paths,
+            inspection.packed_source,
+            &candidate,
+            cancel,
+            host,
+            progress,
+        ),
+    };
     let (receipt, metrics) = match built {
         Ok(result) => result,
         Err(error) => {
             std::fs::remove_dir_all(&scratch)
                 .map_err(|e| super::journal::io_error("removing", &scratch, e))?;
-            return if req.kind == OperationKind::Install && error.code != ErrorCode::Cancelled {
+            if error.code == ErrorCode::Cancelled {
+                return Err(error);
+            }
+            if seed_mpq.is_some() && error.code != ErrorCode::InsufficientSpace {
+                return Ok(Preparation::SeedFallback(error));
+            }
+            return if req.kind == OperationKind::Install && seed_mpq.is_none() {
                 Ok(Preparation::LooseFallback(error))
             } else {
                 Err(error)
@@ -275,10 +286,11 @@ pub(super) struct Metrics {
     pub bytes: u64,
     pub assembly: std::time::Duration,
     pub verification: std::time::Duration,
+    pub method: &'static str,
 }
 
 #[cfg(all(windows, feature = "packed-mpq"))]
-use storm::build;
+use storm::{build, patch};
 #[cfg(all(windows, feature = "packed-mpq"))]
 pub(crate) use storm::{read_member, unpack};
 
@@ -305,6 +317,21 @@ fn build(
     _: &Request,
     _: &Paths,
     _: Option<Source>,
+    _: &Path,
+    _: &std::sync::atomic::AtomicBool,
+    _: &dyn super::preflight::Host,
+    _: &dyn crate::contract::FaultInjector,
+) -> Result<(PackedArchive, Metrics), LauncherError> {
+    Err(failure(
+        "this launcher build does not include local MPQ support",
+    ))
+}
+
+#[cfg(not(all(windows, feature = "packed-mpq")))]
+fn patch(
+    _: &Request,
+    _: &Paths,
+    _: &super::reuse::SeedMpq,
     _: &Path,
     _: &std::sync::atomic::AtomicBool,
     _: &dyn super::preflight::Host,
