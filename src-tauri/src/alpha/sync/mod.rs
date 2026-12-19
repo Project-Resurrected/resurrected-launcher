@@ -165,6 +165,10 @@ pub enum LeagueStatus {
         sync: SyncState,
         /// The public board, the same for everyone: never per account.
         public_standings: Option<PublicStandings>,
+        /// True when an installed Alpha League profile is behind Standard or the
+        /// build's pinned release (#367). Populated by `get_alpha_league_status`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        update_available: Option<bool>,
     },
 }
 
@@ -455,6 +459,7 @@ impl AlphaSync {
             eligible_until,
             sync,
             public_standings: self.public_board(),
+            update_available: None,
         }
     }
 

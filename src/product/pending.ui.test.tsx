@@ -162,7 +162,7 @@ describe("pending action buttons (issue 138)", () => {
     const inspected = api.calls.filter((c) => c.name === "inspectOperation").length;
     const play = hold(api, "playProduct");
     const update = screen.getByRole("button", { name: "Update" });
-    const playOld = screen.getByRole("button", { name: /^Play / });
+    const playOld = screen.getByRole("button", { name: /^Play \d/ });
     await user.click(playOld);
     expect(busy(playOld)).toBe(true);
     expect(blocked(update)).toBe(true);

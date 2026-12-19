@@ -1028,6 +1028,7 @@ fn the_public_board_needs_no_account_and_is_the_same_for_everyone() {
         eligible_until,
         sync: st,
         public_standings: Some(b),
+        ..
     } = sync.status(None)
     else {
         panic!("a board while signed out")

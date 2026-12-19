@@ -598,7 +598,7 @@ describe("Alpha League setup progress and outcomes (#365)", () => {
     // Leaving PD2R for Settings and returning keeps progress visible and Play locked.
     await user.click(await screen.findByRole("button", { name: "Signed in" }));
     await user.click(screen.getByRole("menuitem", { name: "Settings" }));
-    await user.click(screen.getByRole("button", { name: "Project Diablo 2: Resurrected" }));
+    await user.click(screen.getByRole("button", { name: /^Project Diablo 2: Resurrected/ }));
     expect(await screen.findByRole("progressbar", { name: "Preparing Alpha League MPQ" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Play" })).toBeNull();
 
@@ -758,5 +758,173 @@ describe("Alpha League setup progress and outcomes (#365)", () => {
     expect(await screen.findByText(/Alpha League setup couldn't finish\./)).toBeTruthy();
     expect(screen.getByText(/Not enough free disk space: 4\.0 GB needed, 1\.0 GB free\./)).toBeTruthy();
     expect(blocked(await play())).toBe(false);
+  });
+});
+
+describe("Alpha League direct Update (#367)", () => {
+  const updateBtn = () => screen.findByRole("button", { name: "Update" });
+
+  it("offers Update directly in Alpha mode, updates once keeping Alpha selected, and returns to Play", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed" }, "update");
+    expect((await toggle()).getAttribute("aria-label")).toBe("Play mode: Standard");
+    expect(await updateBtn()).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Play 0.4.1" })).toBeTruthy();
+
+    await choose(user, "Alpha League");
+    expect((await toggle()).getAttribute("aria-label")).toBe("Play mode: Alpha League");
+    expect(screen.queryByRole("button", { name: /^Play \d/ })).toBeNull();
+    expect(screen.getByText(/Alpha League · alpha 0\.4\.2 available/)).toBeTruthy();
+    expect(await violations()).toEqual([]);
+
+    await user.click(await updateBtn());
+    expect(await screen.findByText(/PD2R and Alpha League are updated to 0\.4\.2\./)).toBeTruthy();
+    expect(screen.getByText(/Choose Play to launch Alpha League\./)).toBeTruthy();
+    expect((await toggle()).getAttribute("aria-label")).toBe("Play mode: Alpha League");
+    expect(blocked(await play())).toBe(false);
+    expect(api.calls.filter((c) => c.name === "updateAlpha")).toHaveLength(1);
+    expect(api.calls.filter((c) => c.name === "startOperation")).toHaveLength(0);
+    expect(await violations()).toEqual([]);
+  });
+
+  it("skips Standard update when Standard is already current and only updates Alpha", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed", alphaUpdate: "alpha_only" }, "ready");
+    await choose(user, "Alpha League");
+    expect(screen.getByText(/Alpha League · update available \(Standard is already up to date\)/)).toBeTruthy();
+    await user.click(await updateBtn());
+    expect(await screen.findByText(/Alpha League is updated to 0\.4\.2\./)).toBeTruthy();
+    expect(screen.getByText(/Standard was already up to date\./)).toBeTruthy();
+    expect(blocked(await play())).toBe(false);
+    expect(api.calls.filter((c) => c.name === "updateAlpha")).toHaveLength(1);
+    expect(api.calls.filter((c) => c.name === "startOperation")).toHaveLength(0);
+  });
+
+  it("shows progress phases for both steps and locks Update past BUSY_SAFETY_MS and across page switches", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { api } = mount({ account: "signed_in", league: "committed" }, "update");
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+
+    let updated = false;
+    const realState = api.getProductState.bind(api);
+    api.getProductState = async (id) => {
+      const s = await realState(id);
+      return updated ? { ...s, readiness: { status: "ready" }, installed: s.installed ? { ...s.installed, release_id: "pd2r-0.4.2-alpha", display_version: "0.4.2" } : null } : s;
+    };
+    const realLeague = api.getAlphaLeagueStatus.bind(api);
+    api.getAlphaLeagueStatus = async () => {
+      const l = await realLeague();
+      return updated && l.state === "available" ? { ...l, update_available: false } : l;
+    };
+    let resolveUpdate!: (v: { standard_updated: boolean; alpha_updated: boolean; release_id: string; display_version: string }) => void;
+    api.updateAlpha = () => {
+      api.calls.push({ name: "updateAlpha", args: [] });
+      return new Promise((resolve) => {
+        resolveUpdate = (v) => {
+          updated = true;
+          resolve(v);
+        };
+      });
+    };
+
+    await choose(user, "Alpha League");
+    await user.click(await updateBtn());
+    await waitFor(() => expect(api.calls.some((c) => c.name === "updateAlpha")).toBe(true));
+
+    const emit = (
+      phase: "planning" | "downloading" | "reusing" | "packing" | "verifying",
+      bytes: [number, number] | null = null,
+      files: [number, number] | null = null,
+    ) =>
+      act(() =>
+        api.emitProgress({
+          product_id: "pd2r-alpha",
+          kind: "update",
+          phase,
+          boundary: null,
+          bytes_done: bytes?.[0] ?? null,
+          bytes_total: bytes?.[1] ?? null,
+          files_done: files?.[0] ?? null,
+          files_total: files?.[1] ?? null,
+        }),
+      );
+
+    emit("downloading", [600 * 1024 * 1024, 1200 * 1024 * 1024]);
+    expect(screen.getByRole("progressbar", { name: "Updating shared PD2R files" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+
+    emit("reusing");
+    expect(screen.getByRole("progressbar", { name: "Reusing existing Standard files" })).toBeTruthy();
+
+    emit("packing", null, [14_200, 32_558]);
+    expect(screen.getByRole("progressbar", { name: "Preparing Alpha League MPQ" })).toBeTruthy();
+
+    await act(() => vi.advanceTimersByTimeAsync(188_000));
+    expect(screen.getByRole("progressbar", { name: "Preparing Alpha League MPQ" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Manage PD2R" })).toBeNull();
+
+    await user.click(await screen.findByRole("button", { name: "Signed in" }));
+    await user.click(screen.getByRole("menuitem", { name: "Settings" }));
+    await user.click(screen.getByRole("button", { name: /^Project Diablo 2: Resurrected/ }));
+    expect(await screen.findByRole("progressbar", { name: "Preparing Alpha League MPQ" })).toBeTruthy();
+
+    emit("verifying", null, [32_558, 32_558]);
+    expect(screen.getByRole("progressbar", { name: "Verifying Alpha League files" })).toBeTruthy();
+    expect(await violations()).toEqual([]);
+
+    await act(async () =>
+      resolveUpdate({ standard_updated: true, alpha_updated: true, release_id: "pd2r-alpha-0.4.2", display_version: "0.4.2" }),
+    );
+    expect(await screen.findByText(/PD2R and Alpha League are updated to 0\.4\.2\./)).toBeTruthy();
+    expect(blocked(await play())).toBe(false);
+  });
+
+  it("explains partial failure after Standard succeeded and retries only Alpha cleanly", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed", alphaUpdate: "partial_error" }, "update");
+    await choose(user, "Alpha League");
+    await user.click(await updateBtn());
+    expect(await screen.findByText(/Update couldn't finish\./)).toBeTruthy();
+    expect(screen.getByText(/Standard PD2R updated to 0\.4\.2, but Alpha League couldn't finish\./)).toBeTruthy();
+    expect(screen.getByText(/Standard won't be downloaded again\./)).toBeTruthy();
+    expect(blocked(await updateBtn())).toBe(false);
+    expect(await violations()).toEqual([]);
+
+    // Retry skips Standard (already 0.4.2) and completes Alpha.
+    await user.click(await updateBtn());
+    expect(await screen.findByText(/Alpha League is updated to 0\.4\.2\./)).toBeTruthy();
+    expect(screen.getByText(/Standard was already up to date\./)).toBeTruthy();
+    expect(blocked(await play())).toBe(false);
+    expect(api.calls.filter((c) => c.name === "updateAlpha")).toHaveLength(2);
+  });
+
+  it("explains when the shared Standard update fails and keeps retry safe", async () => {
+    const { user } = mount({ account: "signed_in", league: "committed", alphaUpdate: "standard_error" }, "update");
+    await choose(user, "Alpha League");
+    await user.click(await updateBtn());
+    expect(await screen.findByText(/Update couldn't finish\./)).toBeTruthy();
+    expect(screen.getByText(/The shared PD2R update couldn't finish, so Alpha League wasn't updated\./)).toBeTruthy();
+    expect(screen.getByText(/Your saves weren't touched\./)).toBeTruthy();
+    expect(blocked(await updateBtn())).toBe(false);
+
+    await user.click(await updateBtn());
+    expect(await screen.findByText(/PD2R and Alpha League are updated to 0\.4\.2\./)).toBeTruthy();
+    expect(blocked(await play())).toBe(false);
+  });
+
+  it("keeps Standard's update flow unchanged when Standard mode is selected", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed" }, "update");
+    await user.click(await updateBtn());
+    await screen.findByRole("progressbar");
+    expect(api.calls.some((c) => c.name === "startOperation")).toBe(true);
+    expect(api.calls.some((c) => c.name === "updateAlpha")).toBe(false);
+  });
+
+  it("requires sign-in when clicking Update in Alpha mode while signed out", async () => {
+    const { api, user } = mount({ account: "signed_out", league: "committed" }, "update");
+    await choose(user, "Alpha League");
+    await user.click(await updateBtn());
+    expect(await screen.findByText(/Alpha League needs a Project account\./)).toBeTruthy();
+    expect(screen.getByText(/then choose Update\./)).toBeTruthy();
+    expect(api.calls.some((c) => c.name === "updateAlpha")).toBe(false);
   });
 });

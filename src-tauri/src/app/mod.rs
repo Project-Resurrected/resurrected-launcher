@@ -125,7 +125,8 @@ pub fn invoke_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync 
         alpha::get_alpha_access,
         alpha::get_alpha_challenges,
         alpha::get_alpha_league_status,
-        alpha::play_alpha
+        alpha::play_alpha,
+        alpha::update_alpha
     ]
 }
 
@@ -361,6 +362,7 @@ mod tests {
         "get_alpha_challenges",
         "get_alpha_league_status",
         "play_alpha",
+        "update_alpha",
     ];
 
     fn root_file(rel: &str) -> String {

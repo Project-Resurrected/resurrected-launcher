@@ -617,7 +617,17 @@ export type AlphaLeagueStatus =
       eligible_until: number | null;
       sync: AlphaSync;
       public_standings: AlphaPublicStandings | null;
+      /** True when an installed Alpha profile is behind Standard or the pinned release (#367). */
+      update_available?: boolean;
     };
+
+/** Mirrors `app::alpha_install::AlphaUpdateResult` (#367). */
+export interface AlphaUpdateResult {
+  standard_updated: boolean;
+  alpha_updated: boolean;
+  release_id: string;
+  display_version: string;
+}
 
 /** The local Alpha League status. Builds without a pinned season and account service answer "unavailable". */
 export async function getAlphaLeagueStatus(): Promise<AlphaLeagueStatus> {
@@ -630,6 +640,14 @@ export async function getAlphaLeagueStatus(): Promise<AlphaLeagueStatus> {
  */
 export async function playAlpha(): Promise<RunningGame> {
   return current(await invoke<Versioned<RunningGame>>("play_alpha"));
+}
+
+/**
+ * Updates directly from Alpha League mode (#367): checks eligibility for the target Alpha release,
+ * updates the shared Standard base once if needed, then prepares and verifies the matching Alpha mod.
+ */
+export async function updateAlpha(): Promise<AlphaUpdateResult> {
+  return current(await invoke<Versioned<AlphaUpdateResult>>("update_alpha"));
 }
 
 /** Mirrors `app::alpha::ChallengeTrack`: 12 goals and 4 rewards per mode. */

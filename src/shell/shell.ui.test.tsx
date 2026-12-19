@@ -838,7 +838,7 @@ describe("product page", () => {
     const { user } = mount("build-unsupported-update");
     await loaded();
     expect(screen.queryByText(/Can't play/)).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Play/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Play(?! mode)/ })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Update" }));
     await screen.findByRole("progressbar");
     expect(screen.queryByRole("dialog")).toBeNull();
