@@ -407,7 +407,7 @@ export function visibleLeague(league: AlphaLeagueStatus | null, accountId: strin
 }
 
 /** Actionable Alpha League status beside Play, or null to show Standard's ready/version line (#384). */
-export function alphaLine(league: AlphaLeagueStatus | null, signedIn: boolean): { dot: "ok" | "warn" | "idle"; text: string } | null {
+export function alphaLine(league: AlphaLeagueStatus | null, signedIn: boolean): { dot: "warn" | "idle"; text: string } | null {
   if (!league || league.state === "unavailable") return { dot: "idle", text: "Alpha League · not available in this launcher build yet" };
   const sync: AlphaSync = league.sync;
   if (sync.state === "pending") return { dot: "warn", text: "Alpha League · progress saved on this PC · uploads automatically" };
