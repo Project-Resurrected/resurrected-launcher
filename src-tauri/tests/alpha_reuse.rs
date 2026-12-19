@@ -148,6 +148,15 @@ impl Rig {
         standard: &FixtureRelease,
         served: &ReleaseManifest,
     ) -> (ReleaseManifest, Vec<String>) {
+        self.alpha_with_host(standard, served, &SystemHost)
+    }
+
+    fn alpha_with_host(
+        &self,
+        standard: &FixtureRelease,
+        served: &ReleaseManifest,
+        host: &dyn resurrected_launcher_lib::install::preflight::Host,
+    ) -> (ReleaseManifest, Vec<String>) {
         let (mut manifest, bytes) = alpha::derive_manifest(&standard.manifest_json).unwrap();
         for (a, s) in manifest.packs.iter_mut().zip(&served.packs) {
             a.archive = s.archive.clone();
@@ -163,8 +172,16 @@ impl Rig {
         )
         .unwrap();
         let before = self.server.hits().len();
+        let env = Env {
+            downloader: &self.downloader,
+            seven_zip: &self.seven_zip,
+            state: &self.state,
+            host,
+            injector: &NoFaults,
+            cancel: &self.cancel,
+        };
         ops::run_seeded(
-            &self.env(),
+            &env,
             &Request {
                 kind: OperationKind::Install,
                 d2r: self.game.d2r(),
@@ -448,6 +465,120 @@ fn packed_seed_falls_back_to_repack_when_seed_manifest_differs_in_member_set() {
     assert!(log.contains("mode=repack"), "expected repack:\n{log}");
     assert!(!log.contains("mode=copy-and-patch"));
     assert_eq!(tree(&standard_root), standard_before, "Standard untouched");
+    let refusal = rig.preflight(&manifest, &served);
+    assert!(matches!(refusal, Refusal::LoaderUnsupported(_)));
+}
+
+#[cfg(all(windows, feature = "packed-mpq"))]
+#[test]
+fn fast_path_failure_triggers_seed_fallback_fill_deferred_and_repack() {
+    use resurrected_launcher_lib::install::preflight::Host;
+    use std::io;
+    use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
+
+    struct FailStagingOnce(AtomicBool);
+    impl Host for FailStagingOnce {
+        fn free_space(&self, dir: &Path) -> io::Result<u64> {
+            if dir.to_string_lossy().ends_with(".resurrected-staging")
+                && !self.0.swap(true, Ordering::Relaxed)
+            {
+                return Err(io::Error::other("injected staging check failure"));
+            }
+            SystemHost.free_space(dir)
+        }
+        fn processes_using(&self, paths: &[PathBuf]) -> Vec<String> {
+            SystemHost.processes_using(paths)
+        }
+    }
+
+    let rig = Rig::new();
+    let standard = real_layout_packs(true);
+    let (served, standard_root) = rig.standard(&standard);
+    let standard_before = tree(&standard_root);
+    let standard_record = rig.record("pd2r");
+
+    let host = FailStagingOnce(AtomicBool::new(false));
+    let (manifest, fetched) = rig.alpha_with_host(&standard, &served, &host);
+    assert!(
+        host.0.load(Ordering::Relaxed),
+        "injected fast-path failure must have fired"
+    );
+    assert_eq!(
+        fetched,
+        Vec::<String>::new(),
+        "deferred members must be unpacked locally from Standard, not downloaded"
+    );
+    let log = fs::read_to_string(rig.state.lock().unwrap().log_path()).unwrap();
+    assert!(
+        log.contains("Seeded MPQ copy-and-patch failed, falling back to full repack:"),
+        "expected SeedFallback log entry:\n{log}"
+    );
+    assert!(log.contains("mode=repack"), "expected repack:\n{log}");
+    assert!(
+        !log.contains("mode=copy-and-patch"),
+        "must not report copy-and-patch on fallback:\n{log}"
+    );
+    assert!(alpha_root(&rig).join("PD2RLeague.mpq").is_file());
+    assert!(rig.record("pd2r-alpha").unwrap().packed_archive.is_some());
+    assert_eq!(tree(&standard_root), standard_before, "Standard untouched");
+    assert_eq!(rig.record("pd2r"), standard_record);
+    let refusal = rig.preflight(&manifest, &served);
+    assert!(matches!(refusal, Refusal::LoaderUnsupported(_)));
+}
+
+#[cfg(all(windows, feature = "packed-mpq"))]
+#[test]
+fn low_space_on_seeded_install_falls_back_through_seed_fallback_to_loose_files() {
+    use resurrected_launcher_lib::install::preflight::Host;
+    use std::io;
+    use std::path::PathBuf;
+
+    struct NoRoomForMpq;
+    impl Host for NoRoomForMpq {
+        fn free_space(&self, dir: &Path) -> io::Result<u64> {
+            Ok(if dir.to_string_lossy().ends_with(".resurrected-staging") {
+                0
+            } else {
+                u64::MAX
+            })
+        }
+        fn processes_using(&self, _: &[PathBuf]) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    let rig = Rig::new();
+    let standard = real_layout_packs(true);
+    let (served, standard_root) = rig.standard(&standard);
+    let standard_before = tree(&standard_root);
+    let standard_record = rig.record("pd2r");
+
+    let (manifest, fetched) = rig.alpha_with_host(&standard, &served, &NoRoomForMpq);
+    assert_eq!(
+        fetched,
+        Vec::<String>::new(),
+        "fill_deferred must supply deferred members for loose fallback"
+    );
+    let log = fs::read_to_string(rig.state.lock().unwrap().log_path()).unwrap();
+    assert!(
+        log.contains("Seeded MPQ copy-and-patch failed, falling back to full repack:"),
+        "expected SeedFallback log entry:\n{log}"
+    );
+    assert!(
+        log.contains("Packing failed, using verified loose files:"),
+        "expected LooseFallback log entry:\n{log}"
+    );
+    assert!(
+        alpha_root(&rig)
+            .join("PD2RLeague.mpq")
+            .join("modinfo.json")
+            .is_file(),
+        "Alpha must fall back to verified loose files"
+    );
+    assert!(rig.record("pd2r-alpha").unwrap().packed_archive.is_none());
+    assert_eq!(tree(&standard_root), standard_before, "Standard untouched");
+    assert_eq!(rig.record("pd2r"), standard_record);
     let refusal = rig.preflight(&manifest, &served);
     assert!(matches!(refusal, Refusal::LoaderUnsupported(_)));
 }

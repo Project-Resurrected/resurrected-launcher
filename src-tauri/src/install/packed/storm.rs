@@ -25,9 +25,7 @@ type Handle = *mut c_void;
 const CREATE_LISTFILE_AND_ATTRIBUTES: u32 = 0x0030_0000;
 const READ_ONLY: u32 = 0x100;
 const COMPRESS: u32 = 0x200;
-const REPLACE_EXISTING: u32 = 0x8000_0000;
 const ZLIB: u32 = 2;
-const ATTRIBUTE_CRC_TIME_MD5: u32 = 0x07;
 // Look up manifest names directly. We explicitly read both internal files
 // because StormLib skips attributes on v1 archives with high table offsets.
 const SKIP_INTERNAL_FILES: u32 = 0x0003_0000;
@@ -36,8 +34,6 @@ extern "system" {
     fn SFileCreateArchive(path: *const u16, flags: u32, count: u32, out: *mut Handle) -> bool;
     fn SFileOpenArchive(path: *const u16, priority: u32, flags: u32, out: *mut Handle) -> bool;
     fn SFileCloseArchive(archive: Handle) -> bool;
-    fn SFileGetAttributes(archive: Handle) -> u32;
-    fn SFileSetAttributes(archive: Handle, flags: u32) -> bool;
     fn SFileAddFileEx(
         archive: Handle,
         path: *const u16,
@@ -118,16 +114,6 @@ impl Archive {
         Ok(Self(archive))
     }
 
-    fn open_rw(path: &Path) -> Result<Self, LauncherError> {
-        let mut archive = ptr::null_mut();
-        // SAFETY: the NUL-terminated path and the handle out-pointer live through the call.
-        ok(
-            unsafe { SFileOpenArchive(wide(path).as_ptr(), 0, 0, &mut archive) },
-            || format!("opening MPQ {} for patching", path.display()),
-        )?;
-        Ok(Self(archive))
-    }
-
     fn close(mut self) -> Result<(), LauncherError> {
         let handle = std::mem::replace(&mut self.0, ptr::null_mut());
         // SAFETY: handle is owned by self and is released exactly once.
@@ -150,23 +136,6 @@ impl Archive {
                 )
             },
             || format!("adding {member} to the MPQ"),
-        )
-    }
-
-    fn replace(&self, path: &Path, member: &str) -> Result<(), LauncherError> {
-        // SAFETY: the archive handle and both terminated strings live through the call.
-        ok(
-            unsafe {
-                SFileAddFileEx(
-                    self.0,
-                    wide(path).as_ptr(),
-                    name(member).as_ptr(),
-                    COMPRESS | REPLACE_EXISTING,
-                    ZLIB,
-                    ZLIB,
-                )
-            },
-            || format!("replacing {member} in the MPQ"),
         )
     }
 
@@ -587,11 +556,10 @@ pub(super) fn build(
     ))
 }
 
-/// Copies `src` read-only into a brand new file at `dst` (never a hard link),
-/// cancelling between chunks and verifying the copied bytes match `expected`.
-fn copy_and_verify(
+/// Validates that `src` is a regular (non-symlink) file whose size and SHA-256
+/// still match `expected`.
+fn verify_source_receipt(
     src: &Path,
-    dst: &Path,
     expected: PackedArchive,
     cancel: &AtomicBool,
 ) -> Result<(), LauncherError> {
@@ -602,40 +570,22 @@ fn copy_and_verify(
     if meta.len() != expected.size || expected.size >= V1_LIMIT {
         return Err(failure("seed MPQ size differs from its receipt"));
     }
-    let mut input = File::open(src).map_err(|e| io_error("opening", src, e))?;
-    let mut output = File::create_new(dst).map_err(|e| io_error("creating", dst, e))?;
-    let mut buffer = vec![0; 1024 * 1024];
-    let mut hash = Sha256::new();
-    let mut copied = 0u64;
-    loop {
-        check_cancel(cancel)?;
-        let n = input
-            .read(&mut buffer)
-            .map_err(|e| io_error("reading", src, e))?;
-        if n == 0 {
-            break;
-        }
-        output
-            .write_all(&buffer[..n])
-            .map_err(|e| io_error("writing", dst, e))?;
-        hash.update(&buffer[..n]);
-        copied += n as u64;
-        if copied > expected.size {
-            return Err(failure("seed MPQ grew while copying"));
-        }
-    }
-    output.flush().map_err(|e| io_error("flushing", dst, e))?;
-    drop(output);
-    let actual: [u8; 32] = hash.finalize().into();
-    if copied != expected.size || &actual != expected.sha256.as_bytes() {
+    let (actual_size, actual_sha) = hash_file(src, cancel)?;
+    if actual_size != expected.size || &actual_sha != expected.sha256.as_bytes() {
         return Err(failure("seed MPQ bytes changed or differ from its receipt"));
     }
     Ok(())
 }
 
-/// Stages an independent copy of `seed_mpq.path`, replaces only the differing
-/// members listed in `seed_mpq.replace`, and verifies every member and hash of
-/// the resulting archive against `req.release` (#366).
+/// Builds a fresh independent MPQ at `candidate` by copying raw compressed
+/// sectors directly from the read-only verified `seed_mpq.path` via
+/// `CopyPackedMember`, adding only the differing members listed in
+/// `seed_mpq.replace`, and verifying every member and hash of the result
+/// against `req.release` (#366).
+///
+/// Never opens `seed_mpq.path` for write and never opens a >2 GiB v1 archive
+/// read-write (avoiding StormLib's `MPQ_FLAG_MALFORMED` -> `MPQ_FLAG_READ_ONLY`
+/// downgrade and 256 KiB `(listfile)` cap).
 pub(super) fn patch(
     req: &super::Request,
     paths: &super::Paths,
@@ -647,53 +597,53 @@ pub(super) fn patch(
 ) -> Result<(PackedArchive, Metrics), LauncherError> {
     let assembly_started = Instant::now();
     check_cancel(cancel)?;
+    let target: Vec<_> = members(req.release).collect();
     let freespace = host
         .free_space(&paths.staging)
         .map_err(|e| io_error("measuring free space", &paths.staging, e))?;
-    if freespace < V1_LIMIT {
+    // Allow the single-member streaming fallback one uncompressed member of scratch.
+    let scratch_size = target.iter().map(|(_, f)| f.size).max().unwrap_or_default();
+    if freespace < V1_LIMIT.saturating_add(scratch_size) {
         return Err(LauncherError::new(
             ErrorCode::InsufficientSpace,
             "not enough staging space for the copied MPQ",
         ));
     }
-    let target: Vec<_> = members(req.release).collect();
-    copy_and_verify(&seed_mpq.path, candidate, seed_mpq.receipt, cancel)?;
-    // Validate header, (listfile) and (attributes) read-only before opening for write,
-    // so StormLib never hits a missing internal filename on a corrupt archive.
-    open_checked_archive(candidate, &target)?.close()?;
-    if !seed_mpq.replace.is_empty() {
-        let archive = Archive::open_rw(candidate)?;
-        // On high-offset v1 archives, SAttrLoadAttributes may leave dwAttrFlags at 0.
-        // Load the v100 attributes explicitly and preserve flags before saving.
-        // SAFETY: archive owns a valid writable StormLib handle.
-        if unsafe { SFileGetAttributes(archive.0) } != ATTRIBUTE_CRC_TIME_MD5 {
-            if !archive.load_attributes() {
-                return Err(failure("invalid MPQ file attributes before patching"));
+    verify_source_receipt(&seed_mpq.path, seed_mpq.receipt, cancel)?;
+    let old = open_checked_archive(&seed_mpq.path, &target)?;
+    // Reserve empty hash slots so misses for unmodified game assets stay cheap.
+    let capacity = u32::try_from(2 * (target.len() + 2)).map_err(|e| failure(e.to_string()))?;
+    let replace: BTreeSet<String> = seed_mpq
+        .replace
+        .iter()
+        .filter_map(|rel| entry(rel.as_str()).map(str::to_ascii_lowercase))
+        .collect();
+    let archive = Archive::create(candidate, capacity)?;
+    let scratch = candidate.with_extension("member");
+    let mut buffer = vec![0; 1024 * 1024];
+    for (index, (n, file)) in target.iter().enumerate() {
+        progress.packing(index as u64, target.len() as u64, false);
+        check_cancel(cancel)?;
+        if !replace.contains(&n.to_ascii_lowercase()) {
+            if !archive.reuse(&old, n, file.size, &mut buffer)? {
+                stream_member(&old, n, file.size, &scratch, &mut buffer, cancel)?;
+                archive.add(&scratch, n)?;
+                bytes(candidate)?;
             }
-            // SAFETY: archive owns a valid writable StormLib handle.
-            ok(
-                unsafe { SFileSetAttributes(archive.0, ATTRIBUTE_CRC_TIME_MD5) },
-                || "preserving MPQ attribute flags".into(),
-            )?;
+            continue;
         }
-        for (index, rel) in seed_mpq.replace.iter().enumerate() {
-            progress.packing(index as u64, seed_mpq.replace.len() as u64, false);
-            check_cancel(cancel)?;
-            let member = entry(rel.as_str())
-                .ok_or_else(|| failure(format!("{} is not an MPQ member", rel.as_str())))?;
-            let input = under(&paths.staging, rel);
-            archive.replace(&input, member)?;
-            bytes(candidate)?;
-        }
-        archive.close()?;
+        let input = under(&paths.staging, &file.path);
+        archive.add(&input, n)?;
+        bytes(candidate)?;
     }
+    if scratch.exists() {
+        fs::remove_file(&scratch).map_err(|e| io_error("removing", &scratch, e))?;
+    }
+    archive.close()?;
+    old.close()?;
     let assembly = assembly_started.elapsed();
     let verification_started = Instant::now();
-    progress.packing(
-        seed_mpq.replace.len() as u64,
-        seed_mpq.replace.len() as u64,
-        false,
-    );
+    progress.packing(target.len() as u64, target.len() as u64, false);
     let receipt = verify(candidate, &target, cancel, progress)?;
     Ok((
         receipt,
@@ -954,6 +904,231 @@ mod tests {
         *mutated.last_mut().unwrap() ^= 0xff;
         fs::write(&candidate, &mutated).unwrap();
         assert_eq!(fs::read(&source_mpq).unwrap(), source_bytes_before);
+    }
+
+    #[test]
+    #[ignore = "explicit >2 GiB proof exercising high-offset v1 tables and >256 KiB listfile"]
+    fn proof_over_2gib_copy_and_patch() {
+        let big_count: usize = std::env::var("PROOF_BIG_COUNT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(280);
+        let big_size: usize = std::env::var("PROOF_BIG_SIZE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8 * 1024 * 1024);
+        let tiny_count: usize = std::env::var("PROOF_TINY_COUNT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(9_000);
+
+        let dir = tempfile::tempdir().unwrap();
+        let source_root = dir.path().join("PD2Resurrected");
+        let target_root = dir.path().join("PD2RLeague");
+        let staging = dir.path().join("staging");
+        let staging_mpq = staging.join("PD2RLeague.mpq");
+        fs::create_dir_all(&source_root).unwrap();
+        fs::create_dir_all(&target_root).unwrap();
+        fs::create_dir_all(staging_mpq.join("data/global/excel")).unwrap();
+
+        let std_modinfo = br#"{"name": "PD2Resurrected", "savepath": "PD2Resurrected/"}"#;
+        let alpha_modinfo = crate::alpha::ALPHA_MODINFO;
+        let std_modinfo_file = dir.path().join("std_modinfo.json");
+        fs::write(&std_modinfo_file, std_modinfo).unwrap();
+        fs::write(staging_mpq.join("modinfo.json"), alpha_modinfo).unwrap();
+
+        let total_members = 1 + big_count + tiny_count;
+        let source_mpq = source_root.join("PD2Resurrected.mpq");
+        let archive = Archive::create(&source_mpq, (2 * (total_members + 4)) as u32).unwrap();
+        archive.add(&std_modinfo_file, "modinfo.json").unwrap();
+
+        let digest_of = |b: &[u8]| Sha256Digest::from_bytes(Sha256::digest(b).into()).unwrap();
+        let mut files = vec![ExpectedFile {
+            path: crate::contract::RelativePath::new("PD2RLeague.mpq/modinfo.json").unwrap(),
+            size: alpha_modinfo.len() as u64,
+            sha256: digest_of(alpha_modinfo),
+        }];
+
+        // Generate incompressible pseudo-random blobs via splitmix64 so physical
+        // archive size and table offsets genuinely exceed 0x8000_0000 (2 GiB).
+        let scratch_file = dir.path().join("blob.bin");
+        let mut buf = vec![0u8; big_size];
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let build_started = Instant::now();
+        for i in 0..big_count {
+            for chunk in buf.chunks_exact_mut(8) {
+                state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z ^= z >> 31;
+                chunk.copy_from_slice(&z.to_le_bytes());
+            }
+            fs::write(&scratch_file, &buf).unwrap();
+            let rel = format!("data/blob_{i:04}.bin");
+            archive.add(&scratch_file, &rel).unwrap();
+            files.push(ExpectedFile {
+                path: crate::contract::RelativePath::new(format!("PD2RLeague.mpq/{rel}")).unwrap(),
+                size: buf.len() as u64,
+                sha256: digest_of(&buf),
+            });
+        }
+        for i in 0..tiny_count {
+            let rel = format!("data/global/excel/entry_{i:05}.txt");
+            let data = format!("entry={i}\n");
+            fs::write(&scratch_file, data.as_bytes()).unwrap();
+            archive.add(&scratch_file, &rel).unwrap();
+            files.push(ExpectedFile {
+                path: crate::contract::RelativePath::new(format!("PD2RLeague.mpq/{rel}")).unwrap(),
+                size: data.len() as u64,
+                sha256: digest_of(data.as_bytes()),
+            });
+        }
+        let _ = fs::remove_file(&scratch_file);
+        archive.close().unwrap();
+        let seed_build_s = build_started.elapsed().as_secs_f64();
+
+        let read_header_tables = |p: &Path| -> (u64, u32, u32) {
+            let sz = fs::metadata(p).unwrap().len();
+            let mut hdr = [0u8; 32];
+            File::open(p).unwrap().read_exact(&mut hdr).unwrap();
+            assert!(header_matches(&hdr, sz));
+            let hash_pos = u32::from_le_bytes(hdr[16..20].try_into().unwrap());
+            let block_pos = u32::from_le_bytes(hdr[20..24].try_into().unwrap());
+            (sz, hash_pos, block_pos)
+        };
+        let (src_len, src_hash_pos, src_block_pos) = read_header_tables(&source_mpq);
+        assert!(
+            src_len > 0x8000_0000,
+            "source MPQ must exceed 2 GiB: {src_len}"
+        );
+        assert!(
+            src_hash_pos >= 0x8000_0000,
+            "source hash table must sit above 2 GiB: {src_hash_pos:#x}"
+        );
+        assert!(
+            src_block_pos >= 0x8000_0000,
+            "source block table must sit above 2 GiB: {src_block_pos:#x}"
+        );
+
+        let src_check = Archive::open(&source_mpq).unwrap();
+        let src_list_size = src_check.member("(listfile)").unwrap().size().unwrap();
+        src_check.close().unwrap();
+        assert!(
+            src_list_size > 256 * 1024,
+            "source (listfile) must exceed StormLib's 256 KiB cap: {src_list_size}"
+        );
+
+        let cancel = AtomicBool::new(false);
+        let (src_size, src_sha_before) = hash_file(&source_mpq, &cancel).unwrap();
+        let receipt = PackedArchive {
+            size: src_size,
+            sha256: Sha256Digest::from_bytes(src_sha_before).unwrap(),
+        };
+
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fixtures/catalog/valid/release-manifest.json");
+        let mut target_manifest =
+            crate::catalog::ReleaseManifest::parse(&fs::read(fixture).unwrap()).unwrap();
+        target_manifest.product_id = crate::contract::ProductId("pd2r-alpha".into());
+        target_manifest.release_id = "pd2r-alpha-proof".into();
+        target_manifest.display_version = "0.9.0-alpha".into();
+        target_manifest.install_root =
+            crate::contract::RelativePath::new("mods/PD2RLeague").unwrap();
+        target_manifest.inventory = crate::contract::ExpectedInventory::new(files, vec![]).unwrap();
+
+        struct Plenty;
+        impl Host for Plenty {
+            fn free_space(&self, _: &Path) -> io::Result<u64> {
+                Ok(u64::MAX)
+            }
+            fn processes_using(&self, _: &[std::path::PathBuf]) -> Vec<String> {
+                Vec::new()
+            }
+        }
+        let paths = crate::install::journal::Paths {
+            root: target_root,
+            staging,
+            backup: dir.path().join("backup"),
+            archive: dir.path().join("archive.7z"),
+            clean_backup: None,
+        };
+        let req = crate::install::plan::Request {
+            kind: crate::contract::OperationKind::Install,
+            d2r: dir.path(),
+            release: &target_manifest,
+            release_sha256: digest_of(b"proof"),
+            installed: None,
+            earlier: &[],
+            consent_clean_install: false,
+        };
+        let seed_mpq = SeedMpq {
+            path: source_mpq.clone(),
+            receipt,
+            replace: vec![
+                crate::contract::RelativePath::new("PD2RLeague.mpq/modinfo.json").unwrap(),
+            ],
+            deferred: std::collections::BTreeSet::new(),
+        };
+
+        let patched_path = dir.path().join("PD2RLeague.mpq");
+        let (patched_receipt, patched_m) = patch(
+            &req,
+            &paths,
+            &seed_mpq,
+            &patched_path,
+            &cancel,
+            &Plenty,
+            &crate::contract::NoFaults,
+        )
+        .unwrap();
+        assert_eq!(patched_m.method, "copy-and-patch");
+
+        let (out_len, out_hash_pos, out_block_pos) = read_header_tables(&patched_path);
+        assert!(out_len > 0x8000_0000);
+        assert!(out_hash_pos >= 0x8000_0000);
+        assert!(out_block_pos >= 0x8000_0000);
+        assert_eq!(out_len, patched_receipt.size);
+
+        let modinfo = read_member(&patched_path, "modinfo.json").unwrap();
+        assert_eq!(modinfo, alpha_modinfo);
+        let modinfo_json: serde_json::Value = serde_json::from_slice(&modinfo).unwrap();
+        assert_eq!(modinfo_json["name"], "PD2RLeague");
+        assert_eq!(modinfo_json["savepath"], "PD2RLeague/");
+
+        // Verify source MPQ is byte-for-byte unchanged and not hard-linked.
+        let (src_size_after, src_sha_after) = hash_file(&source_mpq, &cancel).unwrap();
+        assert_eq!(src_size_after, src_size);
+        assert_eq!(src_sha_after, src_sha_before);
+        let links = std::process::Command::new("fsutil")
+            .args(["hardlink", "list"])
+            .arg(&source_mpq)
+            .output()
+            .expect("run fsutil hardlink list");
+        assert!(links.status.success(), "{links:?}");
+        let link_count = String::from_utf8_lossy(&links.stdout)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count();
+        assert_eq!(link_count, 1, "source MPQ must not be hard-linked");
+
+        println!(
+            "PROOF_2GIB mode={} members={} listfile={}B seed_build={:.3}s | source={}B hash_pos={:#x} block_pos={:#x} | output={}B hash_pos={:#x} block_pos={:#x} | assembly={:.3}s verify={:.3}s total={:.3}s | source_unchanged=true hardlinks={}",
+            patched_m.method,
+            total_members,
+            src_list_size,
+            seed_build_s,
+            src_len,
+            src_hash_pos,
+            src_block_pos,
+            out_len,
+            out_hash_pos,
+            out_block_pos,
+            patched_m.assembly.as_secs_f64(),
+            patched_m.verification.as_secs_f64(),
+            (patched_m.assembly + patched_m.verification).as_secs_f64(),
+            link_count,
+        );
     }
 
     #[test]
