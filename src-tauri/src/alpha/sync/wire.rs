@@ -367,17 +367,54 @@ fn label(s: &str) -> bool {
     (1..=80).contains(&s.chars().count()) && !s.chars().any(char::is_control)
 }
 
-/// `YYYY-MM-DDTHH:MM:SSZ` by shape.
-fn utc_stamp(s: &str) -> bool {
+/// `YYYY-MM-DDTHH:MM:SSZ` as Unix seconds; `None` unless it is a real UTC
+/// time from 1970 on.
+pub fn unix_seconds(s: &str) -> Option<u64> {
     let b = s.as_bytes();
-    b.len() == 20
+    let shape = b.len() == 20
         && b.iter().enumerate().all(|(i, c)| match i {
             4 | 7 => *c == b'-',
             10 => *c == b'T',
             13 | 16 => *c == b':',
             19 => *c == b'Z',
             _ => c.is_ascii_digit(),
-        })
+        });
+    if !shape {
+        return None;
+    }
+    let n = |at: usize, len: usize| s[at..at + len].parse::<u64>().ok();
+    let (y, m, d) = (n(0, 4)?, n(5, 2)?, n(8, 2)?);
+    let (h, min, sec) = (n(11, 2)?, n(14, 2)?, n(17, 2)?);
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let month_days = [
+        31,
+        28 + u64::from(leap),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if y < 1970
+        || !(1..=12).contains(&m)
+        || !(1..=month_days[m as usize - 1]).contains(&d)
+        || h > 23
+        || min > 59
+        || sec > 59
+    {
+        return None;
+    }
+    // Days since 1970-01-01 in the proleptic Gregorian calendar, years from March.
+    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let (era, yoe) = (y / 400, y % 400);
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * m + 2) / 5 + d - 1;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + min * 60 + sec)
 }
 
 impl Track {
@@ -389,7 +426,10 @@ impl Track {
         let mut last = 0;
         self.catalog.revision >= 1
             && hex64(&self.catalog.sha256)
-            && self.end.as_deref().is_none_or(utc_stamp)
+            && self
+                .end
+                .as_deref()
+                .is_none_or(|e| unix_seconds(e).is_some())
             && self.completed as usize == done
             && self.objectives.iter().all(|o| {
                 ids.insert(o.id.as_str())
@@ -426,6 +466,9 @@ impl Track {
             "pd2r-challenge-track 1\nseason {}\nrevision {}\ncatalog-sha256 {}\nstate {state}\n",
             self.season, self.catalog.revision, self.catalog.sha256
         );
+        if let Some(end) = self.end.as_deref().and_then(unix_seconds) {
+            out += &format!("end {end}\n");
+        }
         for o in &self.objectives {
             let done = if o.done { " done" } else { "" };
             out += &format!("objective {} {} {}{done}\n", o.id, o.value, o.target);

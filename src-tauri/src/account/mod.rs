@@ -56,6 +56,8 @@ const REPLY_LIMIT: u64 = 64 * 1024;
 /// plus JSON, under the service's 12 MiB snapshot body limit. Only
 /// [`Account::send_as`] with [`Limit::Snapshot`] reads this much.
 pub const SNAPSHOT_LIMIT: u64 = 12 * 1024 * 1024;
+/// The pinned challenge catalog's raw bytes (#382), PD2R `CatalogCap`.
+pub const CATALOG_LIMIT: u64 = 256 * 1024;
 const TOKEN_LIMIT: usize = 4096;
 
 /// What the frontend may know about sign-in: never a token.
@@ -103,6 +105,8 @@ pub enum Limit {
     Json,
     /// [`SNAPSHOT_LIMIT`], for Alpha snapshot routes only.
     Snapshot,
+    /// [`CATALOG_LIMIT`], for the Alpha challenge catalog only.
+    Catalog,
 }
 
 /// HTTP methods [`Account::send`] allows.
@@ -776,8 +780,9 @@ impl Account {
     /// [`Account::send`] only as `account_id`: if another account (or none) is
     /// signed in, also after a renewal, nothing is sent and it is
     /// [`ErrorCode::NotSignedIn`]. So a pending Alpha upload is never sent as
-    /// someone else. [`Limit::Snapshot`] reads up to [`SNAPSHOT_LIMIT`] and only on
-    /// `/v1/alpha/` routes; sign-in routes keep their own limit.
+    /// someone else. [`Limit::Snapshot`] reads up to [`SNAPSHOT_LIMIT`] and
+    /// [`Limit::Catalog`] up to [`CATALOG_LIMIT`], only on `/v1/alpha/` routes;
+    /// sign-in routes keep their own limit.
     pub fn send_as(
         &self,
         account_id: &str,
@@ -788,10 +793,12 @@ impl Account {
     ) -> Result<Reply, LauncherError> {
         let limit = match limit {
             Limit::Json => REPLY_LIMIT,
-            Limit::Snapshot if path.starts_with("/v1/alpha/") => SNAPSHOT_LIMIT,
-            Limit::Snapshot => {
-                return Err(err(ErrorCode::InvalidRequest, "not a snapshot route"));
+            _ if !path.starts_with("/v1/alpha/") => {
+                return Err(err(ErrorCode::InvalidRequest, "not an Alpha route"));
             }
+            Limit::Snapshot => SNAPSHOT_LIMIT,
+            // ureq refuses a body that reaches its limit; the cap itself is allowed.
+            Limit::Catalog => CATALOG_LIMIT + 1,
         };
         self.send_inner(Some(account_id), method, path, body, limit)
     }
