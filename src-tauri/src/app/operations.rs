@@ -753,7 +753,7 @@ pub enum RecoveryView {
 
 /// Turns the transaction's boundary checks and counts into progress events;
 /// never injects.
-struct Progress<F> {
+pub(super) struct Progress<F> {
     product_id: ProductId,
     kind: OperationKind,
     reached: Mutex<Option<Boundary>>,
@@ -765,7 +765,7 @@ struct Progress<F> {
 }
 
 impl<F: Fn(ProgressEvent)> Progress<F> {
-    fn new(product_id: ProductId, kind: OperationKind, emit: F) -> Self {
+    pub(super) fn new(product_id: ProductId, kind: OperationKind, emit: F) -> Self {
         Self {
             product_id,
             kind,
@@ -774,6 +774,17 @@ impl<F: Fn(ProgressEvent)> Progress<F> {
             counted: Mutex::new(None),
             emit,
         }
+    }
+
+    pub(super) fn set_phase(&self, next: Phase) {
+        let boundary = self.reached.lock().map(|b| *b).unwrap_or(None);
+        if let Ok(mut current) = self.phase.lock() {
+            *current = next;
+        }
+        if let Ok(mut counted) = self.counted.lock() {
+            *counted = None;
+        }
+        (self.emit)(self.event(next, boundary));
     }
 
     fn event(&self, phase: Phase, boundary: Option<Boundary>) -> ProgressEvent {
@@ -866,18 +877,32 @@ impl<F: Fn(ProgressEvent) + Send + Sync> FaultInjector for Progress<F> {
     }
 
     fn packing(&self, done: u64, total: u64, verifying: bool) {
-        if let Ok(mut phase) = self.phase.lock() {
-            *phase = if verifying {
-                Phase::Verifying
-            } else {
-                Phase::Packing
-            };
+        let next = if verifying {
+            Phase::Verifying
+        } else {
+            Phase::Packing
+        };
+        let changed = if let Ok(mut phase) = self.phase.lock() {
+            let c = *phase != next;
+            *phase = next;
+            c
+        } else {
+            false
+        };
+        if changed {
+            if let Ok(mut counted) = self.counted.lock() {
+                *counted = None;
+            }
         }
         self.count(done, total, true);
     }
 
     fn files(&self, done: u64, total: u64) {
         self.count(done, total, true)
+    }
+
+    fn reusing(&self) {
+        self.set_phase(Phase::Reusing);
     }
 }
 

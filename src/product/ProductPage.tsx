@@ -32,7 +32,7 @@ import { Progress } from "./Progress";
 import { progressStats } from "./stats";
 import { PLAY_CHECK_MS, refreshCatalogWithin, type ProductData } from "./store";
 import { useAccount } from "../account/account";
-import { alphaLine, keepsLocal, LeaguePanel, MODE_NAME, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
+import { alphaLine, alphaProgressView, keepsLocal, LeaguePanel, MODE_NAME, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
 
 export type Tab = "overview" | "notes";
 
@@ -268,9 +268,11 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   const account = useAccount();
   const alphaOffered = product.id === "pd2r" && !!account.status && account.status.state !== "unavailable";
   const [mode, setMode] = useState<PlayMode>("standard");
-  const alphaMode = alphaOffered && mode === "alpha" && (journey === "ready" || journey === "offline");
   const nativeLeague = useAlphaLeague(alphaOffered);
   const alpha = useAlphaPlay(nativeLeague, refresh, fail, account.refresh);
+  const alphaBusy = alphaOffered && alpha.setup.active;
+  const alphaMode =
+    alphaOffered && (mode === "alpha" || alpha.setup.active || alpha.setup.outcome !== null) && (journey === "ready" || journey === "offline");
   const signedIn = account.status?.state === "signed_in";
   const accountId = account.status?.state === "signed_in" ? account.status.account_id : null;
   const league = visibleLeague(nativeLeague, accountId);
@@ -487,7 +489,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
     },
   ];
   const manage = (
-    <Menu label={`Manage ${product.short}`} items={manageItems} defaultOpen={open === "manage"} blocked={pending.key !== null} />
+    <Menu label={`Manage ${product.short}`} items={manageItems} defaultOpen={open === "manage"} blocked={pending.key !== null || alphaBusy} />
   );
   const line = (dot: string, text: ReactNode) => (
     <span id={ids.line} className="ready-line">
@@ -675,6 +677,10 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
       }
       case "ready":
       case "offline": {
+        if (alphaBusy) {
+          const view = alphaProgressView(alpha.setup.samples);
+          return <Progress compact={compact} hideCancel label={view.label} percent={view.percent} detail={view.detail} cancelLabel="In progress" />;
+        }
         const ver = installed ? label(installed.release_id, installed.display_version) : "";
         const latest = installed && recommended?.release_id === installed.release_id;
         const aLine = alphaLine(league, signedIn);
@@ -693,7 +699,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                   }
                   className="mode-select"
                   menuClassName="mode-menu"
-                  blocked={pending.key !== null}
+                  blocked={pending.key !== null || alphaBusy}
                   items={(["standard", "alpha"] as const).map((m) => ({
                     label: MODE_NAME[m],
                     checked: (alphaMode ? "alpha" : "standard") === m,
@@ -706,7 +712,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                 <BusyButton
                   className="primary"
                   busy={pending.key === "play"}
-                  blocked={pending.key !== null || (alphaMode && alphaClosed)}
+                  blocked={pending.key !== null || alphaBusy || (alphaMode && alphaClosed)}
                   aria-describedby={alphaMode && alphaClosed && !compact ? ids.alpha : undefined}
                   onClick={() => void pending.run("play", alphaMode ? alpha.play : play)}
                 >
@@ -718,7 +724,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
             )}
             {!compact && manage}
             {!compact && alphaMode && line(aLine.dot, aLine.text)}
-            {!compact && alphaMode && !alphaClosed && !alphaBlock && (
+            {!compact && alphaMode && !alphaClosed && !alphaBlock && !alpha.setup.outcome && (
               // #347: D2RLoader's Allow approves this extension set only; Always allow would skip Alpha's file checks.
               <p className="alpha-hint">
                 First launch or update? If D2RLoader asks for plugin approval, select <b>Allow</b>. Avoid{" "}
@@ -839,6 +845,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                 Sign in
               </button>{" "}
               with Discord, then choose Play.
+              {alpha.setup.outcome?.kind === "ready" && ` ${alpha.setup.outcome.detail}`}
             </>
           );
         case "not_eligible":
@@ -856,6 +863,20 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
             </>
           );
         default:
+          if (alpha.setup.outcome?.kind === "ready") {
+            return (
+              <>
+                <b>Alpha League is ready.</b> {alpha.setup.outcome.detail} Choose Play to launch Alpha League.
+              </>
+            );
+          }
+          if (alpha.setup.outcome?.kind === "error") {
+            return (
+              <>
+                <b>Alpha League setup couldn't finish.</b> {alpha.setup.outcome.text}
+              </>
+            );
+          }
           if (league.sync.state === "kept_local")
             return <>Your Alpha progress differs from the league's copy. Both are kept, and nothing on this PC is overwritten.</>;
           return null;
@@ -864,7 +885,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
     return (
       body && (
         <div id={ids.alpha}>
-          <Notice tone={alphaBlock && alphaBlock.kind !== "sign_in" ? "error" : "info"}>{body}</Notice>
+          <Notice tone={(alphaBlock && alphaBlock.kind !== "sign_in") || alpha.setup.outcome?.kind === "error" ? "error" : "info"}>{body}</Notice>
         </div>
       )
     );

@@ -503,6 +503,7 @@ pub(super) fn build(
             .is_some_and(|o| o.size == f.size && o.sha256 == f.sha256)
     };
     check_cancel(cancel)?;
+    progress.packing(0, 0, false);
     let archive = Archive::create(candidate, capacity)?;
     let original = reusable.then(|| Archive::open(&live)).transpose()?;
     // Unknown attribute layouts must use the regular decompression/add path.
@@ -597,6 +598,7 @@ pub(super) fn patch(
 ) -> Result<(PackedArchive, Metrics), LauncherError> {
     let assembly_started = Instant::now();
     check_cancel(cancel)?;
+    progress.packing(0, 0, false);
     let target: Vec<_> = members(req.release).collect();
     let freespace = host
         .free_space(&paths.staging)

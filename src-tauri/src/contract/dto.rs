@@ -85,6 +85,8 @@ pub struct CancelRequest {
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Planning,
+    /// Checking and reusing files from another verified installation (#365).
+    Reusing,
     Downloading,
     Extracting,
     Verifying,
@@ -94,6 +96,8 @@ pub enum Phase {
     CleaningUp,
     /// Resolving an interrupted transaction found at startup.
     Recovering,
+    /// Preflight, access, save sync and spawning after Alpha setup (#365).
+    Launching,
 }
 
 /// Progress event emitted while an operation runs.

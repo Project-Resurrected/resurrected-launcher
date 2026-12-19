@@ -208,6 +208,7 @@ export function useProducts(api: LauncherApi): Products {
     const sub = subscribe(
       api.onStateChanged(reread),
       api.onProgress((event) => {
+        if (!withRelease.some((p) => p.id === event.product_id)) return;
         setProducts((m) => {
           const cur = m[event.product_id];
           if (!cur) return m;
@@ -217,6 +218,7 @@ export function useProducts(api: LauncherApi): Products {
         reread();
       }),
       api.onOutcome((o) => {
+        if (!withRelease.some((p) => p.id === o.product_id)) return;
         if (o.status === "succeeded" && o.report.clean_install_backups.length > 0) {
           const backups = o.report.clean_install_backups;
           setProducts((m) => (m[o.product_id] ? { ...m, [o.product_id]: { ...m[o.product_id], backups } } : m));

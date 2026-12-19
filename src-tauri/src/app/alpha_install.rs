@@ -16,13 +16,20 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
+use tauri::{AppHandle, Emitter, Runtime};
+
 use super::alpha::refused;
-use super::operations::{locked, GameAware, Launcher, Reservation};
+use super::operations::{
+    locked, GameAware, Launcher, Progress, Reservation, OUTCOME_EVENT, PROGRESS_EVENT,
+};
 use crate::account::Account;
 use crate::alpha::sync::AlphaSync;
 use crate::alpha::{self, Refusal, ALPHA_PRODUCT, STANDARD_PRODUCT};
 use crate::catalog::{manifest_identity, ReleaseManifest};
-use crate::contract::{ErrorCode, LauncherError, NoFaults, OperationKind, ProductId, Sha256Digest};
+use crate::contract::{
+    ErrorCode, LauncherError, OperationKind, OperationOutcome, OutcomeReport, Phase, ProductId,
+    Sha256Digest, Versioned,
+};
 use crate::game::detect::same_folder_key;
 use crate::install::download::Downloader;
 use crate::install::journal::refuse_pending_journal;
@@ -98,6 +105,33 @@ pub(super) fn read_manifest(path: &Path, pin: &Sha256Digest) -> Result<Vec<u8>, 
         ));
     }
     Ok(bytes)
+}
+
+/// Emits the terminal setup outcome for the hidden Alpha product so the UI
+/// knows whether provisioning finished before any later launch step ran (#365).
+fn emit_alpha_outcome<R: Runtime>(
+    app: &AppHandle<R>,
+    product: &ProductId,
+    kind: OperationKind,
+    result: &Result<OutcomeReport, LauncherError>,
+) {
+    let outcome = match result {
+        Ok(report) => OperationOutcome::Succeeded {
+            product_id: product.clone(),
+            kind,
+            report: report.clone(),
+        },
+        Err(e) if e.code == ErrorCode::Cancelled => OperationOutcome::Cancelled {
+            product_id: product.clone(),
+            kind,
+        },
+        Err(error) => OperationOutcome::Failed {
+            product_id: product.clone(),
+            kind,
+            error: error.clone(),
+        },
+    };
+    let _ = app.emit(OUTCOME_EVENT, Versioned::new(outcome));
 }
 
 /// The SHA-256 identity of manifest bytes.
@@ -212,66 +246,77 @@ impl Launcher {
     /// profile using its trusted cached manifest, with no staging manifest or
     /// archive required. Runs only after target and access checks pass, and
     /// rechecks everything under the operation reservation before touching disk.
-    pub(super) fn recover_current_alpha(
+    pub(super) fn recover_current_alpha<R: Runtime>(
         self: &Arc<Self>,
+        app: &AppHandle<R>,
         account: &Account,
         sync: &AlphaSync,
         account_id: &str,
     ) -> Result<(), LauncherError> {
         let product = ProductId(ALPHA_PRODUCT.to_owned());
-        let (before_record, manifest) = {
-            let mut state = locked(&self.state)?;
-            let record = state
-                .installed_release(&product)
-                .cloned()
-                .ok_or_else(|| not_installed("Alpha League is not installed"))?;
-            let manifest = self.releases.installed(&mut state, &record)?.manifest;
-            (record, manifest)
-        };
-        if manifest.product_id != product {
-            return Err(refused(Refusal::NotAlphaRelease(
-                "not an Alpha manifest".into(),
-            )));
-        }
-        let (before_d2r, before_standard) = self.verified_target(&manifest, None)?;
-        sync.check_access(account, account_id, &manifest.release_id)?;
+        let kind = OperationKind::Repair;
+        let progress = Progress::new(product.clone(), kind, |e| {
+            let _ = app.emit(PROGRESS_EVENT, Versioned::new(e));
+        });
+        progress.set_phase(Phase::Recovering);
+        let result = (|| -> Result<OutcomeReport, LauncherError> {
+            let (before_record, manifest) = {
+                let mut state = locked(&self.state)?;
+                let record = state
+                    .installed_release(&product)
+                    .cloned()
+                    .ok_or_else(|| not_installed("Alpha League is not installed"))?;
+                let manifest = self.releases.installed(&mut state, &record)?.manifest;
+                (record, manifest)
+            };
+            if manifest.product_id != product {
+                return Err(refused(Refusal::NotAlphaRelease(
+                    "not an Alpha manifest".into(),
+                )));
+            }
+            let (before_d2r, before_standard) = self.verified_target(&manifest, None)?;
+            sync.check_access(account, account_id, &manifest.release_id)?;
 
-        let cancel = Arc::new(AtomicBool::new(false));
-        let _reserved = self.reserve_alpha(&product, &cancel)?;
-        let d2r = self.recheck_target(
-            &manifest,
-            &before_d2r,
-            &before_standard,
-            account,
-            account_id,
-        )?;
-        let still_same = locked(&self.state)?
-            .installed_release(&product)
-            .is_some_and(|r| {
-                r.release_id == before_record.release_id
-                    && r.manifest_sha256 == before_record.manifest_sha256
-                    && r.is_at(&d2r)
-            });
-        if !still_same {
-            return Err(LauncherError::new(
-                ErrorCode::InvalidRequest,
-                "the Alpha install changed; try again",
-            ));
-        }
-        let host = GameAware {
-            host: &*self.host,
-            game: &*self.game,
-            d2r: &d2r,
-        };
-        let env = Env {
-            downloader: &self.downloader,
-            seven_zip: &self.seven_zip,
-            state: &self.state,
-            host: &host,
-            injector: &NoFaults,
-            cancel: &cancel,
-        };
-        ops::recover(&env, &d2r, &manifest).map(drop)
+            let cancel = Arc::new(AtomicBool::new(false));
+            let _reserved = self.reserve_alpha(&product, &cancel)?;
+            let d2r = self.recheck_target(
+                &manifest,
+                &before_d2r,
+                &before_standard,
+                account,
+                account_id,
+            )?;
+            let still_same = locked(&self.state)?
+                .installed_release(&product)
+                .is_some_and(|r| {
+                    r.release_id == before_record.release_id
+                        && r.manifest_sha256 == before_record.manifest_sha256
+                        && r.is_at(&d2r)
+                });
+            if !still_same {
+                return Err(LauncherError::new(
+                    ErrorCode::InvalidRequest,
+                    "the Alpha install changed; try again",
+                ));
+            }
+            let host = GameAware {
+                host: &*self.host,
+                game: &*self.game,
+                d2r: &d2r,
+            };
+            let env = Env {
+                downloader: &self.downloader,
+                seven_zip: &self.seven_zip,
+                state: &self.state,
+                host: &host,
+                injector: &progress,
+                cancel: &cancel,
+            };
+            ops::recover(&env, &d2r, &manifest)?;
+            Ok(OutcomeReport::default())
+        })();
+        emit_alpha_outcome(app, &product, kind, &result);
+        result.map(drop)
     }
 
     /// Installs `pd2r-alpha` beside the verified Standard when it has no record,
@@ -283,166 +328,188 @@ impl Launcher {
     /// targets are rechecked before recovery, cache write or transaction run.
     /// Recovery needs no staged archive; a same-`release_id` re-pin with a
     /// different SHA is refused before overwriting the metadata cache.
-    pub(super) fn provision_alpha(
+    pub(super) fn provision_alpha<R: Runtime>(
         self: &Arc<Self>,
+        app: &AppHandle<R>,
         pin: Option<Sha256Digest>,
         account: &Account,
         sync: &AlphaSync,
         account_id: &str,
     ) -> Result<(), LauncherError> {
         let product = ProductId(ALPHA_PRODUCT.to_owned());
-        let staging = sync.staging_dir();
-        // `standard` is set when derived: seed from it and download its packs.
-        let (manifest, bytes, pin, standard) = match pin {
-            Some(pin) => {
-                let bytes = read_manifest(&staging.join(STAGED_MANIFEST), &pin)?;
-                (ReleaseManifest::parse(&bytes)?, bytes, pin, None)
-            }
-            None => {
-                let (m, bytes, pin, standard) = self.derived_alpha()?;
-                (m, bytes, pin, Some(standard))
-            }
-        };
-        let staged = standard.is_none();
-        if manifest.product_id != product {
-            return Err(refused(Refusal::NotAlphaRelease(
-                "not an Alpha manifest".into(),
-            )));
-        }
-        let (before_d2r, before_standard) = self.verified_target(&manifest, None)?;
-        let archive = staging.join(STAGED_ARCHIVE);
-        let pending_before =
-            refuse_pending_journal(&plan::product_root(&before_d2r, &manifest)).is_err();
-        if !pending_before {
-            let mut state = locked(&self.state)?;
-            check_immutable_release(&mut state, &product, &manifest.release_id, &pin)?;
-            drop(state);
-            if staged && !fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file()) {
-                return Err(not_installed("no staged archive"));
-            }
-        }
-        sync.check_access(account, account_id, &manifest.release_id)?;
-
-        let cancel = Arc::new(AtomicBool::new(false));
-        let _reserved = self.reserve_alpha(&product, &cancel)?;
-        let d2r = self.recheck_target(
-            &manifest,
-            &before_d2r,
-            &before_standard,
-            account,
-            account_id,
-        )?;
-        let host = GameAware {
-            host: &*self.host,
-            game: &*self.game,
-            d2r: &d2r,
-        };
-        // The hidden product has no startup recovery: an interrupted earlier
-        // provisioning is resolved here before any cache or install write, with
-        // no staged archive prerequisite.
-        let recover_env = Env {
-            downloader: &self.downloader,
-            seven_zip: &self.seven_zip,
-            state: &self.state,
-            host: &host,
-            injector: &NoFaults,
-            cancel: &cancel,
-        };
-        ops::recover(&recover_env, &d2r, &manifest)?;
-
-        // Read the post-recovery installed record and manifest BEFORE any cache
-        // write so a same-release_id re-pin with a different SHA never clobbers
-        // the live cached manifest.
-        let identity = manifest_identity(&product, &manifest.release_id);
-        let installed = {
-            let mut state = locked(&self.state)?;
-            match state.installed_release(&product).cloned() {
-                Some(r) if r.manifest_sha256 == pin => {
-                    // Rolled forward to the pinned manifest; ensure its cache entry
-                    // exists without overwriting any different bytes.
-                    if r.release_id == manifest.release_id {
-                        match state.cached(&identity) {
-                            Some(c) if c.sha256 == pin => {}
-                            Some(_) => return Err(release_changed(&manifest.release_id)),
-                            None => {
-                                state.put_cached(&identity, &bytes)?;
-                            }
-                        }
-                    }
-                    return Ok(());
-                }
-                Some(r) => {
-                    check_immutable_release(&mut state, &product, &manifest.release_id, &pin)?;
-                    Some(self.releases.installed(&mut state, &r)?.manifest)
-                }
-                None => {
-                    check_immutable_release(&mut state, &product, &manifest.release_id, &pin)?;
-                    None
-                }
-            }
-        };
-
-        if staged && !fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file()) {
-            return Err(not_installed("no staged archive"));
-        }
-        // Readiness and preflight read the installed manifest from the cache.
-        {
-            let mut state = locked(&self.state)?;
-            match state.cached(&identity) {
-                Some(c) if c.sha256 == pin => {}
-                Some(_) => return Err(release_changed(&manifest.release_id)),
-                None => {
-                    state.put_cached(&identity, &bytes)?;
-                }
-            }
-        }
-
-        let seed = match &standard {
-            Some(standard) => Some(
-                alpha::seed(&self.state, &d2r, standard)?
-                    .ok_or_else(|| not_installed("Standard is not installed here"))?,
-            ),
-            None => None,
-        };
-        let local;
-        let downloader = if staged {
-            local = Downloader::local(archive);
-            &local
-        } else {
-            &self.downloader
-        };
-        let kind = if installed.is_some() {
+        let kind = if locked(&self.state)?.installed_release(&product).is_some() {
             OperationKind::Update
         } else {
             OperationKind::Install
         };
-        let env = Env {
-            downloader,
-            seven_zip: &self.seven_zip,
-            state: &self.state,
-            host: &host,
-            injector: &NoFaults,
-            cancel: &cancel,
-        };
-        let report = ops::run_seeded(
-            &env,
-            &Request {
-                kind,
+        let progress = Progress::new(product.clone(), kind, |e| {
+            let _ = app.emit(PROGRESS_EVENT, Versioned::new(e));
+        });
+        progress.set_phase(if pin.is_some() {
+            Phase::Planning
+        } else {
+            Phase::Reusing
+        });
+        let result = (|| -> Result<OutcomeReport, LauncherError> {
+            let staging = sync.staging_dir();
+            // `standard` is set when derived: seed from it and download its packs.
+            let (manifest, bytes, pin, standard) = match pin {
+                Some(pin) => {
+                    let bytes = read_manifest(&staging.join(STAGED_MANIFEST), &pin)?;
+                    (ReleaseManifest::parse(&bytes)?, bytes, pin, None)
+                }
+                None => {
+                    let (m, bytes, pin, standard) = self.derived_alpha()?;
+                    (m, bytes, pin, Some(standard))
+                }
+            };
+            let staged = standard.is_none();
+            if manifest.product_id != product {
+                return Err(refused(Refusal::NotAlphaRelease(
+                    "not an Alpha manifest".into(),
+                )));
+            }
+            let (before_d2r, before_standard) = self.verified_target(&manifest, None)?;
+            let archive = staging.join(STAGED_ARCHIVE);
+            let pending_before =
+                refuse_pending_journal(&plan::product_root(&before_d2r, &manifest)).is_err();
+            if !pending_before {
+                let mut state = locked(&self.state)?;
+                check_immutable_release(&mut state, &product, &manifest.release_id, &pin)?;
+                drop(state);
+                if staged && !fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file()) {
+                    return Err(not_installed("no staged archive"));
+                }
+            }
+            sync.check_access(account, account_id, &manifest.release_id)?;
+
+            let cancel = Arc::new(AtomicBool::new(false));
+            let _reserved = self.reserve_alpha(&product, &cancel)?;
+            let d2r = self.recheck_target(
+                &manifest,
+                &before_d2r,
+                &before_standard,
+                account,
+                account_id,
+            )?;
+            let host = GameAware {
+                host: &*self.host,
+                game: &*self.game,
                 d2r: &d2r,
-                release: &manifest,
-                release_sha256: pin,
-                installed: installed.as_ref(),
-                earlier: &[],
-                consent_clean_install: false,
-            },
-            seed.as_ref(),
-        )?;
-        self.log(&format!(
-            "alpha install: release={} kind={kind:?} source={} downloaded_bytes={}",
-            manifest.release_id,
-            if staged { "staged" } else { "standard" },
-            report.downloaded_bytes
-        ));
-        Ok(())
+            };
+            // The hidden product has no startup recovery: an interrupted earlier
+            // provisioning is resolved here before any cache or install write, with
+            // no staged archive prerequisite.
+            let recover_env = Env {
+                downloader: &self.downloader,
+                seven_zip: &self.seven_zip,
+                state: &self.state,
+                host: &host,
+                injector: &progress,
+                cancel: &cancel,
+            };
+            ops::recover(&recover_env, &d2r, &manifest)?;
+
+            // Read the post-recovery installed record and manifest BEFORE any cache
+            // write so a same-release_id re-pin with a different SHA never clobbers
+            // the live cached manifest.
+            let identity = manifest_identity(&product, &manifest.release_id);
+            let installed = {
+                let mut state = locked(&self.state)?;
+                match state.installed_release(&product).cloned() {
+                    Some(r) if r.manifest_sha256 == pin => {
+                        // Rolled forward to the pinned manifest; ensure its cache entry
+                        // exists without overwriting any different bytes.
+                        if r.release_id == manifest.release_id {
+                            match state.cached(&identity) {
+                                Some(c) if c.sha256 == pin => {}
+                                Some(_) => return Err(release_changed(&manifest.release_id)),
+                                None => {
+                                    state.put_cached(&identity, &bytes)?;
+                                }
+                            }
+                        }
+                        return Ok(OutcomeReport::default());
+                    }
+                    Some(r) => {
+                        check_immutable_release(&mut state, &product, &manifest.release_id, &pin)?;
+                        Some(self.releases.installed(&mut state, &r)?.manifest)
+                    }
+                    None => {
+                        check_immutable_release(&mut state, &product, &manifest.release_id, &pin)?;
+                        None
+                    }
+                }
+            };
+
+            if staged && !fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file()) {
+                return Err(not_installed("no staged archive"));
+            }
+            // Readiness and preflight read the installed manifest from the cache.
+            {
+                let mut state = locked(&self.state)?;
+                match state.cached(&identity) {
+                    Some(c) if c.sha256 == pin => {}
+                    Some(_) => return Err(release_changed(&manifest.release_id)),
+                    None => {
+                        state.put_cached(&identity, &bytes)?;
+                    }
+                }
+            }
+
+            let seed = match &standard {
+                Some(standard) => Some(
+                    alpha::seed(&self.state, &d2r, standard)?
+                        .ok_or_else(|| not_installed("Standard is not installed here"))?,
+                ),
+                None => None,
+            };
+            let local;
+            let downloader = if staged {
+                local = Downloader::local(archive);
+                &local
+            } else {
+                &self.downloader
+            };
+            let tx_kind = if installed.is_some() {
+                OperationKind::Update
+            } else {
+                OperationKind::Install
+            };
+            let env = Env {
+                downloader,
+                seven_zip: &self.seven_zip,
+                state: &self.state,
+                host: &host,
+                injector: &progress,
+                cancel: &cancel,
+            };
+            let report = ops::run_seeded(
+                &env,
+                &Request {
+                    kind: tx_kind,
+                    d2r: &d2r,
+                    release: &manifest,
+                    release_sha256: pin,
+                    installed: installed.as_ref(),
+                    earlier: &[],
+                    consent_clean_install: false,
+                },
+                seed.as_ref(),
+            )?;
+            self.log(&format!(
+                "alpha install: release={} kind={tx_kind:?} source={} downloaded_bytes={}",
+                manifest.release_id,
+                if staged { "staged" } else { "standard" },
+                report.downloaded_bytes
+            ));
+            Ok(OutcomeReport {
+                preserved: report.preserved,
+                remaining: report.remaining,
+                clean_install_backups: report.clean_install_backups,
+            })
+        })();
+        emit_alpha_outcome(app, &product, kind, &result);
+        result.map(drop)
     }
 }

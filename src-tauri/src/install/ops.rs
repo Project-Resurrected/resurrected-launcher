@@ -350,13 +350,16 @@ impl Steps for OpSteps<'_> {
                     &mut unpacked,
                 )?;
                 match &self.seed {
-                    Some((seed, reusable)) => seed.fill(
-                        m,
-                        tx.staging(),
-                        reusable,
-                        self.seed_mpq.as_ref().map(|s| &s.deferred),
-                        cancel,
-                    ),
+                    Some((seed, reusable)) => {
+                        injector.reusing();
+                        seed.fill(
+                            m,
+                            tx.staging(),
+                            reusable,
+                            self.seed_mpq.as_ref().map(|s| &s.deferred),
+                            cancel,
+                        )
+                    }
                     None => Ok(()),
                 }
             }
@@ -418,6 +421,7 @@ impl Steps for OpSteps<'_> {
                             ));
                         }
                         if let (Some((seed, _)), Some(seed_mpq)) = (&self.seed, &self.seed_mpq) {
+                            injector.reusing();
                             seed.fill_deferred(
                                 self.req.release,
                                 &paths.staging,
@@ -665,6 +669,7 @@ pub fn run_seeded(env: &Env, req: &Request, seed: Option<&Seed>) -> Result<Repor
     refuse(&insp.conflicts)?;
     let (seed, seed_mpq) = match seed {
         Some(seed) => {
+            env.injector.reusing();
             let (reusable, mut seed_mpq) = seed.reusable(req.release, env.cancel)?;
             let m = req.release;
             let needed = |i: &usize| {

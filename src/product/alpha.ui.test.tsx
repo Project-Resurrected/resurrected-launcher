@@ -539,3 +539,224 @@ describe("axe-core (#328)", () => {
     expect(await violations()).toEqual([]);
   });
 });
+
+describe("Alpha League setup progress and outcomes (#365)", () => {
+  it("shows reusing, downloading, preparing, verifying, and launching phases while locking Play past BUSY_SAFETY_MS", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { api } = mount({ account: "signed_in", league: "committed" });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+
+    let rejectPlay!: (e: unknown) => void;
+    api.playAlpha = () => {
+      api.calls.push({ name: "playAlpha", args: [] });
+      return new Promise((_, reject) => {
+        rejectPlay = reject;
+      });
+    };
+
+    await choose(user, "Alpha League");
+    await user.click(await play());
+    await waitFor(() => expect(accountCalls(api)).toEqual(["getAlphaAccess", "playAlpha"]));
+
+    const emit = (phase: "reusing" | "downloading" | "packing" | "verifying" | "launching", bytes: [number, number] | null = null, files: [number, number] | null = null) =>
+      act(() =>
+        api.emitProgress({
+          product_id: "pd2r-alpha",
+          kind: "install",
+          phase,
+          boundary: null,
+          bytes_done: bytes?.[0] ?? null,
+          bytes_total: bytes?.[1] ?? null,
+          files_done: files?.[0] ?? null,
+          files_total: files?.[1] ?? null,
+        }),
+      );
+
+    emit("reusing");
+    expect(screen.getByRole("progressbar", { name: "Reusing existing Standard files" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Play" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+
+    emit("downloading", [80 * 1024 * 1024, 175 * 1024 * 1024]);
+    expect(screen.getByRole("progressbar", { name: "Downloading Alpha League files" })).toBeTruthy();
+
+    emit("packing", null, [0, 0]);
+    expect(screen.getByRole("progressbar", { name: "Preparing Alpha League MPQ" })).toBeTruthy();
+    expect(screen.queryByText(/0 of 0 files/)).toBeNull();
+    expect(screen.getByText(/Building Alpha League archive locally · this can take a few minutes/)).toBeTruthy();
+
+    emit("packing", null, [14_200, 32_558]);
+    expect(screen.getByRole("progressbar", { name: "Preparing Alpha League MPQ" })).toBeTruthy();
+    expect(screen.getByText(/14,200 of 32,558 files/)).toBeTruthy();
+
+    // Advance past the 120 s BUSY_SAFETY_MS timeout during slow local MPQ assembly: Play stays locked!
+    await act(() => vi.advanceTimersByTimeAsync(188_000));
+    expect(screen.getByRole("progressbar", { name: "Preparing Alpha League MPQ" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Play" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Manage PD2R" })).toBeNull();
+
+    // Leaving PD2R for Settings and returning keeps progress visible and Play locked.
+    await user.click(await screen.findByRole("button", { name: "Signed in" }));
+    await user.click(screen.getByRole("menuitem", { name: "Settings" }));
+    await user.click(screen.getByRole("button", { name: "Project Diablo 2: Resurrected" }));
+    expect(await screen.findByRole("progressbar", { name: "Preparing Alpha League MPQ" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Play" })).toBeNull();
+
+    emit("verifying", null, [32_558, 32_558]);
+    expect(screen.getByRole("progressbar", { name: "Verifying Alpha League files" })).toBeTruthy();
+    expect(await violations()).toEqual([]);
+
+    emit("launching");
+    expect(screen.getByRole("progressbar", { name: "Launching Alpha League" })).toBeTruthy();
+
+    expect(accountCalls(api)).toEqual(["getAlphaAccess", "playAlpha"]);
+    act(() =>
+      api.emitOutcome({
+        status: "succeeded",
+        product_id: "pd2r-alpha",
+        kind: "install",
+        report: { preserved: [], remaining: [], clean_install_backups: [] },
+      }),
+    );
+    await act(async () => rejectPlay({ code: "cancelled", message: "did not launch" }));
+
+    expect(await screen.findByText(/Alpha League is ready\./)).toBeTruthy();
+    expect(screen.getByText(/Choose Play to launch Alpha League\./)).toBeTruthy();
+    expect(blocked(await play())).toBe(false);
+    expect(await violations()).toEqual([]);
+  });
+
+  it("shows an actionable error notice when Alpha setup fails and lets the player retry", async () => {
+    const { user } = mount({ account: "signed_in", league: "committed", alphaSetup: "error" });
+    await choose(user, "Alpha League");
+    await user.click(await play());
+    expect(await screen.findByText(/Alpha League setup couldn't finish\./)).toBeTruthy();
+    expect(screen.getByText(/Not enough free disk space: 4\.0 GB needed, 1\.0 GB free\./)).toBeTruthy();
+    expect(blocked(await play())).toBe(false);
+    expect(await violations()).toEqual([]);
+  });
+
+  it("shows the ready outcome from the alphaSetup fixture without opening Diablo", async () => {
+    const { user } = mount({ account: "signed_in", league: "committed", alphaSetup: "ready" });
+    await choose(user, "Alpha League");
+    await user.click(await play());
+    expect(await screen.findByText(/Alpha League is ready\./)).toBeTruthy();
+    expect(screen.getByText(/Choose Play to launch Alpha League\./)).toBeTruthy();
+    expect(blocked(await play())).toBe(false);
+  });
+
+  it("ignores late pd2r-alpha progress events after playAlpha rejects so Play stays enabled", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed" });
+    api.playAlpha = () => {
+      api.calls.push({ name: "playAlpha", args: [] });
+      return Promise.reject({ code: "game_running", message: "Diablo II: Resurrected is already running." });
+    };
+
+    await choose(user, "Alpha League");
+    await user.click(await play());
+    await waitFor(() => expect(accountCalls(api)).toEqual(["getAlphaAccess", "playAlpha"]));
+    expect(blocked(await play())).toBe(false);
+    expect(screen.queryByRole("progressbar")).toBeNull();
+
+    for (const phase of ["launching", "reusing"] as const) {
+      act(() =>
+        api.emitProgress({
+          product_id: "pd2r-alpha",
+          kind: "install",
+          phase,
+          boundary: null,
+          bytes_done: null,
+          bytes_total: null,
+          files_done: null,
+          files_total: null,
+        }),
+      );
+    }
+
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(blocked(await play())).toBe(false);
+  });
+
+  it("routes already-installed Alpha play failures with only launching or no setup phase to a toast", async () => {
+    const cases = [
+      {
+        error: { code: "game_running", message: "Diablo II: Resurrected is already running." },
+        emitLaunching: true,
+        expected: /Close Diablo II: Resurrected|already running|Quit Diablo II: Resurrected/i,
+      },
+      {
+        error: { code: "alpha_loader_settings", message: "enable_console: Alpha League refused" },
+        emitLaunching: false,
+        expected: /General → Modding Tools.*turn off Enable Developer Console/,
+      },
+    ];
+
+    for (const c of cases) {
+      const { api, user } = mount({ account: "signed_in", league: "committed" });
+      api.playAlpha = () => {
+        api.calls.push({ name: "playAlpha", args: [] });
+        if (c.emitLaunching) {
+          api.emitProgress({
+            product_id: "pd2r-alpha",
+            kind: "install",
+            phase: "launching",
+            boundary: null,
+            bytes_done: null,
+            bytes_total: null,
+            files_done: null,
+            files_total: null,
+          });
+        }
+        return Promise.reject(c.error);
+      };
+
+      await choose(user, "Alpha League");
+      await user.click(await play());
+
+      const toast = await screen.findByText(c.expected);
+      expect(toast.closest(".toasts")).toBeTruthy();
+      expect(screen.queryByText(/Alpha League setup couldn't finish\./)).toBeNull();
+      expect(blocked(await play())).toBe(false);
+      cleanup();
+      api.dispose();
+    }
+  });
+
+  it("still shows the setup-failure notice when a setup phase arrived before playAlpha failed", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed" });
+    api.playAlpha = () => {
+      api.calls.push({ name: "playAlpha", args: [] });
+      api.emitProgress({
+        product_id: "pd2r-alpha",
+        kind: "install",
+        phase: "reusing",
+        boundary: null,
+        bytes_done: null,
+        bytes_total: null,
+        files_done: null,
+        files_total: null,
+      });
+      api.emitProgress({
+        product_id: "pd2r-alpha",
+        kind: "install",
+        phase: "packing",
+        boundary: null,
+        bytes_done: null,
+        bytes_total: null,
+        files_done: 0,
+        files_total: 0,
+      });
+      return Promise.reject({
+        code: "insufficient_space",
+        message: "4294967296 bytes needed, 1073741824 free on C:\\",
+      });
+    };
+
+    await choose(user, "Alpha League");
+    await user.click(await play());
+
+    expect(await screen.findByText(/Alpha League setup couldn't finish\./)).toBeTruthy();
+    expect(screen.getByText(/Not enough free disk space: 4\.0 GB needed, 1\.0 GB free\./)).toBeTruthy();
+    expect(blocked(await play())).toBe(false);
+  });
+});

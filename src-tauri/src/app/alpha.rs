@@ -8,15 +8,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Runtime, State};
+use tauri::{AppHandle, Emitter, Runtime, State};
 
 use super::game::Tracked;
-use super::operations::{locked, Launcher};
+use super::operations::{locked, Launcher, PROGRESS_EVENT};
 use super::winapi::ProcessHandle;
 use crate::account::{Account, AccountStatus, AlphaAccess, Limit, Method};
 use crate::alpha::sync::{random_hex, read_hint, AlphaSync, LeagueStatus};
 use crate::alpha::{self, Refusal, ALPHA_PRODUCT, STANDARD_PRODUCT};
-use crate::contract::{ErrorCode, LauncherError, ProductId, RunningGame, Versioned};
+use crate::contract::{
+    ErrorCode, LauncherError, OperationKind, Phase, ProductId, ProgressEvent, RunningGame,
+    Versioned,
+};
 use crate::game::{launch, read_ahead};
 
 /// How often a running Alpha game's departure hint is read.
@@ -150,12 +153,25 @@ impl Launcher {
         match action {
             ProvisionAction::Current => {}
             ProvisionAction::RecoverCurrent => {
-                self.recover_current_alpha(account, sync, &account_id)?;
+                self.recover_current_alpha(app, account, sync, &account_id)?;
             }
             ProvisionAction::Provision => {
-                self.provision_alpha(pin, account, sync, &account_id)?;
+                self.provision_alpha(app, pin, account, sync, &account_id)?;
             }
         }
+        let _ = app.emit(
+            PROGRESS_EVENT,
+            Versioned::new(ProgressEvent {
+                product_id: product.clone(),
+                kind: OperationKind::Install,
+                phase: Phase::Launching,
+                boundary: None,
+                bytes_done: None,
+                bytes_total: None,
+                files_done: None,
+                files_total: None,
+            }),
+        );
         // Checked without the operation lock: preflight hashes and the network are slow.
         let (root, alpha_manifest) = self.alpha_ready(&product)?;
         sync.check_access(account, &account_id, &alpha_manifest.release_id)?;
