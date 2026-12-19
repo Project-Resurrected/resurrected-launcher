@@ -9,6 +9,7 @@ import type {
   AlphaAccess,
   AlphaChallenges,
   AlphaLeagueStatus,
+  AlphaUpdateResult,
   DiagnosticsPreview,
   Folder,
   GameLocation,
@@ -34,6 +35,7 @@ export type {
   AlphaStanding,
   AlphaPublicStandings,
   AlphaSync,
+  AlphaUpdateResult,
   CatalogState,
   DiagnosticsPreview,
   ErrorCode,
@@ -119,6 +121,7 @@ export interface LauncherApi {
   // Alpha League play (#329 contract; live answers "unavailable" until it is connected)
   getAlphaLeagueStatus(): Promise<AlphaLeagueStatus>;
   playAlpha(): Promise<RunningGame>;
+  updateAlpha(): Promise<AlphaUpdateResult>;
   getAlphaChallenges(): Promise<AlphaChallenges>;
 
   // Events

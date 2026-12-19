@@ -104,13 +104,7 @@ impl Launcher {
         // while a current record with a pending journal (e.g. a crash after
         // InstalledRecordCommitted before CleanedUp) recovers from its trusted
         // cached manifest without staging files.
-        #[cfg(not(test))]
-        let pin = super::alpha_install::pinned();
-        #[cfg(test)]
-        let pin = *self
-            .alpha_manifest
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let pin = self.alpha_pin();
         // Unpinned: the derived release. If it cannot be derived, an installed
         // record plays as is (readiness refuses a stale one) and none provisions,
         // which reports why.
@@ -491,6 +485,7 @@ fn after_alpha_exit(
 /// same for everyone, signed out included.
 #[tauri::command]
 pub fn get_alpha_league_status(
+    launcher: State<'_, Arc<Launcher>>,
     account: State<'_, Arc<Account>>,
     sync: State<'_, Arc<AlphaSync>>,
 ) -> Versioned<LeagueStatus> {
@@ -498,7 +493,14 @@ pub fn get_alpha_league_status(
         AccountStatus::SignedIn { account_id } => Some(account_id),
         _ => None,
     };
-    Versioned::new(sync.status(me.as_deref()))
+    let mut status = sync.status(me.as_deref());
+    if let LeagueStatus::Available {
+        update_available, ..
+    } = &mut status
+    {
+        *update_available = Some(launcher.alpha_update_available());
+    }
+    Versioned::new(status)
 }
 
 /// `get_alpha_access`: the Alpha Tester role check, which also feeds the
@@ -535,6 +537,25 @@ pub async fn play_alpha<R: Runtime>(
         Arc::clone(&sync),
     );
     tauri::async_runtime::spawn_blocking(move || launcher.play_alpha(&app, &account, &sync))
+        .await
+        .map_err(|e| LauncherError::new(ErrorCode::Internal, e.to_string()))?
+        .map(Versioned::new)
+}
+
+/// `update_alpha`: see [`Launcher::update_alpha`].
+#[tauri::command]
+pub async fn update_alpha<R: Runtime>(
+    app: AppHandle<R>,
+    launcher: State<'_, Arc<Launcher>>,
+    account: State<'_, Arc<Account>>,
+    sync: State<'_, Arc<AlphaSync>>,
+) -> Result<Versioned<super::alpha_install::AlphaUpdateResult>, LauncherError> {
+    let (launcher, account, sync) = (
+        Arc::clone(&launcher),
+        Arc::clone(&account),
+        Arc::clone(&sync),
+    );
+    tauri::async_runtime::spawn_blocking(move || launcher.update_alpha(&app, &account, &sync))
         .await
         .map_err(|e| LauncherError::new(ErrorCode::Internal, e.to_string()))?
         .map(Versioned::new)

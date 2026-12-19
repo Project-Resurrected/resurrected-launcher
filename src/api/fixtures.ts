@@ -460,6 +460,8 @@ export interface AccountFixture {
   board?: "rows" | "empty" | "none" | "old" | "long" | "unknown";
   /** Dev and tests: simulated first Alpha setup flow (#365). */
   alphaSetup?: "preparing" | "ready" | "error";
+  /** Dev and tests: simulated direct Alpha update flow (#367). */
+  alphaUpdate?: "updating" | "partial_error" | "standard_error" | "alpha_only";
 }
 
 export const ACCOUNT_STATES = ["unavailable", "signed_out", "signed_in"] as const;
@@ -468,6 +470,7 @@ export const LEAGUE_STATES = ["unavailable", "none", "pending", "committed", "ke
 export const CACHE_STATES = ["own", "other", "expired"] as const;
 export const BOARD_STATES = ["rows", "empty", "none", "old", "long", "unknown"] as const;
 export const ALPHA_SETUP_STATES = ["preparing", "ready", "error"] as const;
+export const ALPHA_UPDATE_STATES = ["updating", "partial_error", "standard_error", "alpha_only"] as const;
 const FIXTURE_ACCOUNT = "fixture-account";
 /** Illustrative season id, like the one a #329 build pins. */
 export const FIXTURE_SEASON = "alpha-1";
@@ -563,7 +566,12 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
     acct.account === "signed_in" ? { state: "signed_in", account_id: FIXTURE_ACCOUNT } : { state: acct.account ?? "signed_out" };
   let access = acct.access ?? "eligible";
   let sessionLost = false;
-  const league = () => leagueStatus(acct, account.state === "signed_in" && access === "eligible");
+  let alphaNeedsUpdate = acct.alphaUpdate === "alpha_only" || state.readiness.status === "update_available";
+  let alphaUpdateAttempts = 0;
+  const league = (): AlphaLeagueStatus => {
+    const baseLeague = leagueStatus(acct, account.state === "signed_in" && access === "eligible");
+    return baseLeague.state === "available" ? { ...baseLeague, update_available: alphaNeedsUpdate } : baseLeague;
+  };
   const endSession = () => {
     sessionLost = false;
     account = { state: "signed_out" };
@@ -578,11 +586,12 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
     phase: ProgressEvent["phase"],
     bytes: [number, number] | null = null,
     files: [number, number] | null = null,
+    kind: OperationKind = "install",
   ) =>
     progressed.forEach((h) =>
       h({
         product_id: "pd2r-alpha",
-        kind: "install",
+        kind,
         phase,
         boundary: null,
         bytes_done: bytes?.[0] ?? null,
@@ -915,6 +924,104 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
       const game = { pid: 4343, image: "D2R.exe", since: Math.floor(Date.now() / 1000) };
       set({ readiness: { status: "running", since: game.since }, running_game: game, startup_failed: null });
       return Promise.resolve(game);
+    },
+    updateAlpha() {
+      record("updateAlpha");
+      if (sessionLost) endSession();
+      if (league().state === "unavailable") return refuse("account_unavailable", "Alpha League isn't available in this launcher build.");
+      if (account.state !== "signed_in") return refuse("not_signed_in", "Sign in first.");
+      if (alphaSetupRunning) return refuse("operation_in_progress", "Alpha League update is already running.");
+      const attempt = ++alphaUpdateAttempts;
+      const target = state.recommended ?? { release_id: "pd2r-0.4.2-alpha", display_version: "0.4.2" };
+      const needsStandard = state.readiness.status !== "ready" || state.installed?.release_id !== target.release_id;
+      const finishStandard = () => {
+        if (!needsStandard) return;
+        set({
+          installed: installed(target.display_version),
+          readiness: { status: "ready" },
+          startup_failed: null,
+        });
+      };
+
+      if (acct.alphaUpdate === "updating") {
+        alphaSetupRunning = true;
+        emitAlphaProgress("planning", null, null, "update");
+        return new Promise(() => {
+          laterAlpha(150, () => emitAlphaProgress("downloading", [820 * MB, Math.round(1.2 * GB)], null, "update"));
+          laterAlpha(350, () => emitAlphaProgress("reusing", null, null, "update"));
+          laterAlpha(550, () => emitAlphaProgress("packing", null, [14_200, 32_558], "update"));
+        });
+      }
+
+      if (acct.alphaUpdate === "partial_error" && attempt === 1) {
+        alphaSetupRunning = true;
+        emitAlphaProgress("downloading", [Math.round(1.2 * GB), Math.round(1.2 * GB)], null, "update");
+        return new Promise((_, reject) => {
+          laterAlpha(150, () => {
+            finishStandard();
+            alphaNeedsUpdate = true;
+            emitAlphaProgress("reusing", null, null, "update");
+          });
+          laterAlpha(350, () => emitAlphaProgress("packing", null, [1_200, 32_558], "update"));
+          laterAlpha(500, () => {
+            alphaSetupRunning = false;
+            const error: LauncherError = {
+              code: "insufficient_space",
+              message: "4294967296 bytes needed, 1073741824 free on C:\\",
+            };
+            emit({ status: "failed", product_id: "pd2r-alpha", kind: "update", error });
+            reject(error);
+          });
+        });
+      }
+
+      if (acct.alphaUpdate === "standard_error" && attempt === 1) {
+        alphaSetupRunning = true;
+        emitAlphaProgress("downloading", [240 * MB, Math.round(1.2 * GB)], null, "update");
+        return new Promise((_, reject) => {
+          laterAlpha(250, () => {
+            alphaSetupRunning = false;
+            const error: LauncherError = {
+              code: "download_failed",
+              message: "Connection reset while downloading update.",
+            };
+            emit({ status: "failed", product_id: "pd2r-alpha", kind: "update", error });
+            reject(error);
+          });
+        });
+      }
+
+      alphaSetupRunning = true;
+      if (needsStandard) {
+        emitAlphaProgress("downloading", [Math.round(1.2 * GB), Math.round(1.2 * GB)], null, "update");
+      } else {
+        emitAlphaProgress("reusing", null, null, "update");
+      }
+      return new Promise((resolve) => {
+        laterAlpha(100, () => {
+          finishStandard();
+          emitAlphaProgress("reusing", null, null, "update");
+        });
+        laterAlpha(200, () => emitAlphaProgress("packing", null, [32_558, 32_558], "update"));
+        laterAlpha(300, () => emitAlphaProgress("verifying", null, [32_558, 32_558], "update"));
+        laterAlpha(400, () => {
+          alphaSetupRunning = false;
+          alphaNeedsUpdate = false;
+          changed.forEach((h) => h());
+          emit({
+            status: "succeeded",
+            product_id: "pd2r-alpha",
+            kind: "update",
+            report: { preserved: [], remaining: [], clean_install_backups: [] },
+          });
+          resolve({
+            standard_updated: needsStandard,
+            alpha_updated: true,
+            release_id: `pd2r-alpha-${target.display_version}`,
+            display_version: target.display_version,
+          });
+        });
+      });
     },
     getAlphaChallenges() {
       record("getAlphaChallenges");

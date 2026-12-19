@@ -14,6 +14,7 @@ export const SLOW_CALLS = [
   "signOut",
   "getAlphaAccess",
   "playAlpha",
+  "updateAlpha",
   "getAlphaChallenges",
 ] as const satisfies readonly (keyof LauncherApi)[];
 

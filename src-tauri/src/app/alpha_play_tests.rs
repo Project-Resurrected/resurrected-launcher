@@ -612,9 +612,10 @@ fn the_alpha_commands_are_registered_and_allowed() {
     assert_eq!(status["eligible_until"], serde_json::Value::Null);
     assert_eq!(status["public_standings"]["season"], "s1");
     assert_eq!(call("play_alpha").unwrap_err()["code"], "not_signed_in");
+    assert_eq!(call("update_alpha").unwrap_err()["code"], "not_signed_in");
     assert!(r.host.spawned.lock().unwrap().is_empty());
 
-    // A build without a pinned season is inert: unavailable, and Play refuses
+    // A build without a pinned season is inert: unavailable, and Play/Update refuse
     // before any account, network or disk step.
     let inert = Arc::new(AlphaSync::new(
         r.world.dir.path().join("inert"),
@@ -629,6 +630,10 @@ fn the_alpha_commands_are_registered_and_allowed() {
     );
     assert_eq!(
         call("play_alpha").unwrap_err()["code"],
+        "account_unavailable"
+    );
+    assert_eq!(
+        call("update_alpha").unwrap_err()["code"],
         "account_unavailable"
     );
     assert!(!r.world.dir.path().join("inert").exists());
@@ -2552,4 +2557,322 @@ fn loader_settings_refusals_report_alpha_loader_settings_not_inventory_mismatch(
     let err = super::refused(Refusal::ModConfigUnsafe("d2rloader.developer".into()));
     assert_eq!(err.code, ErrorCode::AlphaLoaderSettings, "{err:?}");
     assert!(err.message.starts_with("mod_config_unsafe: "), "{err:?}");
+}
+
+/// Catalog provider for direct Alpha update tests (#367): reads recommended and
+/// installed manifests from State's cache by real SHA-256.
+type RecommendedRef = Arc<Mutex<Option<(String, Sha256Digest)>>>;
+
+struct RecommendedStandard(RecommendedRef);
+
+impl Releases for RecommendedStandard {
+    fn recommended(&self, state: &mut StateStore, p: &ProductId) -> Result<Release, LauncherError> {
+        if p.0 != STANDARD_PRODUCT {
+            return Err(LauncherError::new(ErrorCode::UnknownProduct, "unknown"));
+        }
+        let (release_id, sha) = self
+            .0
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| LauncherError::new(ErrorCode::MetadataInvalid, "offline"))?;
+        let c = state
+            .cached(&crate::catalog::manifest_identity(p, &release_id))
+            .filter(|c| c.sha256 == sha)
+            .ok_or_else(|| LauncherError::new(ErrorCode::MetadataInvalid, "missing manifest"))?;
+        Ok(Release {
+            manifest: ReleaseManifest::parse(&c.bytes)?,
+            sha256: c.sha256,
+        })
+    }
+
+    fn installed(
+        &self,
+        state: &mut StateStore,
+        r: &InstalledRelease,
+    ) -> Result<Release, LauncherError> {
+        let c = state
+            .cached(&crate::catalog::manifest_identity(
+                &r.product_id,
+                &r.release_id,
+            ))
+            .filter(|c| c.sha256 == r.manifest_sha256)
+            .ok_or_else(|| LauncherError::new(ErrorCode::MetadataInvalid, "missing installed"))?;
+        Ok(Release {
+            manifest: ReleaseManifest::parse(&c.bytes)?,
+            sha256: c.sha256,
+        })
+    }
+}
+
+fn direct_update_rig(packed: bool) -> (Regular, RecommendedRef) {
+    let rec = Arc::new(Mutex::new(None));
+    let g = Regular::new(packed);
+    // Replace the release resolver with one that serves the cached recommended Standard.
+    let state = StateStore::open(g.r._install.1.path());
+    let seven_zip = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/7zip/7za.exe");
+    let mut launcher = Launcher::new(
+        state,
+        Box::new(RecommendedStandard(Arc::clone(&rec))),
+        Downloader::new(),
+        SevenZip::bundled(&seven_zip).unwrap(),
+        Box::new(SystemHost),
+        Box::new(g.r.host.clone()),
+        Box::new(NoDesktop),
+    );
+    launcher.recovered.store(true, Ordering::SeqCst);
+    launcher.handoff_grace = Duration::from_millis(50);
+    launcher.alpha_loader = Box::leak(Box::new(trusted()));
+    let mut g = g;
+    g.r.launcher = Arc::new(launcher);
+    // Provision initial Alpha 0.8.1 matching Standard 0.8.1.
+    let _ = g.provisions(0);
+    assert!(!g.r.launcher.alpha_update_available());
+    (g, rec)
+}
+
+impl Regular {
+    /// Publishes Standard `version` into State's cache and places its packs in
+    /// the pack cache so updates run offline with zero network dependency.
+    fn publish_standard(
+        &self,
+        version: &str,
+        rec: &RecommendedRef,
+        place_packs: bool,
+    ) -> (ReleaseManifest, Sha256Digest, Vec<PathBuf>) {
+        use crate::install::paths::{cached_pack, pack_cache};
+        let (bytes, files) = standard_release(self.dir.path(), version, &self.payload);
+        let manifest = ReleaseManifest::parse(&bytes).unwrap();
+        let sha: Sha256Digest = sha_hex(&bytes).parse().unwrap();
+        if place_packs {
+            let cache = pack_cache(&self.r.root.join("mods/PD2Resurrected"));
+            fs::create_dir_all(&cache).unwrap();
+            for (p, f) in manifest.packs.iter().zip(&files) {
+                fs::copy(f, cached_pack(&cache, &p.archive)).unwrap();
+            }
+        }
+        locked(&self.r.launcher.state)
+            .unwrap()
+            .put_cached(
+                &crate::catalog::manifest_identity(&manifest.product_id, &manifest.release_id),
+                &bytes,
+            )
+            .unwrap();
+        *rec.lock().unwrap() = Some((manifest.release_id.clone(), sha));
+        (manifest, sha, files)
+    }
+}
+
+#[test]
+fn alpha_direct_update_updates_standard_once_then_alpha_and_preserves_saves() {
+    alpha_direct_update_case(false);
+}
+
+#[cfg(feature = "packed-mpq")]
+#[test]
+fn packed_alpha_direct_update_updates_standard_once_then_alpha_with_reuse() {
+    alpha_direct_update_case(true);
+}
+
+fn alpha_direct_update_case(packed: bool) {
+    use crate::contract::{OperationKind, OperationOutcome};
+    use tauri::Listener;
+
+    let (mut g, rec) = direct_update_rig(packed);
+    let saves_dir = g.r.sync.save_folder().to_path_buf();
+    fs::create_dir_all(&saves_dir).unwrap();
+    fs::write(saves_dir.join("Hero.d2s"), b"alpha-save-bytes").unwrap();
+    let std_plugin =
+        g.r.root
+            .join("mods/PD2Resurrected/d2rloader/plugins/player.dll");
+    assert_eq!(fs::read(&std_plugin).unwrap(), b"optional");
+
+    g.payload
+        .insert("d2rloader/patches/fix.json".into(), b"{\"v\":2}".to_vec());
+    let (std_new, std_sha, _) = g.publish_standard("0.8.2", &rec, true);
+    g.r.world.league.lock().unwrap().build = Some("pd2r-alpha-0.8.2".into());
+
+    let phases = Arc::new(Mutex::new(Vec::<Phase>::new()));
+    let outcomes = Arc::new(Mutex::new(Vec::<OperationOutcome>::new()));
+    let p_cap = Arc::clone(&phases);
+    let o_cap = Arc::clone(&outcomes);
+    g.r.app.listen(super::PROGRESS_EVENT, move |event| {
+        if let Ok(v) = serde_json::from_str::<Versioned<ProgressEvent>>(event.payload()) {
+            if v.data.product_id.0 == ALPHA_PRODUCT {
+                p_cap.lock().unwrap().push(v.data.phase);
+            }
+        }
+    });
+    g.r.app
+        .listen(crate::app::operations::OUTCOME_EVENT, move |event| {
+            if let Ok(v) = serde_json::from_str::<Versioned<OperationOutcome>>(event.payload()) {
+                if match &v.data {
+                    OperationOutcome::Succeeded { product_id, .. }
+                    | OperationOutcome::Cancelled { product_id, .. }
+                    | OperationOutcome::Failed { product_id, .. } => product_id.0 == ALPHA_PRODUCT,
+                } {
+                    o_cap.lock().unwrap().push(v.data);
+                }
+            }
+        });
+
+    let res =
+        g.r.launcher
+            .update_alpha(g.r.app.handle(), &g.r.account, &g.r.sync)
+            .unwrap();
+    assert!(res.standard_updated);
+    assert!(res.alpha_updated);
+    assert_eq!(res.release_id, "pd2r-alpha-0.8.2");
+    assert_eq!(res.display_version, "0.8.2");
+
+    let std_rec = locked(&g.r.launcher.state)
+        .unwrap()
+        .installed_release(&ProductId(STANDARD_PRODUCT.into()))
+        .cloned()
+        .unwrap();
+    assert_eq!(std_rec.release_id, std_new.release_id);
+    assert_eq!(std_rec.manifest_sha256, std_sha);
+
+    let alpha_rec = g.r.alpha_record().unwrap();
+    assert_eq!(alpha_rec.release_id, "pd2r-alpha-0.8.2");
+    assert_eq!(alpha_rec.packed_archive.is_some(), packed);
+    assert!(!g.r.launcher.alpha_update_available());
+
+    assert_eq!(
+        fs::read(g.r.root.join("mods/PD2RLeague/d2rloader/patches/fix.json")).unwrap(),
+        b"{\"v\":2}"
+    );
+    assert_eq!(fs::read(&std_plugin).unwrap(), b"optional");
+    assert_eq!(
+        fs::read(saves_dir.join("Hero.d2s")).unwrap(),
+        b"alpha-save-bytes"
+    );
+
+    let seen_phases = phases.lock().unwrap().clone();
+    assert!(seen_phases.contains(&Phase::Reusing), "{seen_phases:?}");
+    assert!(seen_phases.contains(&Phase::Verifying), "{seen_phases:?}");
+    if packed {
+        assert!(seen_phases.contains(&Phase::Packing), "{seen_phases:?}");
+    }
+    let seen_outcomes = outcomes.lock().unwrap().clone();
+    assert!(
+        matches!(
+            seen_outcomes.as_slice(),
+            [OperationOutcome::Succeeded { product_id, kind: OperationKind::Update, .. }]
+                if product_id.0 == ALPHA_PRODUCT
+        ),
+        "{seen_outcomes:?}"
+    );
+}
+
+#[test]
+fn alpha_direct_update_skips_standard_when_already_current() {
+    let (mut g, rec) = direct_update_rig(false);
+    let old_std = ReleaseManifest::parse(&g.standard_bytes()).unwrap();
+    g.payload
+        .insert("d2rloader/patches/fix.json".into(), b"{\"v\":2}".to_vec());
+    // Manually update Standard to 0.8.2 first, leaving Alpha on 0.8.1.
+    let std_bytes = g.standard("0.8.2", Some(&old_std));
+    let std_sha: Sha256Digest = sha_hex(&std_bytes).parse().unwrap();
+    *rec.lock().unwrap() = Some(("pd2r-0.8.2".into(), std_sha));
+    g.r.world.league.lock().unwrap().build = Some("pd2r-alpha-0.8.2".into());
+    assert!(g.r.launcher.alpha_update_available());
+
+    let res =
+        g.r.launcher
+            .update_alpha(g.r.app.handle(), &g.r.account, &g.r.sync)
+            .unwrap();
+    assert!(!res.standard_updated, "Standard was already current");
+    assert!(res.alpha_updated);
+    assert_eq!(res.release_id, "pd2r-alpha-0.8.2");
+    assert!(!g.r.launcher.alpha_update_available());
+    assert_eq!(g.r.alpha_record().unwrap().release_id, "pd2r-alpha-0.8.2");
+}
+
+#[test]
+fn alpha_direct_update_refuses_ineligible_target_before_any_write() {
+    let (mut g, rec) = direct_update_rig(false);
+    let std_before = g.r.standard();
+    let alpha_before = g.r.alpha_record();
+    g.payload
+        .insert("d2rloader/patches/fix.json".into(), b"{\"v\":2}".to_vec());
+    g.publish_standard("0.8.2", &rec, true);
+    // Service only accepts 0.8.1, so 0.8.2 is not Alpha-eligible yet.
+    g.r.world.league.lock().unwrap().build = Some("pd2r-alpha-0.8.1".into());
+
+    let err =
+        g.r.launcher
+            .update_alpha(g.r.app.handle(), &g.r.account, &g.r.sync)
+            .unwrap_err();
+    assert_eq!(err.code, ErrorCode::GameBuildUnsupported, "{err:?}");
+    assert_eq!(g.r.standard(), std_before, "Standard untouched");
+    assert_eq!(g.r.alpha_record(), alpha_before, "Alpha untouched");
+}
+
+#[test]
+fn alpha_direct_update_partial_failure_leaves_standard_current_and_retry_skips_it() {
+    use crate::install::paths::{cached_pack, pack_cache};
+    let (mut g, rec) = direct_update_rig(false);
+    g.payload
+        .insert("d2rloader/patches/fix.json".into(), b"{\"v\":2}".to_vec());
+    let (std_new, std_sha, _) = g.publish_standard("0.8.2", &rec, true);
+    g.r.world.league.lock().unwrap().build = Some("pd2r-alpha-0.8.2".into());
+
+    // Place a read-only/conflicting Alpha directory sentinel? Easier: mark Alpha's
+    // folder with an unknown file matching a managed path or lock a file, or even
+    // simpler: drop Alpha's cached manifest so `provision_alpha_inner` fails after
+    // Standard updates cleanly.
+    let alpha_old_id =
+        crate::catalog::manifest_identity(&ProductId(ALPHA_PRODUCT.into()), "pd2r-alpha-0.8.1");
+    let alpha_old_bytes = locked(&g.r.launcher.state)
+        .unwrap()
+        .cached(&alpha_old_id)
+        .unwrap()
+        .bytes;
+    let alpha_cache_blob = locked(&g.r.launcher.state)
+        .unwrap()
+        .cached_blob(&alpha_old_id)
+        .unwrap()
+        .1;
+    // Corrupt/remove the cached old Alpha manifest blob to force Stage 2 to fail
+    // right after Stage 1 (Standard update) commits.
+    fs::remove_file(&alpha_cache_blob).unwrap();
+
+    let err =
+        g.r.launcher
+            .update_alpha(g.r.app.handle(), &g.r.account, &g.r.sync)
+            .unwrap_err();
+    assert_eq!(err.code, ErrorCode::MetadataInvalid, "{err:?}");
+
+    // Standard IS updated to 0.8.2; Alpha is still on 0.8.1.
+    let std_rec = locked(&g.r.launcher.state)
+        .unwrap()
+        .installed_release(&ProductId(STANDARD_PRODUCT.into()))
+        .cloned()
+        .unwrap();
+    assert_eq!(std_rec.release_id, std_new.release_id);
+    assert_eq!(std_rec.manifest_sha256, std_sha);
+    assert_eq!(g.r.alpha_record().unwrap().release_id, "pd2r-alpha-0.8.1");
+    assert!(g.r.launcher.alpha_update_available());
+
+    // Restore Alpha's cached manifest and clear Standard's pack cache so retry
+    // proves Standard is NOT re-downloaded or re-updated.
+    locked(&g.r.launcher.state)
+        .unwrap()
+        .put_cached(&alpha_old_id, &alpha_old_bytes)
+        .unwrap();
+    let cache = pack_cache(&g.r.root.join("mods/PD2Resurrected"));
+    for p in &std_new.packs {
+        let _ = fs::remove_file(cached_pack(&cache, &p.archive));
+    }
+
+    let retry =
+        g.r.launcher
+            .update_alpha(g.r.app.handle(), &g.r.account, &g.r.sync)
+            .unwrap();
+    assert!(!retry.standard_updated, "retry skipped Standard");
+    assert!(retry.alpha_updated, "retry completed Alpha");
+    assert_eq!(retry.release_id, "pd2r-alpha-0.8.2");
+    assert!(!g.r.launcher.alpha_update_available());
+    assert_eq!(g.r.alpha_record().unwrap().release_id, "pd2r-alpha-0.8.2");
 }

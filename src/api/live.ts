@@ -48,6 +48,7 @@ export function createLiveApi() {
 
     getAlphaLeagueStatus: ipc.getAlphaLeagueStatus,
     playAlpha: ipc.playAlpha,
+    updateAlpha: ipc.updateAlpha,
 
     onStateChanged: ipc.onStateChanged,
     onProgress: ipc.onProgress,

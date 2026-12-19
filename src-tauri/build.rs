@@ -55,6 +55,7 @@ fn main() {
         "get_alpha_challenges",
         "get_alpha_league_status",
         "play_alpha",
+        "update_alpha",
     ]);
     let attributes = tauri_build::Attributes::new()
         .windows_attributes(windows)
