@@ -222,7 +222,7 @@ describe("Alpha League Play", () => {
     await user.click(await screen.findByRole("button", { name: /^Signing in…/ }));
     expect(await within(screen.getByRole("menu")).findByText("Finish in browser")).toBeTruthy();
     api.finishSignIn(true);
-    expect(await screen.findByRole("button", { name: "fixture-account" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Signed in" })).toBeTruthy();
     await waitFor(() => expect(screen.queryByText(/Alpha League needs a Project account/)).toBeNull());
     expect(accountCalls(api)).toEqual(["signIn"]);
   });
@@ -300,7 +300,7 @@ describe("who sees Alpha League data", () => {
     const { user } = mount({ account: "signed_in", league: "committed" });
     await choose(user, "Alpha League");
     sameBoard();
-    await user.click(await screen.findByRole("button", { name: "fixture-account" }));
+    await user.click(await screen.findByRole("button", { name: "Signed in" }));
     await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
     await screen.findByRole("button", { name: "Account" });
     sameBoard();
@@ -326,7 +326,7 @@ describe("who sees Alpha League data", () => {
   it("a lost session refreshes the shared account and asks for a sign-in; the board stays", async () => {
     const { api, user } = mount({ account: "signed_in", league: "committed" });
     await choose(user, "Alpha League");
-    expect(await screen.findByRole("button", { name: "fixture-account" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Signed in" })).toBeTruthy();
     api.loseSession();
     await user.click(await play());
     expect(await screen.findByText(/Alpha League needs a Project account/)).toBeTruthy();
@@ -420,20 +420,35 @@ describe("the global Sign in", () => {
     // The league panel is PD2R's only.
     expect(screen.queryByRole("region", { name: /^Alpha League/ })).toBeNull();
     const css = readFileSync("src/shell/shell.css", "utf8");
-    expect(css).toMatch(/\.account-menu-trigger \{\s*height: var\(--titlebar-height\);/);
+    expect(css).toMatch(/\.launcher-header \{\s*position: absolute;\s*z-index: 4;\s*top: var\(--titlebar-height\);/);
   });
 
-  it("cancel while waiting for the browser: no error, and a late answer does not sign in", async () => {
+  it("cancel while waiting for the browser: aria-disabled while cancelling, no error, and a late answer does not sign in", async () => {
     const { api, user } = mount({ account: "signed_out" });
+    let finishCancel!: () => void;
+    const realCancel = api.cancelSignIn.bind(api);
+    api.cancelSignIn = () =>
+      new Promise<boolean>((resolve) => {
+        finishCancel = () => void realCancel().then(resolve);
+      });
     await user.click(await screen.findByRole("button", { name: "Account" }));
     await user.click(screen.getByRole("menuitem", { name: "Sign in" }));
     await user.click(await screen.findByRole("button", { name: /^Signing in…/ }));
     await within(screen.getByRole("menu")).findByText("Finish in browser");
     const cancel = screen.getByRole("menuitem", { name: /Cancel sign-in/ });
+    expect(cancel.getAttribute("aria-disabled")).toBeNull();
     await user.click(cancel);
+    const cancellingTrigger = await screen.findByRole("button", { name: /^Cancelling…/ });
+    await user.click(cancellingTrigger);
+    const cancellingItem = screen.getByRole("menuitem", { name: /Cancel sign-in/ });
+    expect(cancellingItem.getAttribute("aria-disabled")).toBe("true");
+    await user.click(cancellingItem);
+    // Still open because a disabled item is a true no-op (doesn't close the menu).
+    expect(screen.getByRole("menu")).toBeTruthy();
+    finishCancel();
     expect(await screen.findByRole("button", { name: "Account" })).toBeTruthy();
     api.finishSignIn(true);
-    await waitFor(() => expect(screen.queryByRole("button", { name: "fixture-account" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Signed in" })).toBeNull());
     expect(screen.queryByRole("alert")).toBeNull();
     expect(accountCalls(api)).toEqual(["signIn", "cancelSignIn"]);
   });
@@ -450,7 +465,7 @@ describe("the global Sign in", () => {
     await user.click(await screen.findByRole("button", { name: "Account" }));
     await user.click(screen.getByRole("menuitem", { name: "Sign in" }));
     api.finishSignIn(true);
-    await user.click(await screen.findByRole("button", { name: "fixture-account" }));
+    await user.click(await screen.findByRole("button", { name: "Signed in" }));
     await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
     expect(await screen.findByRole("button", { name: "Account" })).toBeTruthy();
   });
@@ -472,7 +487,7 @@ describe("axe-core (#328)", () => {
     await within(screen.getByRole("menu")).findByText("Finish in browser");
     expect(await violations()).toEqual([]);
     api.finishSignIn(true);
-    await screen.findByRole("button", { name: "fixture-account" });
+    await screen.findByRole("button", { name: "Signed in" });
     expect(await violations()).toEqual([]);
   });
 

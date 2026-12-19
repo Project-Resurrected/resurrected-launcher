@@ -31,7 +31,6 @@ function mount(key: string, prepare?: (api: FixtureApi) => void, tick = 60_000, 
   return { api, user };
 }
 
-const FIXTURE_ACCOUNT = "fixture-account";
 const names = (a: FixtureApi) => a.calls.map((c) => c.name);
 const focused = () => document.activeElement as HTMLElement;
 const loaded = () => screen.findByRole("tablist");
@@ -57,10 +56,13 @@ describe("shell", () => {
       "Diablo II: Resurrected 09",
     ]);
     expect(products[0].getAttribute("aria-current")).toBe("page");
-    // No redundant Settings or account buttons remain in the sidebar (#363).
+    // No redundant Settings or account buttons remain in the sidebar or title bar (#363).
+    const titlebar = document.querySelector(".titlebar")!;
     expect(within(sidebar).queryByRole("button", { name: /^Settings/ })).toBeNull();
     expect(within(sidebar).queryByRole("button", { name: /^Sign (in|out)/ })).toBeNull();
-    expect(await screen.findByRole("button", { name: "Account" })).toBeTruthy();
+    expect(within(titlebar as HTMLElement).queryByRole("button", { name: /^Account/ })).toBeNull();
+    const header = document.querySelector(".launcher-header")!;
+    expect(await within(header as HTMLElement).findByRole("button", { name: "Account" })).toBeTruthy();
   });
 
   it("opens on the last product, or PD2R", async () => {
@@ -160,10 +162,13 @@ describe("shell", () => {
 });
 
 describe("top-right account menu (#363)", () => {
-  it("when signed in: shows only the account name; menu exposes Settings and Sign out", async () => {
+  it("when signed in: shows a neutral Signed in label (never account_id); menu exposes Settings and Sign out", async () => {
     const { api, user } = mount("ready", undefined, 60_000, { account: "signed_in" });
     await loaded();
-    const trigger = await screen.findByRole("button", { name: FIXTURE_ACCOUNT });
+    const trigger = await screen.findByRole("button", { name: "Signed in" });
+    expect(trigger.closest(".titlebar")).toBeNull();
+    expect(trigger.closest(".launcher-header")).not.toBeNull();
+    expect(screen.queryByText(/fixture-account/)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Settings/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Sign out/ })).toBeNull();
     await user.click(trigger);
@@ -202,7 +207,7 @@ describe("top-right account menu (#363)", () => {
   it("supports keyboard open (Enter/Space/ArrowDown/ArrowUp), arrow navigation, Escape and focus return", async () => {
     const { user } = mount("ready", undefined, 60_000, { account: "signed_in" });
     await loaded();
-    const trigger = await screen.findByRole("button", { name: FIXTURE_ACCOUNT });
+    const trigger = await screen.findByRole("button", { name: "Signed in" });
 
     trigger.focus();
     await user.keyboard("{Enter}");
@@ -228,6 +233,22 @@ describe("top-right account menu (#363)", () => {
     expect(screen.getByRole("heading", { name: "Settings" })).toBeTruthy();
   });
 
+  it("closes on Tab and on outside click", async () => {
+    const { user } = mount("ready", undefined, 60_000, { account: "signed_out" });
+    await loaded();
+    const trigger = await screen.findByRole("button", { name: "Account" });
+
+    await user.click(trigger);
+    expect(screen.getByRole("menu")).toBeTruthy();
+    await user.tab();
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    await user.click(trigger);
+    expect(screen.getByRole("menu")).toBeTruthy();
+    await user.click(screen.getByRole("main"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
   it("shows the self-update indicator dot on the closed trigger and Settings menu item", async () => {
     api = createFixtureApi("ready", { tick: 60_000, account: { account: "signed_in" } });
     const su = createSelfUpdateFixture("ready", { tick: 20 });
@@ -245,7 +266,7 @@ describe("top-right account menu (#363)", () => {
       await loaded();
       const later = await screen.findByRole("button", { name: "Later" });
       await user.click(later);
-      const trigger = await screen.findByRole("button", { name: new RegExp(FIXTURE_ACCOUNT) });
+      const trigger = await screen.findByRole("button", { name: /^Signed in/ });
       expect(within(trigger).getByRole("img", { name: "launcher update" })).toBeTruthy();
       await user.click(trigger);
       const settingsItem = screen.getByRole("menuitem", { name: /^Settings/ });

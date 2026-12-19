@@ -1,9 +1,10 @@
 /* Window, seamless title bar and sidebar (spec: Window, Layout). */
 
-/* The window controls' height. Scrolling pages start below it, so their scrollbar never sits
-   under the controls (issue 135). */
+/* The window controls' height and the header row trigger height below them. Scrolling pages start
+   below the title bar, so their scrollbar never sits under the controls (issue 135). */
 :root {
   --titlebar-height: 32px;
+  --header-height: 38px;
 }
 
 .window {
@@ -36,34 +37,53 @@
   min-width: 0;
 }
 
-.account-menu-wrap {
+.window-controls {
   order: 1;
+  display: flex;
+  flex-shrink: 0;
+}
+
+/* Separate launcher header row below the native window controls (#363).
+   Right-aligned over the main area so the account/Settings menu never shares the titlebar row. */
+.launcher-header {
+  position: absolute;
+  z-index: 4;
+  top: var(--titlebar-height);
+  left: 220px;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 8px 44px 0;
+  pointer-events: none;
+}
+
+.account-menu-wrap {
   position: relative;
   display: flex;
   align-items: center;
   flex-shrink: 0;
+  pointer-events: auto;
 }
 
-.window-controls {
-  order: 2;
-  display: flex;
-  flex-shrink: 0;
+.account-menu-loading {
+  visibility: hidden;
+  pointer-events: none;
 }
 
-/* Compact top-right account / Settings trigger (#363), sitting cleanly beside window controls. */
+/* Compact top-right account / Settings trigger (#363), matching the square framed tabs style. */
 .account-menu-trigger {
-  height: var(--titlebar-height);
+  height: var(--header-height);
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 0 12px;
+  padding: 0 14px;
   font-size: 13px;
   font-weight: 700;
   line-height: 1;
   color: var(--text);
   background: var(--frame);
-  border-left: 1px solid var(--rule);
-  border-right: 1px solid var(--rule);
+  border: 1px solid var(--line);
   white-space: nowrap;
   transition:
     background var(--dur-fast) var(--ease-standard),
@@ -77,11 +97,6 @@
   background: var(--panel);
   color: var(--text);
   box-shadow: inset 0 -2px var(--accent);
-}
-
-/* Inset ring so the window's top edge never clips it. */
-.account-menu-trigger:focus-visible {
-  outline-offset: -3px;
 }
 
 .account-name {

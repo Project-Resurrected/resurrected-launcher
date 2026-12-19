@@ -39,6 +39,7 @@ interface AccountMenuItem {
   icon?: ReactNode;
   dot?: boolean;
   divider?: boolean;
+  disabled?: boolean;
   disabledReason?: string;
   current?: boolean;
   onSelect: () => void;
@@ -52,8 +53,8 @@ export interface AccountControlProps {
 const ITEM = "[role=menuitem]";
 
 /**
- * Single top-right account and Settings menu (#363).
- * - Signed in: shows only the account name and menu affordance; Settings and Sign out live inside.
+ * Single top-right account and Settings menu in the launcher header row below window controls (#363).
+ * - Signed in: shows a neutral "Signed in" label (never account_id) and menu affordance; Settings and Sign out live inside.
  * - Signed out / signing in: compact menu keeping Sign in / Cancel sign-in and Settings reachable.
  * - Unavailable (no account service): direct Settings button so Settings stays reachable with no misleading account label.
  */
@@ -92,6 +93,19 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
     if (refocus) trigger.current?.focus({ focusVisible: ring });
   };
 
+  if (status === null) {
+    // Reserve the trigger footprint during the initial local status read to avoid a layout jump.
+    return (
+      <div className="account-menu-wrap account-menu-loading" aria-hidden="true">
+        <span className="account-menu-trigger">
+          {PERSON}
+          <span className="account-name">Account</span>
+          {CHEVRON}
+        </span>
+      </div>
+    );
+  }
+
   if (!hasAccount) {
     return (
       <div className="account-menu-wrap">
@@ -128,6 +142,7 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
       {
         id: "cancel-sign-in",
         label: "Cancel sign-in",
+        disabled: cancelling,
         disabledReason: cancelling ? "Cancelling…" : "Finish in browser",
         onSelect: () => {
           if (!cancelling) void cancelSignIn();
@@ -164,6 +179,7 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
         label: "Sign out",
         icon: SIGN_OUT,
         divider: true,
+        disabled: true,
         disabledReason: "Signing out…",
         onSelect: () => {},
       },
@@ -172,7 +188,7 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
     triggerContent = (
       <>
         {PERSON}
-        <span className="account-name">{status!.account_id}</span>
+        <span className="account-name">Signed in</span>
       </>
     );
     items = [
@@ -263,8 +279,7 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
           }}
         >
           {items.map((item) => {
-            // While waiting for the browser, Cancel sign-in stays clickable with its hint underneath.
-            const blocked = Boolean(item.disabledReason && item.id !== "cancel-sign-in");
+            const blocked = Boolean(item.disabled);
             return (
               <div key={item.id} role="none">
                 {item.divider && <hr />}

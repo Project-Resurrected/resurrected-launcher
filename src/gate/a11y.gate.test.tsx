@@ -28,10 +28,11 @@ function mountWithAccount(account: AccountFixture) {
 }
 
 async function openSettings(user: ReturnType<typeof mount>["user"]) {
-  const trigger = await screen.findByRole("button", { name: /^(Account|Settings|fixture-account)/ });
+  const trigger = await screen.findByRole("button", { name: /^(Account|Settings|Signed in)/ });
   await user.click(trigger);
-  const item = screen.queryByRole("menuitem", { name: /^Settings/ });
-  if (item) await user.click(item);
+  if (trigger.getAttribute("aria-haspopup") === "menu") {
+    await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
+  }
 }
 
 beforeEach(() => localStorage.clear());
@@ -119,7 +120,7 @@ describe("axe-core: top-right account menu (#363)", () => {
   it("signed-in closed and open", async () => {
     const { user } = mountWithAccount({ account: "signed_in" });
     await screen.findByRole("tablist");
-    const trigger = await screen.findByRole("button", { name: "fixture-account" });
+    const trigger = await screen.findByRole("button", { name: "Signed in" });
     expect(await violations()).toEqual([]);
     await user.click(trigger);
     await screen.findByRole("menu");

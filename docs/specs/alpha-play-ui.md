@@ -4,10 +4,10 @@ Issue [#328](https://github.com/synpoox/resurrected-launcher/issues/328), part o
 
 ## Sign in
 
-- One optional **Sign in** row above Settings, the same on every product. States: Sign in; "Finish in browser" with Cancel (then "Cancelling…" until native answers); Signed in with Sign out; "Signing out…". One action at a time.
+- A compact top-right **Account / Settings** dropdown in a header row below the window controls (never beside minimise/close; #363), the same on every product. States: **Account** (menu: **Sign in**, **Settings**); **Signing in…** (menu: **Cancel sign-in** with "Finish in browser", **Settings**), switching to **Cancelling…** (`aria-disabled` on **Cancel sign-in**) until native answers; **Signed in** (neutral label, menu: **Settings**, **Sign out**); **Signing out…** (menu: **Settings**, disabled **Sign out**). One action at a time.
 - After every request the UI reads `get_account_status` again and shows that, never the reply it was waiting on, so a late answer cannot show a sign-in that was cancelled or signed out of. Native enforces the same (see project-account.md).
 - A cancelled, declined or timed-out sign-in shows nothing; any other failure shows one toast. No account id, token or service address is ever shown.
-- A build without the account service (`unavailable`, every shipped build today) shows no Sign in row and no mode choice: the page is as before.
+- A build without the account service (`unavailable`, every shipped build today) shows a direct **Settings** button in that header row (no account dropdown or label) and no mode choice: the page is as before.
 
 ## Play mode
 
@@ -15,7 +15,7 @@ Issue [#328](https://github.com/synpoox/resurrected-launcher/issues/328), part o
 - Choosing a mode is local state. It never launches, checks access, calls the network or prompts.
 - **Standard** Play is exactly the existing Play: no account call, whatever the account or service says.
 - **Alpha League** Play checks, in order: the local sign-in (`get_account_status`), the Alpha role (`get_alpha_access`), then the local league status; only then `play_alpha`. It never falls back to Standard.
-  - Signed out, or the session was lost (`signed_out` from the role check, `not_signed_in` from `play_alpha`): "Alpha League needs a Project account" with a Sign in link. The shared account status is read again, so the Sign in row agrees. Nothing starts by itself.
+  - Signed out, or the session was lost (`signed_out` from the role check, `not_signed_in` from `play_alpha`): "Alpha League needs a Project account" with a Sign in link. The shared account status is read again, so the top-right account menu agrees. Nothing starts by itself.
   - `not_eligible` (never invited, or the role was removed): "This account doesn't have Alpha League access."
   - `unavailable` (outage): "can't be reached", and Play waits `retry_after` seconds, or 30 s without a hint (at most 300 s), counting down.
   - Pending or kept-local progress adds "Your Alpha progress on this PC is kept".

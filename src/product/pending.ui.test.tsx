@@ -54,7 +54,7 @@ const blocked = (b: HTMLElement) => b.getAttribute("aria-disabled") === "true";
 const loaded = () => screen.findByRole("tablist");
 
 async function openSettings(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole("button", { name: /^(Account|fixture-account)/ }));
+  await user.click(await screen.findByRole("button", { name: /^(Account|Signed in)/ }));
   await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
 }
 

@@ -102,12 +102,20 @@ describe("the sidebar with every stylesheet loaded (issue 123)", () => {
     });
   }
 
-  it("no page stylesheet styles anything in the sidebar or title bar", async () => {
+  it("no page stylesheet styles anything in the sidebar, title bar, or launcher header", async () => {
     const user = mount();
     await openSettings(user);
     await screen.findByRole("heading", { name: "Settings" });
     const titlebar = document.querySelector<HTMLElement>(".titlebar")!;
-    const inChrome = [sidebar(), ...sidebar().querySelectorAll("*"), titlebar, ...titlebar.querySelectorAll("*")];
+    const header = document.querySelector<HTMLElement>(".launcher-header")!;
+    const inChrome = [
+      sidebar(),
+      ...sidebar().querySelectorAll("*"),
+      titlebar,
+      ...titlebar.querySelectorAll("*"),
+      header,
+      ...header.querySelectorAll("*"),
+    ];
     // The shell's own rules live in shell.css; the self-update dot styles itself (selfupdate.css).
     const pages = sheets.filter((f) => !/^src\/(shell|selfupdate|ui)\/|^src\/(tokens|styles)\.css$/.test(f));
     const leaks = pages.flatMap((file) =>
@@ -126,11 +134,14 @@ describe("scrolling pages and the window controls (issue 135)", () => {
       .flatMap((file) => rules(file).map((r) => ({ file, r })))
       .filter(({ r }) => /auto|scroll/.test(r.style.overflowY || r.style.overflow) && !r.selectorText.includes(".dialog") && r.selectorText !== ".side");
 
-  it("the window controls and account trigger are --titlebar-height tall", () => {
+  it("the window controls are --titlebar-height tall and the launcher header sits below the title bar", () => {
     const own = rules("src/shell/shell.css");
-    for (const selector of [".titlebar", ".win", ".account-menu-trigger"]) {
+    for (const selector of [".titlebar", ".win"]) {
       expect(own.find((r) => r.selectorText === selector)!.style.height, selector).toBe("var(--titlebar-height)");
     }
+    const header = own.find((r) => r.selectorText === ".launcher-header")!;
+    expect(header.style.top).toBe("var(--titlebar-height)");
+    expect(own.find((r) => r.selectorText === ".account-menu-trigger")!.style.height).toBe("var(--header-height)");
   });
 
   it("every page scroller starts below the title bar, so its scrollbar is clear of the close button", () => {
