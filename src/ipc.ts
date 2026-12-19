@@ -208,6 +208,7 @@ export interface Inspection {
 /** Mirrors `contract::Phase`. */
 export type Phase =
   | "planning"
+  | "reusing"
   | "downloading"
   | "extracting"
   | "verifying"
@@ -215,7 +216,8 @@ export type Phase =
   | "activating"
   | "committing"
   | "cleaning_up"
-  | "recovering";
+  | "recovering"
+  | "launching";
 
 /** Mirrors `contract::ProgressEvent`, sent as `operation-progress`. */
 export interface ProgressEvent {

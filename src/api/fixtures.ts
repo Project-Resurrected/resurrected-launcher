@@ -458,6 +458,8 @@ export interface AccountFixture {
    *  "none" (no active board), "old" (a previous season's board), "long" (a long season label) or "unknown"
    *  (a board while this build's season is not known). */
   board?: "rows" | "empty" | "none" | "old" | "long" | "unknown";
+  /** Dev and tests: simulated first Alpha setup flow (#365). */
+  alphaSetup?: "preparing" | "ready" | "error";
 }
 
 export const ACCOUNT_STATES = ["unavailable", "signed_out", "signed_in"] as const;
@@ -465,6 +467,7 @@ export const ACCESS_STATES = ["eligible", "not_eligible", "unavailable"] as cons
 export const LEAGUE_STATES = ["unavailable", "none", "pending", "committed", "kept_local"] as const;
 export const CACHE_STATES = ["own", "other", "expired"] as const;
 export const BOARD_STATES = ["rows", "empty", "none", "old", "long", "unknown"] as const;
+export const ALPHA_SETUP_STATES = ["preparing", "ready", "error"] as const;
 const FIXTURE_ACCOUNT = "fixture-account";
 /** Illustrative season id, like the one a #329 build pins. */
 export const FIXTURE_SEASON = "alpha-1";
@@ -569,6 +572,28 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
   const signInMs = options.signInMs === undefined ? 1500 : options.signInMs;
 
   const record = (name: keyof LauncherApi, ...args: unknown[]) => calls.push({ name, args });
+  const alphaTimers: ReturnType<typeof setTimeout>[] = [];
+  let alphaSetupRunning = false;
+  const emitAlphaProgress = (
+    phase: ProgressEvent["phase"],
+    bytes: [number, number] | null = null,
+    files: [number, number] | null = null,
+  ) =>
+    progressed.forEach((h) =>
+      h({
+        product_id: "pd2r-alpha",
+        kind: "install",
+        phase,
+        boundary: null,
+        bytes_done: bytes?.[0] ?? null,
+        bytes_total: bytes?.[1] ?? null,
+        files_done: files?.[0] ?? null,
+        files_total: files?.[1] ?? null,
+      }),
+    );
+  const laterAlpha = (ms: number, fn: () => void) => {
+    alphaTimers.push(setTimeout(fn, ms));
+  };
   const set = (next: Partial<ProductState>) => {
     state = { ...state, ...next };
     changed.forEach((h) => h());
@@ -631,6 +656,8 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
     dispose: () => {
       clearInterval(timer);
       timer = undefined;
+      alphaTimers.forEach(clearTimeout);
+      alphaTimers.length = 0;
     },
 
     getProductState(id) {
@@ -842,6 +869,49 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
       if (sessionLost) endSession();
       if (league().state === "unavailable") return refuse("launch_failed", "Alpha League play isn't available in this launcher build.");
       if (account.state !== "signed_in") return refuse("not_signed_in", "Sign in first.");
+      if (alphaSetupRunning) return refuse("operation_in_progress", "Alpha League setup is already running.");
+      if (acct.alphaSetup === "preparing") {
+        alphaSetupRunning = true;
+        emitAlphaProgress("reusing");
+        return new Promise(() => {
+          laterAlpha(400, () => emitAlphaProgress("downloading", [175 * MB, 175 * MB]));
+          laterAlpha(900, () => emitAlphaProgress("packing", null, [14_200, 32_558]));
+        });
+      }
+      if (acct.alphaSetup === "ready") {
+        alphaSetupRunning = true;
+        emitAlphaProgress("reusing");
+        return new Promise((_, reject) => {
+          laterAlpha(200, () => emitAlphaProgress("packing", null, [32_558, 32_558]));
+          laterAlpha(400, () => emitAlphaProgress("verifying", null, [32_558, 32_558]));
+          laterAlpha(600, () => {
+            alphaSetupRunning = false;
+            emit({
+              status: "succeeded",
+              product_id: "pd2r-alpha",
+              kind: "install",
+              report: { preserved: [], remaining: [], clean_install_backups: [] },
+            });
+            reject({ code: "cancelled", message: "Alpha setup completed without launching." } satisfies LauncherError);
+          });
+        });
+      }
+      if (acct.alphaSetup === "error") {
+        alphaSetupRunning = true;
+        emitAlphaProgress("reusing");
+        return new Promise((_, reject) => {
+          laterAlpha(200, () => emitAlphaProgress("packing", null, [1_200, 32_558]));
+          laterAlpha(450, () => {
+            alphaSetupRunning = false;
+            const error: LauncherError = {
+              code: "insufficient_space",
+              message: "4294967296 bytes needed, 1073741824 free on C:\\",
+            };
+            emit({ status: "failed", product_id: "pd2r-alpha", kind: "install", error });
+            reject(error);
+          });
+        });
+      }
       const game = { pid: 4343, image: "D2R.exe", since: Math.floor(Date.now() / 1000) };
       set({ readiness: { status: "running", since: game.since }, running_game: game, startup_failed: null });
       return Promise.resolve(game);

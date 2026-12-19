@@ -2360,3 +2360,121 @@ impl Regular {
             .bytes
     }
 }
+
+#[test]
+fn first_alpha_setup_emits_meaningful_phases_and_outcome_even_when_launch_fails() {
+    use crate::contract::{OperationKind, OperationOutcome};
+    use tauri::Listener;
+
+    let g = Regular::new(false);
+    let phases = Arc::new(Mutex::new(Vec::<Phase>::new()));
+    let outcomes = Arc::new(Mutex::new(Vec::<OperationOutcome>::new()));
+    let p_cap = Arc::clone(&phases);
+    let o_cap = Arc::clone(&outcomes);
+    g.r.app.listen(super::PROGRESS_EVENT, move |event| {
+        if let Ok(v) = serde_json::from_str::<Versioned<ProgressEvent>>(event.payload()) {
+            if v.data.product_id.0 == ALPHA_PRODUCT {
+                p_cap.lock().unwrap().push(v.data.phase);
+            }
+        }
+    });
+    g.r.app
+        .listen(crate::app::operations::OUTCOME_EVENT, move |event| {
+            if let Ok(v) = serde_json::from_str::<Versioned<OperationOutcome>>(event.payload()) {
+                if match &v.data {
+                    OperationOutcome::Succeeded { product_id, .. }
+                    | OperationOutcome::Cancelled { product_id, .. }
+                    | OperationOutcome::Failed { product_id, .. } => product_id.0 == ALPHA_PRODUCT,
+                } {
+                    o_cap.lock().unwrap().push(v.data);
+                }
+            }
+        });
+
+    // Force spawn to fail after setup succeeds so we prove setup outcome is emitted
+    // separately before launch fails.
+    g.r.host.fail_spawn.store(true, Ordering::SeqCst);
+    let (m, _) = g.derived();
+    g.r.world.league.lock().unwrap().build = Some(m.release_id);
+    let err = g.r.play().unwrap_err();
+    assert_eq!(err.code, ErrorCode::LaunchFailed, "{err:?}");
+
+    let seen_phases = phases.lock().unwrap().clone();
+    assert!(seen_phases.contains(&Phase::Reusing), "{seen_phases:?}");
+    assert!(seen_phases.contains(&Phase::Verifying), "{seen_phases:?}");
+    assert!(seen_phases.contains(&Phase::Activating), "{seen_phases:?}");
+    assert!(seen_phases.contains(&Phase::Launching), "{seen_phases:?}");
+    assert_eq!(seen_phases.last(), Some(&Phase::Launching));
+
+    let seen_outcomes = outcomes.lock().unwrap().clone();
+    assert!(
+        matches!(
+            seen_outcomes.as_slice(),
+            [OperationOutcome::Succeeded { product_id, kind: OperationKind::Install, .. }]
+                if product_id.0 == ALPHA_PRODUCT
+        ),
+        "{seen_outcomes:?}"
+    );
+}
+
+#[cfg(feature = "packed-mpq")]
+#[test]
+fn packed_alpha_setup_emits_packing_and_verifying_phases() {
+    use tauri::Listener;
+
+    let g = Regular::new(true);
+    let phases = Arc::new(Mutex::new(Vec::<Phase>::new()));
+    let p_cap = Arc::clone(&phases);
+    g.r.app.listen(super::PROGRESS_EVENT, move |event| {
+        if let Ok(v) = serde_json::from_str::<Versioned<ProgressEvent>>(event.payload()) {
+            if v.data.product_id.0 == ALPHA_PRODUCT {
+                p_cap.lock().unwrap().push(v.data.phase);
+            }
+        }
+    });
+
+    let _record = g.provisions(0);
+    let seen = phases.lock().unwrap().clone();
+    assert!(seen.contains(&Phase::Reusing), "{seen:?}");
+    assert!(seen.contains(&Phase::Packing), "{seen:?}");
+    assert!(seen.contains(&Phase::Verifying), "{seen:?}");
+    assert!(seen.contains(&Phase::Launching), "{seen:?}");
+}
+
+#[test]
+fn alpha_setup_failure_emits_failed_outcome_without_succeeded() {
+    use crate::contract::OperationOutcome;
+    use tauri::Listener;
+
+    let g = Regular::new(false);
+    let outcomes = Arc::new(Mutex::new(Vec::<OperationOutcome>::new()));
+    let o_cap = Arc::clone(&outcomes);
+    g.r.app
+        .listen(crate::app::operations::OUTCOME_EVENT, move |event| {
+            if let Ok(v) = serde_json::from_str::<Versioned<OperationOutcome>>(event.payload()) {
+                if match &v.data {
+                    OperationOutcome::Succeeded { product_id, .. }
+                    | OperationOutcome::Cancelled { product_id, .. }
+                    | OperationOutcome::Failed { product_id, .. } => product_id.0 == ALPHA_PRODUCT,
+                } {
+                    o_cap.lock().unwrap().push(v.data);
+                }
+            }
+        });
+
+    let (m, _) = g.derived();
+    g.r.world.league.lock().unwrap().build = Some("pd2r-alpha-0.0.1".into());
+    let err = g.r.play().unwrap_err();
+    assert_eq!(err.code, ErrorCode::GameBuildUnsupported, "{err:?}");
+    assert_ne!(m.release_id, "pd2r-alpha-0.0.1");
+
+    let seen_outcomes = outcomes.lock().unwrap().clone();
+    assert!(
+        matches!(
+            seen_outcomes.as_slice(),
+            [OperationOutcome::Failed { product_id, .. }]
+                if product_id.0 == ALPHA_PRODUCT
+        ),
+        "{seen_outcomes:?}"
+    );
+}

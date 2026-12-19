@@ -3,6 +3,7 @@
 import {
   ACCESS_STATES,
   ACCOUNT_STATES,
+  ALPHA_SETUP_STATES,
   createFixtureApi,
   DEFAULT_SCENE,
   LEAGUE_STATES,
@@ -48,6 +49,7 @@ export function selectApi(search: string, dev: boolean, live = false): Selection
     league: pick("league", LEAGUE_STATES),
     cache: pick("cache", CACHE_STATES),
     board: pick("board", BOARD_STATES),
+    alphaSetup: pick("alpha_setup", ALPHA_SETUP_STATES),
   };
   const api = createFixtureApi(key, { account });
   return { ok: true, mode: "fixture", api: slow > 0 ? withDelay(api, slow) : api, key };
