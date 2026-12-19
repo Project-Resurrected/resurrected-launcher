@@ -67,7 +67,7 @@ describe("error copy (#272)", () => {
     expect(screen.queryByText(/Debug/)).toBeNull();
   });
 
-  it("#361: alpha_loader_settings names the blocking setting without suggesting Repair or Clean install or leaking paths", async () => {
+  it("#361: alpha_loader_settings leads with D2RLoader UI steps for enable_console without suggesting Repair, Clean install, TOML edits, or leaking paths", async () => {
     const { api, user } = mount("ready");
     api.playProduct = () =>
       Promise.reject({
@@ -75,9 +75,9 @@ describe("error copy (#272)", () => {
         message: 'enable_console: Alpha League refused: DebugEnabled("C:\\\\Games\\\\D2R")',
       });
     await user.click(await screen.findByRole("button", { name: "Play" }));
-    const toast = await screen.findByText(/enable_console is turned on in D2RLoader/);
-    expect(toast.textContent).toMatch(/enable_console = false/);
-    expect(toast.textContent).not.toMatch(/Repair|Clean install|aren't the ones|C:\\/i);
+    const toast = await screen.findByText(/Enable Developer Console is on/);
+    expect(toast.textContent).toMatch(/General → Modding Tools.*turn off Enable Developer Console/i);
+    expect(toast.textContent).not.toMatch(/toml|enable_console =|Repair|Clean install|aren't the ones|C:\\/i);
   });
 
   it("#361: unknown alpha_loader_settings reason uses safe fallback without leaking Rust diagnostics", async () => {

@@ -282,17 +282,17 @@ describe("Alpha League Play", () => {
     expect(screen.getByText(/your progress is kept on this PC/)).toBeTruthy();
   });
 
-  it("#361: Loader settings refusals name the blocking setting without suggesting Repair or Clean install", async () => {
-    const cases: [string, RegExp][] = [
-      ["enable_console", /enable_console is turned on/],
+  it("#361: Loader settings refusals use verified UI steps or concise file steps without suggesting Repair or Clean install", async () => {
+    const cases: [string, RegExp, RegExp?][] = [
+      ["enable_console", /General → Modding Tools.*turn off Enable Developer Console/, /toml|enable_console =/i],
+      ["allow_mod_extensions", /General → Advanced.*turn on Allow mod extensions/, /toml|allow_mod_extensions =/i],
       ["launch_arguments_debug", /launch_arguments includes a debug option/],
-      ["allow_mod_extensions", /allow_mod_extensions is turned off/],
       ["ask_before_mod_extensions", /ask_before_mod_extensions is turned off/],
-      ["trusted_mods", /trusted_mods in D2RLoader includes a wildcard/],
+      ["trusted_mods", /trusted_mods includes a wildcard/],
       ["config_malformed", /isn't valid TOML/],
       ["config_missing", /d2rloader\/config\/d2rloader\.toml is missing/],
     ];
-    for (const [reason, pattern] of cases) {
+    for (const [reason, pattern, forbidden] of cases) {
       const { api, user } = mount({ account: "signed_in", league: "committed" });
       api.playAlpha = () =>
         Promise.reject({
@@ -303,6 +303,7 @@ describe("Alpha League Play", () => {
       await user.click(await play());
       const toast = await screen.findByText(pattern);
       expect(toast.textContent).not.toMatch(/Repair|Clean install|aren't the ones|secret/i);
+      if (forbidden) expect(toast.textContent).not.toMatch(forbidden);
       cleanup();
       api.dispose();
     }
