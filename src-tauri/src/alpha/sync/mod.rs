@@ -225,8 +225,52 @@ pub struct Pulled {
     heads: Vec<(Mode, Snapshot)>,
     /// The confirmed challenge track, when the service gave one.
     track: Option<wire::Track>,
+    catalog_pin: Option<String>,
     /// The track's pinned catalog bytes, verified, when the service gave them.
     catalog: Option<Vec<u8>>,
+}
+
+impl Pulled {
+    fn check_track(&self) -> Result<(), LauncherError> {
+        let Some(pin) = &self.catalog_pin else {
+            return Ok(());
+        };
+        // The track and exact catalog bytes have already been verified by
+        // challenges() and catalog(). Bind them to this Play's access answer.
+        if let (Some(track), Some(bytes)) = (&self.track, &self.catalog) {
+            if !track.frozen
+                && track
+                    .end
+                    .as_deref()
+                    .is_none_or(|e| wire::unix_seconds(e).is_some_and(|end| now() < end))
+                && &track.catalog.sha256 == pin
+                && track.file().len() <= 16 * 1024
+                && serde_json::from_slice::<serde_json::Value>(bytes).is_ok_and(|c| {
+                    c["schema"] == 1
+                        && c["season"] == self.profile.season
+                        && c["revision"] == track.catalog.revision
+                        && c["objectives"].as_array().is_some_and(|rows| {
+                            !rows.is_empty()
+                                && rows
+                                    .iter()
+                                    .map(|r| &r["id"])
+                                    .eq(track.objectives.iter().map(|o| &o.id))
+                        })
+                        && c["milestones"].as_array().is_some_and(|rows| {
+                            rows.iter()
+                                .map(|r| &r["id"])
+                                .eq(track.rewards.iter().map(|r| &r.id))
+                        })
+                })
+            {
+                return Ok(());
+            }
+        }
+        Err(err(
+            ErrorCode::AccountUnavailable,
+            "Alpha League challenge progress is unavailable",
+        ))
+    }
 }
 
 /// Writes the game's catalog, then its track, into `dir`, each atomically.
@@ -612,6 +656,7 @@ impl AlphaSync {
             200 => serde_json::from_slice::<wire::Access>(&reply.body).ok(),
             403 => Some(wire::Access {
                 eligible: false,
+                challenge_catalog_sha256: None,
                 season: None,
                 build: None,
                 frozen: None,
@@ -642,7 +687,7 @@ impl AlphaSync {
         account: &Account,
         account_id: &str,
         build: &str,
-    ) -> Result<(), LauncherError> {
+    ) -> Result<Option<String>, LauncherError> {
         let season = self.season()?;
         let Some(access) = self.fetch_access(account, account_id)? else {
             return Err(err(
@@ -663,7 +708,7 @@ impl AlphaSync {
                 "the Alpha League season or build does not match this install",
             ));
         }
-        Ok(())
+        Ok(access.challenge_catalog_sha256)
     }
 
     // ---- recovery and capture ----
@@ -1057,6 +1102,7 @@ impl AlphaSync {
         account: &Account,
         account_id: &str,
         build: &str,
+        catalog_pin: Option<String>,
     ) -> Result<Pulled, LauncherError> {
         let season = self.season()?.to_owned();
         self.drain_progress(account, account_id, build)?;
@@ -1101,17 +1147,20 @@ impl AlphaSync {
             season,
             build: build.to_owned(),
         };
-        // Unavailable: Play goes on and the profile keeps its last confirmed file.
+        // Legacy pilots allow a missing track. Pinned seasons require a fresh pair.
         let track = self.challenges(account, account_id, build).ok();
         let catalog = track
             .as_ref()
             .and_then(|t| Self::catalog(account, account_id, t));
-        Ok(Pulled {
+        let pulled = Pulled {
             profile,
             heads,
             track,
             catalog,
-        })
+            catalog_pin,
+        };
+        pulled.check_track()?;
+        Ok(pulled)
     }
 
     /// `GET /v1/alpha/challenges` as `me`, only for this build's season and the
@@ -1232,6 +1281,7 @@ impl AlphaSync {
     }
 
     fn publish_locked(&self, pulled: &Pulled) -> Result<(), LauncherError> {
+        pulled.check_track()?;
         let (profile, heads) = (&pulled.profile, &pulled.heads);
         let mut owner = self.owner()?;
         let parked = |p: &Profile| self.path(&["parked", &p.id()]);

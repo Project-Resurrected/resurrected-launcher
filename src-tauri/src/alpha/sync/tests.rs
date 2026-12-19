@@ -301,7 +301,7 @@ impl World {
         id: &str,
         build: &str,
     ) -> Result<(), LauncherError> {
-        let pulled = sync.pull(account, id, build)?;
+        let pulled = sync.pull(account, id, build, None)?;
         sync.publish(&pulled)
     }
 
@@ -1439,7 +1439,7 @@ fn late_old_build_progress_blocks_profile_swap_even_after_pull() {
     let next = "pd2r-alpha-next";
     w.set(|l| l.build = Some(next.into()));
     sync.check_access(&a, "a", next).unwrap();
-    let pulled = sync.pull(&a, "a", next).unwrap();
+    let pulled = sync.pull(&a, "a", next, None).unwrap();
     w.play(&session(2));
     assert_eq!(
         sync.publish(&pulled).unwrap_err().code,
@@ -1455,7 +1455,9 @@ fn without_a_pinned_season_alpha_is_unavailable_and_standard_untouched() {
     let sync = AlphaSync::new(w.dir.path().join("data"), w.live(), None, Box::new(|| {}));
     assert_eq!(sync.status(Some("a")), LeagueStatus::Unavailable);
     assert_eq!(
-        sync.pull(&w.account("a"), "a", BUILD).unwrap_err().code,
+        sync.pull(&w.account("a"), "a", BUILD, None)
+            .unwrap_err()
+            .code,
         ErrorCode::AccountUnavailable
     );
     assert!(!w.live().exists());
@@ -1611,6 +1613,80 @@ fn a_refused_upload_keeps_the_facts_with_the_saves_they_came_from() {
         want
     );
     assert_eq!(w.server("a", "softcore").len(), 1, "nothing merged or sent");
+}
+
+#[test]
+fn pinned_play_requires_a_fresh_open_matching_pair_before_publication() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    let catalog = json!({"schema":1,"season":S1,"revision":2,
+        "objectives":[{"id":"obj-0"}],"milestones":[]})
+    .to_string();
+    let pin = sha256_hex(catalog.as_bytes());
+    let access = |hash: Value| {
+        let body = json!({"eligible":true,"season":S1,"build":BUILD,"frozen":false,
+            "modes":["softcore","hardcore"],"challenge_catalog_sha256":hash});
+        w.force("GET /v1/alpha/access", Answer::new(200, body.to_string()));
+        sync.check_access(&a, "a", BUILD)
+    };
+    for bad in [Value::Null, json!(""), json!("A".repeat(64))] {
+        assert!(access(bad).is_err());
+    }
+    let mut track = track_json(S1, BUILD, 1, 0);
+    track["end"] = Value::Null;
+    track["catalog"]["sha256"] = json!(pin);
+    let launch = |report: Option<Value>, bytes: Option<String>| {
+        {
+            let mut league = w.league.lock().unwrap();
+            league.track = report;
+            league.catalog = bytes;
+        }
+        let required = access(json!(pin))?;
+        assert_eq!(required.as_ref(), Some(&pin));
+        let pulled = sync.pull(&a, "a", BUILD, required)?;
+        sync.publish(&pulled)
+    };
+    assert!(launch(None, None).is_err());
+    assert!(launch(Some(track.clone()), None).is_err());
+    assert!(launch(Some(track.clone()), Some("{}".into())).is_err());
+    for (field, value) in [
+        ("frozen", json!(true)),
+        ("end", json!("2000-01-01T00:00:00Z")),
+        ("season", json!("s2")),
+        ("build", json!("other")),
+        ("completed", json!(2)),
+    ] {
+        let mut bad = track.clone();
+        bad[field] = value;
+        assert!(launch(Some(bad), Some(catalog.clone())).is_err());
+    }
+    assert_eq!(track_file(&w), None);
+    assert_eq!(catalog_file(&w), None);
+    launch(Some(track.clone()), Some(catalog.clone())).unwrap();
+    let previous = track_file(&w).unwrap();
+    assert!(previous.contains("state open"));
+    assert!(launch(None, None).is_err(), "no stale fallback");
+    assert_eq!(track_file(&w), Some(previous));
+    assert_eq!(catalog_file(&w), Some(catalog.clone()));
+    let other = access(json!("0".repeat(64))).unwrap();
+    {
+        let mut league = w.league.lock().unwrap();
+        league.track = Some(track.clone());
+        league.catalog = Some(catalog.clone());
+    }
+    assert!(sync.pull(&a, "a", BUILD, other).is_err());
+    // Matching hashes alone cannot make a malformed or mismatched catalog playable.
+    for bytes in ["{".to_owned(), catalog.replace("obj-0", "obj-1")] {
+        let digest = sha256_hex(bytes.as_bytes());
+        track["catalog"]["sha256"] = json!(digest);
+        {
+            let mut league = w.league.lock().unwrap();
+            league.track = Some(track.clone());
+            league.catalog = Some(bytes);
+        }
+        let required = access(json!(digest)).unwrap();
+        assert!(sync.pull(&a, "a", BUILD, required).is_err());
+    }
 }
 
 #[test]

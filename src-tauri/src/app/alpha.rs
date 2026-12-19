@@ -168,9 +168,9 @@ impl Launcher {
         );
         // Checked without the operation lock: preflight hashes and the network are slow.
         let (root, alpha_manifest) = self.alpha_ready(&product)?;
-        sync.check_access(account, &account_id, &alpha_manifest.release_id)?;
+        let pin = sync.check_access(account, &account_id, &alpha_manifest.release_id)?;
         self.refuse_running_game(&root)?;
-        let pulled = sync.pull(account, &account_id, &alpha_manifest.release_id)?;
+        let pulled = sync.pull(account, &account_id, &alpha_manifest.release_id, pin)?;
         // Publication and spawn under the operation lock, like Play.
         let running = self.running();
         running.refuse_any()?;
