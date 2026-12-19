@@ -691,6 +691,15 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
         }
         const ver = installed ? label(installed.release_id, installed.display_version) : "";
         const latest = installed && recommended?.release_id === installed.release_id;
+        const readyLine =
+          journey === "offline"
+            ? line(
+                "idle",
+                problem
+                  ? `${ver}${installed?.verified ? " verified" : ""} · ${problem}`
+                  : `Offline · ${ver}${installed?.verified ? " verified" : ""} · can't check for updates`,
+              )
+            : line("ok", `Ready · ${ver}${latest ? " (latest)" : ""}`);
         const aLine = alphaLine(league, signedIn);
         const modeSelect = (
           <Menu
@@ -747,27 +756,19 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
             )}
             {!compact && manage}
             {!compact &&
-              alphaMode &&
-              (alphaNeedsUpdate
-                ? line("new", "Alpha League · update available (Standard is already up to date)")
-                : line(aLine.dot, aLine.text))}
+              (alphaMode
+                ? alphaNeedsUpdate
+                  ? line("new", "Alpha League · update available (Standard is already up to date)")
+                  : aLine
+                    ? line(aLine.dot, aLine.text)
+                    : readyLine
+                : readyLine)}
             {!compact && alphaMode && !alphaClosed && !alphaBlock && !alpha.setup.outcome && (
-              // #347: D2RLoader's Allow approves this extension set only; Always allow would skip Alpha's file checks.
+              // #347, #384: D2RLoader's Allow approves this extension set only; Always allow would skip Alpha's file checks.
               <p className="alpha-hint">
-                First launch or update? If D2RLoader asks for plugin approval, select <b>Allow</b>. Avoid{" "}
-                <b>Always allow this mod</b>.
+                If prompted, choose <b>Allow</b>, not <b>Always allow this mod</b>.
               </p>
             )}
-            {!compact &&
-              !alphaMode &&
-              (journey === "offline"
-                ? line(
-                    "idle",
-                    problem
-                      ? `${ver}${installed?.verified ? " verified" : ""} · ${problem}`
-                      : `Offline · ${ver}${installed?.verified ? " verified" : ""} · can't check for updates`,
-                  )
-                : line("ok", `Ready · ${ver}${latest ? " (latest)" : ""}`))}
           </>
         );
       }
@@ -843,8 +844,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                 : offered && line("new", updateLine))}
             {!compact && alphaMode && !alphaClosed && !alphaBlock && !alpha.setup.outcome && (
               <p className="alpha-hint">
-                First launch or update? If D2RLoader asks for plugin approval, select <b>Allow</b>. Avoid{" "}
-                <b>Always allow this mod</b>.
+                If prompted, choose <b>Allow</b>, not <b>Always allow this mod</b>.
               </p>
             )}
           </>
