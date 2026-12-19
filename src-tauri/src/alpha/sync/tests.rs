@@ -46,7 +46,12 @@ pub(crate) struct League {
     board_season: Option<String>,
     /// `GET /v1/alpha/challenges` for every eligible account (`None`: 404).
     pub(crate) track: Option<Value>,
+    /// `GET /v1/alpha/challenges/catalog`'s bytes (`None`: 404).
+    catalog: Option<String>,
 }
+
+/// The pinned catalog the mock serves by default; [`track_json`] names its SHA-256.
+const CATALOG_JSON: &str = r#"{"catalog":1,"season":"s1","objectives":[]}"#;
 
 fn rev_digest(n: u64, c: &str) -> String {
     sha256_hex(format!("{n}:{c}").as_bytes())
@@ -123,6 +128,12 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
     }
     if !l.eligible.contains(&acct) {
         return Answer::new(403, r#"{"error":"not_eligible"}"#);
+    }
+    if hit.path == "/v1/alpha/challenges/catalog" {
+        return match &l.catalog {
+            Some(c) => Answer::new(200, c.clone()),
+            None => Answer::new(404, r#"{"error":"not_found"}"#),
+        };
     }
     if hit.path == "/v1/alpha/challenges" {
         return match &l.track {
@@ -204,7 +215,10 @@ pub(crate) struct World {
 
 impl World {
     pub(crate) fn new() -> Self {
-        let league = Arc::new(Mutex::new(League::default()));
+        let league = Arc::new(Mutex::new(League {
+            catalog: Some(CATALOG_JSON.into()),
+            ..League::default()
+        }));
         let redirect = Arc::new(Mutex::new(String::new()));
         let gate = Arc::new(Mutex::new(None::<Gate>));
         let (l2, r2, g2) = (league.clone(), redirect.clone(), gate.clone());
@@ -374,7 +388,7 @@ pub(crate) fn track_json(season: &str, build: &str, objectives: usize, rewards: 
     let completed = objectives.min(2);
     json!({
         "season": season, "build": build, "frozen": false, "end": "2027-03-01T00:00:00Z",
-        "catalog": {"revision": 2, "sha256": "c".repeat(64)},
+        "catalog": {"revision": 2, "sha256": sha256_hex(CATALOG_JSON.as_bytes())},
         "completed": completed,
         "objectives": (0..objectives).map(|i| {
             let value = if i < completed { 10 } else { i % 10 };
@@ -400,6 +414,10 @@ fn facts(mode: Mode, level: u32) -> Vec<u8> {
 
 fn track_file(w: &World) -> Option<String> {
     fs::read_to_string(w.live().join(saves::TRACK)).ok()
+}
+
+fn catalog_file(w: &World) -> Option<String> {
+    fs::read_to_string(w.live().join(saves::CATALOG)).ok()
 }
 
 #[test]
@@ -483,6 +501,7 @@ fn a_pull_is_refused_whole_on_any_bad_byte() {
             saves::TRACK.to_owned(),
             b"pd2r-challenge-track 1\n".to_vec(),
         )]),
+        Files::from([(saves::CATALOG.to_owned(), b"{}".to_vec())]),
     ] {
         cases.push(good(&files, &content_digest(&files)));
     }
@@ -1542,11 +1561,12 @@ fn the_confirmed_track_follows_each_pull_and_receipt_and_is_never_synced() {
     w.launch(&sync, &a, "a", BUILD).unwrap();
     let want = format!(
         "pd2r-challenge-track 1\nseason s1\nrevision 2\ncatalog-sha256 {}\nstate open\n\
-         objective obj-0 10 10 done\nobjective obj-1 10 10 done\nobjective obj-2 2 10\n\
+         end 1803859200\nobjective obj-0 10 10 done\nobjective obj-1 10 10 done\nobjective obj-2 2 10\n\
          milestone reward-1 unlocked\nmilestone reward-2 unlocked\n",
-        "c".repeat(64)
+        sha256_hex(CATALOG_JSON.as_bytes())
     );
     assert_eq!(track_file(&w).as_deref(), Some(want.as_str()));
+    assert_eq!(catalog_file(&w).as_deref(), Some(CATALOG_JSON));
     assert!(saves::list(&w.live())
         .unwrap()
         .keys()
@@ -1562,7 +1582,8 @@ fn the_confirmed_track_follows_each_pull_and_receipt_and_is_never_synced() {
     assert!(w
         .puts()
         .iter()
-        .all(|p| p.body["files"].get(saves::TRACK).is_none()));
+        .all(|p| p.body["files"].get(saves::TRACK).is_none()
+            && p.body["files"].get(saves::CATALOG).is_none()));
 
     // Unreachable or refused: Play and sync go on; the game keeps the last file.
     let last = track_file(&w);
@@ -1588,24 +1609,157 @@ fn another_account_never_reads_the_previous_accounts_track() {
     w.league.lock().unwrap().track = Some(track_json(S1, BUILD, 3, 2));
     w.launch(&sync, &a, "a", BUILD).unwrap();
     let a_track = track_file(&w).unwrap();
+    assert_eq!(catalog_file(&w).as_deref(), Some(CATALOG_JSON));
     // B's first Play with the service's track unavailable: A's file is parked
     // with A's profile, B's fresh profile has none.
     w.league.lock().unwrap().track = None;
     w.launch(&sync, &b, "b", BUILD).unwrap();
     assert_eq!(track_file(&w), None);
+    assert_eq!(catalog_file(&w), None);
     // Back to A, still unavailable: A's own last confirmed file returns.
     w.launch(&sync, &a, "a", BUILD).unwrap();
     assert_eq!(track_file(&w).as_deref(), Some(a_track.as_str()));
+    assert_eq!(catalog_file(&w).as_deref(), Some(CATALOG_JSON));
     // Signing in as B removes A's track before B plays; A itself keeps it.
     sync.drop_track_unless(Some("a"));
     sync.drop_track_unless(None);
     assert!(track_file(&w).is_some());
     sync.drop_track_unless(Some("b"));
     assert_eq!(track_file(&w), None);
+    assert_eq!(catalog_file(&w), None);
     // B's Play writes B's track.
     w.league.lock().unwrap().track = Some(track_json(S1, BUILD, 1, 1));
     w.launch(&sync, &b, "b", BUILD).unwrap();
     assert!(track_file(&w)
         .unwrap()
         .contains("objective obj-0 10 10 done\nmilestone reward-1 unlocked\n"));
+}
+
+// ---- #382: season end and the pinned catalog ----
+
+#[test]
+fn the_season_end_is_written_as_unix_seconds_or_omitted() {
+    assert_eq!(unix_seconds("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(unix_seconds("2027-03-01T00:00:00Z"), Some(1_803_859_200));
+    assert_eq!(unix_seconds("2024-02-29T23:59:59Z"), Some(1_709_251_199));
+    assert_eq!(unix_seconds("2100-12-31T00:00:00Z"), Some(4_133_894_400));
+    for bad in [
+        "2023-02-29T00:00:00Z",
+        "2100-02-29T00:00:00Z",
+        "2027-13-01T00:00:00Z",
+        "2027-00-01T00:00:00Z",
+        "2027-04-31T00:00:00Z",
+        "2027-01-01T24:00:00Z",
+        "2027-01-01T00:60:00Z",
+        "2027-01-01T00:00:60Z",
+        "1969-12-31T23:59:59Z",
+        "2027-01-01 00:00:00Z",
+        "2027-01-01T00:00:00",
+    ] {
+        assert_eq!(unix_seconds(bad), None, "{bad}");
+    }
+    let mut body = track_json(S1, BUILD, 1, 1);
+    let file = track(body.to_string().as_bytes()).unwrap().file();
+    assert!(file.contains("\nstate open\nend 1803859200\nobjective "));
+    body["end"] = Value::Null;
+    let file = track(body.to_string().as_bytes()).unwrap().file();
+    assert!(file.contains("\nstate open\nobjective ") && !file.contains("\nend "));
+    body["end"] = json!("2027-02-30T00:00:00Z");
+    assert!(
+        track(body.to_string().as_bytes()).is_none(),
+        "not a real time"
+    );
+}
+
+#[test]
+fn the_track_never_advances_past_a_catalog_that_could_not_be_written() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    let mut track = track_json(S1, BUILD, 3, 2);
+    w.league.lock().unwrap().track = Some(track.clone());
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    let (first, cat) = (track_file(&w).unwrap(), catalog_file(&w).unwrap());
+    assert!(w
+        .mock
+        .hits("/v1/alpha/challenges/catalog")
+        .iter()
+        .all(|h| h.auth.as_deref() == Some("Bearer at-a")));
+
+    // A new catalog revision whose bytes are unavailable, wrong or too large:
+    // Play and sync go on, the last good pair stays.
+    let next = format!("{{\"catalog\":2,{}}}", " ".repeat(64));
+    track["catalog"] = json!({"revision": 3, "sha256": sha256_hex(next.as_bytes())});
+    let huge = format!("{next}{}", " ".repeat(256 * 1024 + 1 - next.len()));
+    let mut too_big = track.clone();
+    too_big["catalog"]["sha256"] = json!(sha256_hex(huge.as_bytes()));
+    for (t, served) in [
+        (&track, None),
+        (&track, Some(CATALOG_JSON.to_owned())),
+        (&track, Some(format!("{next} "))),
+        (&too_big, Some(huge.clone())),
+    ] {
+        let mut l = w.league.lock().unwrap();
+        (l.track, l.catalog) = (Some(t.clone()), served);
+        drop(l);
+        w.launch(&sync, &a, "a", BUILD).unwrap();
+        w.play(&session(1));
+        sync.capture(None).unwrap();
+        assert!(!sync.flush(&a));
+        assert_eq!(track_file(&w).as_deref(), Some(first.as_str()));
+        assert_eq!(catalog_file(&w).as_deref(), Some(cat.as_str()));
+    }
+    // Exactly 256 KiB is accepted.
+    let edge = format!("{next}{}", " ".repeat(256 * 1024 - next.len()));
+    let mut l = w.league.lock().unwrap();
+    too_big["catalog"]["sha256"] = json!(sha256_hex(edge.as_bytes()));
+    (l.track, l.catalog) = (Some(too_big), Some(edge.clone()));
+    drop(l);
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    assert_eq!(catalog_file(&w), Some(edge));
+
+    // A matching receipt writes the catalog before the track, both atomically.
+    let mut l = w.league.lock().unwrap();
+    (l.track, l.catalog) = (Some(track.clone()), Some(next.clone()));
+    drop(l);
+    w.play(&session(2));
+    sync.capture(None).unwrap();
+    assert!(!sync.flush(&a));
+    assert_eq!(catalog_file(&w), Some(next.clone()));
+    assert!(track_file(&w).unwrap().contains("\nrevision 3\n"));
+    assert!(saves::list(&w.live())
+        .unwrap()
+        .keys()
+        .all(|n| !n.ends_with(".tmp")));
+
+    // The catalog on disk already matches: the track advances without its bytes.
+    track["frozen"] = json!(true);
+    let mut l = w.league.lock().unwrap();
+    (l.track, l.catalog) = (Some(track), None);
+    drop(l);
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    assert!(track_file(&w).unwrap().contains("\nstate closed\n"));
+    assert_eq!(catalog_file(&w), Some(next));
+    assert!(w
+        .puts()
+        .iter()
+        .all(|p| p.body["files"].get(saves::CATALOG).is_none()));
+}
+
+#[test]
+fn hand_track_writes_the_catalog_first_and_keeps_the_pair_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = track(track_json(S1, BUILD, 1, 1).to_string().as_bytes()).unwrap();
+    // No bytes and no catalog on disk: nothing is written.
+    hand_track(dir.path(), &t, None).unwrap();
+    assert!(saves::list(dir.path()).unwrap().is_empty());
+    // The catalog cannot be written (a folder is in its way): the track is not.
+    fs::create_dir(dir.path().join(saves::CATALOG)).unwrap();
+    assert!(hand_track(dir.path(), &t, Some(CATALOG_JSON.as_bytes())).is_err());
+    assert!(!dir.path().join(saves::TRACK).exists());
+    fs::remove_dir(dir.path().join(saves::CATALOG)).unwrap();
+    hand_track(dir.path(), &t, Some(CATALOG_JSON.as_bytes())).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join(saves::TRACK)).unwrap(),
+        t.file()
+    );
 }

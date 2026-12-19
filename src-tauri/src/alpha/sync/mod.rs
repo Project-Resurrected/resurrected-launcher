@@ -224,6 +224,24 @@ pub struct Pulled {
     heads: Vec<(Mode, Snapshot)>,
     /// The confirmed challenge track, when the service gave one.
     track: Option<wire::Track>,
+    /// The track's pinned catalog bytes, verified, when the service gave them.
+    catalog: Option<Vec<u8>>,
+}
+
+/// Writes the game's catalog, then its track, into `dir`, each atomically.
+/// Without fresh `catalog` bytes the track is written only when the catalog
+/// already in `dir` is the track's; otherwise the last confirmed pair stays.
+fn hand_track(dir: &Path, track: &wire::Track, catalog: Option<&[u8]>) -> io::Result<()> {
+    match catalog {
+        Some(bytes) => saves::replace_file(dir, saves::CATALOG, bytes)?,
+        None => {
+            let on_disk = fs::read(dir.join(saves::CATALOG)).map(|b| sha256_hex(&b));
+            if on_disk.ok().as_deref() != Some(track.catalog.sha256.as_str()) {
+                return Ok(());
+            }
+        }
+    }
+    saves::replace_file(dir, saves::TRACK, track.file().as_bytes())
 }
 
 /// Re-checks the departure hint after the save set settled; `false` abandons.
@@ -1025,10 +1043,14 @@ impl AlphaSync {
         };
         // Unavailable: Play goes on and the profile keeps its last confirmed file.
         let track = self.challenges(account, account_id, build).ok();
+        let catalog = track
+            .as_ref()
+            .and_then(|t| Self::catalog(account, account_id, t));
         Ok(Pulled {
             profile,
             heads,
             track,
+            catalog,
         })
     }
 
@@ -1068,6 +1090,17 @@ impl AlphaSync {
         Ok(track)
     }
 
+    /// `GET /v1/alpha/challenges/catalog` as `me`, at most 256 KiB: the pinned
+    /// catalog's raw bytes, only when their SHA-256 is `track`'s.
+    fn catalog(account: &Account, me: &str, track: &wire::Track) -> Option<Vec<u8>> {
+        let path = "/v1/alpha/challenges/catalog";
+        let reply = account
+            .send_as(me, Method::Get, path, None, Limit::Catalog)
+            .ok()?;
+        (reply.status == 200 && sha256_hex(&reply.body) == track.catalog.sha256)
+            .then_some(reply.body)
+    }
+
     /// After a matching receipt: the confirmed track replaces the game's file,
     /// only while the save folder holds the upload's own profile. Any failure
     /// keeps the last confirmed file.
@@ -1081,7 +1114,8 @@ impl AlphaSync {
             return;
         }
         if let Ok(track) = self.challenges(account, &upload.account_id, &upload.build) {
-            let _ = saves::replace_file(&self.live, saves::TRACK, track.file().as_bytes());
+            let catalog = Self::catalog(account, &upload.account_id, &track);
+            let _ = hand_track(&self.live, &track, catalog.as_deref());
         }
     }
 
@@ -1092,7 +1126,9 @@ impl AlphaSync {
         let owner = self.owner().ok().and_then(|o| o.current);
         if let (Some(me), Some(cur)) = (signed_in, owner) {
             if cur.account_id != me {
-                let _ = fs::remove_file(self.live.join(saves::TRACK));
+                for name in [saves::TRACK, saves::CATALOG] {
+                    let _ = fs::remove_file(self.live.join(name));
+                }
             }
         }
     }
@@ -1205,7 +1241,7 @@ impl AlphaSync {
         }
         // The new track rides in the swap; without one the profile keeps its own.
         if let Some(track) = &pulled.track {
-            saves::replace_file(&staged, saves::TRACK, track.file().as_bytes())
+            hand_track(&staged, track, pulled.catalog.as_deref())
                 .map_err(|e| io_err("staging", e))?;
         }
         let files = saves::fingerprint(&staged).map_err(|e| io_err("staging", e))?;
