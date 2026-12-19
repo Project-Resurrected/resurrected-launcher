@@ -1,6 +1,5 @@
 """Check public launcher release inputs offline. Never print their values."""
 import argparse
-import ipaddress
 import os
 import re
 from pathlib import Path
@@ -13,22 +12,18 @@ def validate(url, season, require_alpha):
         return False
     if not url or not season:
         raise ValueError("Alpha requires both PROJECT_ACCOUNT_URL and PROJECT_ALPHA_SEASON")
-    match = re.fullmatch(r"https://([a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::([0-9]{1,5}))?", url)
-    if not match or (match[2] and not 1 <= int(match[2]) <= 65535):
-        raise ValueError("Expected an HTTPS origin without a path, credentials, query or fragment")
+    # Service::production uses catalog::check::https_host. Only the local
+    # TLS fixture allows ports and address literals. Require a bare origin.
+    match = re.fullmatch(r"https://([a-zA-Z0-9.-]+)", url)
+    if not match:
+        raise ValueError("Expected https://hostname without port, path, credentials, query or fragment")
     host = match[1]
-    if host.startswith("[") or re.fullmatch(r"[0-9.]+", host):
-        try:
-            address = ipaddress.ip_address(host.strip("[]"))
-        except ValueError:
-            raise ValueError("Invalid service address") from None
-        if not address.is_global or address.is_multicast:
-            raise ValueError("Expected a public service address")
-    elif (len(host) > 253 or "." not in host or host.lower().endswith(".localhost")
-          or not host.split(".")[-1].isalpha()
-          or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part)
-                 for part in host.split("."))):
+    if (len(host) > 253 or "." not in host or host.lower().endswith(".localhost")
+            or not host.split(".")[-1].isalpha()
+            or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part)
+                   for part in host.split("."))):
         raise ValueError("Expected a fully qualified service hostname")
+    # PD2R plugin/core-rules/alpha/challenge_facts.h, ValidSeason.
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", season):
         raise ValueError("Invalid PROJECT_ALPHA_SEASON")
     return True
