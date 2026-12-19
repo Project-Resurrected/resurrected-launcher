@@ -566,6 +566,128 @@ describe("the global Sign in", () => {
   });
 });
 
+describe("Season Challenges summary near Play (#379)", () => {
+  const summary = () => document.querySelector<HTMLElement>(".action-col > .challenges");
+  const challengeCalls = (a: FixtureApi) => a.calls.filter((c) => c.name === "getAlphaChallenges").length;
+  const DAY = 86_400_000;
+
+  it("signed in and eligible: completed out of the configured total and the next milestone, read-only, Alpha League only", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed" });
+    await toggle();
+    await waitFor(() => expect(challengeCalls(api)).toBe(1));
+    // Standard stays as before; choosing a mode calls nothing more.
+    expect(summary()).toBeNull();
+    await choose(user, "Alpha League");
+    const s = await waitFor(() => summary()!);
+    expect(s.textContent).toBe("Season Challenges · 5 of 12 objectives · next reward at 6");
+    expect(s.querySelectorAll("button, a, input")).toHaveLength(0);
+    expect(s.textContent).not.toMatch(/softcore|hardcore|claim|equip|ends/i);
+    // Above the action row, so Play's row keeps its shape (#364).
+    expect(s.nextElementSibling?.classList.contains("act")).toBe(true);
+    expect(challengeCalls(api)).toBe(1);
+    expect(await violations()).toEqual([]);
+    await choose(user, "Standard");
+    expect(summary()).toBeNull();
+  });
+
+  it("takes objective and milestone counts from the track, never a fixed size", async () => {
+    const { user } = mount({ account: "signed_in", league: "committed", challenges: "small" });
+    await choose(user, "Alpha League");
+    expect((await waitFor(() => summary()!)).textContent).toBe("Season Challenges · 3 of 7 objectives · next reward at 4");
+  });
+
+  it("announces the season end from 14 days before it, as an announcement, not a Save & Exit warning", async () => {
+    const { user } = mount({ account: "signed_in", league: "committed", challenges: "near_end" });
+    await choose(user, "Alpha League");
+    const s = await waitFor(() => summary()!);
+    const end = new Date(Date.now() + 5 * DAY).toLocaleDateString(undefined, { month: "long", day: "numeric" });
+    expect(s.querySelector(".challenges-end")?.textContent).toBe(
+      `This Alpha League season ends ${end} (in 5 days). Season Challenges become final then.`,
+    );
+    expect(s.textContent).toMatch(/5 of 12 objectives · next reward at 6/);
+    expect(s.textContent).not.toMatch(/save|exit|warning/i);
+    expect(s.closest(".notice")).toBeNull();
+  });
+
+  it("says nothing about an end more than 14 days away", async () => {
+    const { user } = mount({ account: "signed_in", league: "committed", challenges: "far_end" });
+    await choose(user, "Alpha League");
+    const s = await waitFor(() => summary()!);
+    expect(s.textContent).toBe("Season Challenges · 5 of 12 objectives · next reward at 6");
+  });
+
+  it.each(["ended", "frozen"] as const)("reads as final once the season is %s", async (challenges) => {
+    const { user } = mount({ account: "signed_in", league: "committed", challenges });
+    await choose(user, "Alpha League");
+    const s = await waitFor(() => summary()!);
+    expect(s.textContent).toBe("Season Challenges · final · 5 of 12 objectives");
+    expect(s.querySelector(".challenges-end")).toBeNull();
+  });
+
+  it.each([
+    ["signed out", { account: "signed_out", league: "committed" }],
+    ["not eligible", { account: "signed_in", access: "not_eligible", league: "committed" }],
+    ["another account's cache", { account: "signed_in", league: "committed", cache: "other" }],
+    ["an expired eligibility", { account: "signed_in", league: "committed", cache: "expired" }],
+    ["no Alpha in this build", { account: "signed_in", league: "unavailable" }],
+  ] as const)("%s: no summary and no request", async (_, fx) => {
+    const { api, user } = mount({ ...fx });
+    await choose(user, "Alpha League");
+    await screen.findByText(/^Alpha League · /);
+    expect(summary()).toBeNull();
+    expect(challengeCalls(api)).toBe(0);
+  });
+
+  it.each(["unavailable", "not_installed"] as const)("service %s: no summary", async (challenges) => {
+    const { api, user } = mount({ account: "signed_in", league: "committed", challenges });
+    await choose(user, "Alpha League");
+    await waitFor(() => expect(challengeCalls(api)).toBe(1));
+    await screen.findByText(/progress uploaded/);
+    expect(summary()).toBeNull();
+  });
+
+  it("an account switch never shows the earlier account's numbers, even from a late answer", async () => {
+    const fx: AccountFixture = { account: "signed_in", league: "committed" };
+    api = createFixtureApi("ready", { tick: 60_000, account: fx, signInMs: null });
+    const first = api.getAlphaChallenges();
+    let answer = () => {};
+    // The first account's request is still in flight when it signs out and another account signs in.
+    vi.spyOn(api, "getAlphaChallenges").mockImplementationOnce(() => new Promise((r) => (answer = () => r(first))));
+    const user = userEvent.setup();
+    render(
+      <ApiContext.Provider value={api}>
+        <ToastProvider>
+          <Shell product="pd2r" />
+        </ToastProvider>
+      </ApiContext.Provider>,
+    );
+    await choose(user, "Alpha League");
+    await waitFor(() => expect(api!.getAlphaChallenges).toHaveBeenCalledTimes(1));
+    await user.click(await screen.findByRole("button", { name: "Signed in" }));
+    await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
+    fx.accountId = "second-fixture-account";
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("menuitem", { name: "Sign in" }));
+    api.finishSignIn(true);
+    await screen.findByRole("button", { name: "Signed in" });
+    await act(async () => answer());
+    await screen.findByText(/^Alpha League · /);
+    expect(summary()).toBeNull();
+    // This PC's Alpha data is the first account's: the second one is never asked for it.
+    expect(api.getAlphaChallenges).toHaveBeenCalledTimes(1);
+  });
+
+  it("sign-out hides the numbers at once", async () => {
+    const { user } = mount({ account: "signed_in", league: "committed" });
+    await choose(user, "Alpha League");
+    await waitFor(() => expect(summary()?.textContent).toMatch(/5 of 12/));
+    await user.click(await screen.findByRole("button", { name: "Signed in" }));
+    await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
+    await screen.findByRole("button", { name: "Account" });
+    expect(summary()).toBeNull();
+  });
+});
+
 describe("axe-core (#328)", () => {
   it("the mode menu, standings, the sign-in notice and the sign-in wait have no violations", async () => {
     const { api, user } = mount({ account: "signed_out", league: "committed" });

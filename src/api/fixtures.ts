@@ -451,6 +451,9 @@ export interface AccountFixture {
   /** The Discord display name native reports once signed in (#375); read at each sign-in, so tests can switch accounts.
    *  `account=signed_in_named` / `signed_in_long` set a normal or 32-character one. */
   displayName?: string;
+  /** The account id native reports at each sign-in (tests: switch accounts, #379). This PC's Alpha data stays the
+   *  default fixture account's. */
+  accountId?: string;
   /** What the Alpha role check answers once signed in. Default "eligible". */
   access?: "eligible" | "not_eligible" | "unavailable";
   /** The #329 league status: "unavailable" (default, as live builds today) or the sync state. */
@@ -461,6 +464,10 @@ export interface AccountFixture {
    *  "none" (no active board), "old" (a previous season's board), "long" (a long season label) or "unknown"
    *  (a board while this build's season is not known). */
   board?: "rows" | "empty" | "none" | "old" | "long" | "unknown";
+  /** What `getAlphaChallenges` answers once signed in and eligible (#379): "active" (default, no season end), a season
+   *  ending in 5 ("near_end") or 15 days ("far_end"), "ended", "frozen", "small" (7 objectives, 3 milestones),
+   *  "unavailable" (service outage) or "not_installed" (no Alpha League install). */
+  challenges?: (typeof CHALLENGE_STATES)[number];
   /** Dev and tests: simulated first Alpha setup flow (#365). */
   alphaSetup?: "preparing" | "ready" | "error";
   /** Dev and tests: simulated direct Alpha update flow (#367). */
@@ -476,6 +483,7 @@ export const ACCESS_STATES = ["eligible", "not_eligible", "unavailable"] as cons
 export const LEAGUE_STATES = ["unavailable", "none", "pending", "committed", "kept_local"] as const;
 export const CACHE_STATES = ["own", "other", "expired"] as const;
 export const BOARD_STATES = ["rows", "empty", "none", "old", "long", "unknown"] as const;
+export const CHALLENGE_STATES = ["active", "near_end", "far_end", "ended", "frozen", "small", "unavailable", "not_installed"] as const;
 export const ALPHA_SETUP_STATES = ["preparing", "ready", "error"] as const;
 export const ALPHA_UPDATE_STATES = ["updating", "partial_error", "standard_error", "alpha_only"] as const;
 const FIXTURE_ACCOUNT = "fixture-account";
@@ -532,23 +540,27 @@ function leagueStatus({ league, cache, board }: AccountFixture, eligibleNow: boo
   };
 }
 
-/** Illustrative account-wide challenge track; every id and label is made up. */
-function challengeTrack(completed: number): AlphaChallenges {
+/** Illustrative account-wide challenge track (#378, #379); every id and label is made up. Dates are relative to now. */
+function challengeTrack(kind: (typeof CHALLENGE_STATES)[number]): AlphaChallenges {
+  const small = kind === "small";
+  const completed = small ? 3 : 5;
+  const day = 86_400_000;
+  const end = kind === "near_end" ? NOW + 5 * day : kind === "ended" ? NOW - day : kind === "far_end" ? NOW + 15 * day : null;
   return {
     season: FIXTURE_SEASON,
     build: "pd2r-alpha-fixture",
-    frozen: false,
-    end: null,
+    frozen: kind === "frozen",
+    end: end === null ? null : new Date(end).toISOString().replace(/\.\d{3}Z$/, "Z"),
     catalog: { revision: 1, sha256: "0".repeat(64) },
     completed,
-    objectives: Array.from({ length: 12 }, (_, i) => ({
+    objectives: Array.from({ length: small ? 7 : 12 }, (_, i) => ({
       id: `fixture-${i + 1}`,
       label: `Fixture objective ${i + 1}`,
       value: i < completed ? 1 : 0,
       target: 1,
       done: i < completed,
     })),
-    rewards: [3, 6, 9, 12].map((objectives, i) => ({
+    rewards: (small ? [2, 4, 7] : [3, 6, 9, 12]).map((objectives, i) => ({
       id: `fixture-milestone-${i + 1}`,
       label: `Fixture milestone ${i + 1}`,
       objectives,
@@ -584,8 +596,8 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
   if (acct.account?.startsWith("signed_in")) acct.displayName ??= FIXTURE_NAMES[acct.account];
   const signedIn = (): AccountStatus =>
     acct.displayName === undefined
-      ? { state: "signed_in", account_id: FIXTURE_ACCOUNT }
-      : { state: "signed_in", account_id: FIXTURE_ACCOUNT, display_name: acct.displayName };
+      ? { state: "signed_in", account_id: acct.accountId ?? FIXTURE_ACCOUNT }
+      : { state: "signed_in", account_id: acct.accountId ?? FIXTURE_ACCOUNT, display_name: acct.displayName };
   let account: AccountStatus = acct.account?.startsWith("signed_in")
     ? signedIn()
     : { state: (acct.account as "unavailable" | "signed_out" | undefined) ?? "signed_out" };
@@ -1053,7 +1065,10 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
       if (sessionLost) endSession();
       if (league().state === "unavailable") return refuse("account_unavailable", "Alpha League isn't available in this launcher build.");
       if (account.state !== "signed_in") return refuse("not_signed_in", "Sign in first.");
-      return Promise.resolve(challengeTrack(5));
+      if (acct.challenges === "not_installed") return refuse("product_not_installed", "Alpha League isn't installed.");
+      // Like the service: a refused role (403) or an outage reads as unavailable.
+      if (acct.challenges === "unavailable" || access !== "eligible") return refuse("account_unavailable", "The league service can't be reached.");
+      return Promise.resolve(challengeTrack(acct.challenges ?? "active"));
     },
     finishSignIn: (ok) => signingIn?.finish(ok),
     setAccess: (next) => {

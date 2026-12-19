@@ -32,7 +32,7 @@ import { Progress } from "./Progress";
 import { progressStats } from "./stats";
 import { PLAY_CHECK_MS, refreshCatalogWithin, type ProductData } from "./store";
 import { useAccount } from "../account/account";
-import { alphaLine, alphaProgressView, keepsLocal, LeaguePanel, MODE_NAME, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
+import { alphaLine, alphaProgressView, ChallengeSummary, keepsLocal, LeaguePanel, MODE_NAME, useAlphaChallenges, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
 
 export type Tab = "overview" | "notes";
 
@@ -283,6 +283,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   const signedIn = account.status?.state === "signed_in";
   const accountId = account.status?.state === "signed_in" ? account.status.account_id : null;
   const league = visibleLeague(nativeLeague, accountId);
+  const challenges = useAlphaChallenges(league, accountId);
   const alphaNeedsUpdate = alphaMode && (journey === "update" || (league?.state === "available" && league.update_available === true));
   // A sign-in prompt is stale once the player has signed in.
   const alphaBlock = alpha.block?.kind === "sign_in" && signedIn ? null : alpha.block;
@@ -1111,6 +1112,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   };
 
   const reading = tab === "notes";
+  const alphaNoticeShown = alphaMode ? alphaNotice() : null;
   const tabs = (
     <div
       className="tabs"
@@ -1175,7 +1177,11 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                 </Notice>
               )}
               {notice()}
-              {alphaMode && alphaNotice()}
+              {alphaNoticeShown}
+              {/* #379: in the quiet Alpha state only, so it never stacks on a notice above Play. */}
+              {alphaMode && !alphaNoticeShown && !alphaClosed && !alphaBlock && !alpha.setup.outcome && !alphaBusy && challenges && (
+                <ChallengeSummary track={challenges} />
+              )}
               <div className={`act${journey === "startup-failed" ? " act-failed" : ""}${lifts ? " lifts" : ""}`}>{actions(false)}</div>
             </div>
             {alphaOffered ? (

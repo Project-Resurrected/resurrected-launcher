@@ -4,6 +4,7 @@ import {
   ACCESS_STATES,
   ACCOUNT_STATES,
   ALPHA_SETUP_STATES,
+  CHALLENGE_STATES,
   ALPHA_UPDATE_STATES,
   createFixtureApi,
   DEFAULT_SCENE,
@@ -41,7 +42,7 @@ export function selectApi(search: string, dev: boolean, live = false): Selection
   const params = new URLSearchParams(search);
   // `&slow=<ms>` delays click-driven calls, to preview busy states (issue 138).
   const slow = dev ? Number(params.get("slow")) : 0;
-  // `&account=`, `&access=`, `&league=`, `&cache=` and `&board=` pick the fixture's account and Alpha League side (#328).
+  // `&account=`, `&access=`, `&league=`, `&cache=`, `&board=` and `&challenges=` pick the fixture's account and Alpha League side (#328, #379).
   const pick = <T extends string>(name: string, known: readonly T[]): T | undefined =>
     known.find((v) => v === params.get(name));
   const account: AccountFixture = {
@@ -50,6 +51,7 @@ export function selectApi(search: string, dev: boolean, live = false): Selection
     league: pick("league", LEAGUE_STATES),
     cache: pick("cache", CACHE_STATES),
     board: pick("board", BOARD_STATES),
+    challenges: pick("challenges", CHALLENGE_STATES),
     alphaSetup: pick("alpha_setup", ALPHA_SETUP_STATES),
     alphaUpdate: pick("alpha_update", ALPHA_UPDATE_STATES),
   };

@@ -7,6 +7,7 @@ import { subscribe } from "../api/subscribe";
 import {
   isLauncherError,
   type AccountStatus,
+  type AlphaChallenges,
   type AlphaLeagueStatus,
   type AlphaStanding,
   type AlphaSync,
@@ -420,6 +421,70 @@ export function alphaLine(league: AlphaLeagueStatus | null, signedIn: boolean): 
 /** Whether progress waits on this PC, so a lost role or outage can say it is kept. */
 export const keepsLocal = (league: AlphaLeagueStatus | null) =>
   league?.state === "available" && (league.sync.state === "pending" || league.sync.state === "kept_local");
+
+/** Whether the signed-in account holds this PC's Alpha data with a current eligibility (native clears it on expiry too). */
+const ownsEligibility = (league: AlphaLeagueStatus | null, accountId: string | null, now = Date.now()) =>
+  league?.state === "available" && accountId !== null && league.account_id === accountId && (league.eligible_until ?? 0) * 1000 > now;
+
+/**
+ * The signed-in account's confirmed Season Challenges track (#379), or null: signed out, another account's or no
+ * current eligibility, Alpha not installed, or the service unavailable. Read on eligibility and after each receipt,
+ * never by the Play mode; an answer for an earlier account never shows.
+ */
+export function useAlphaChallenges(league: AlphaLeagueStatus | null, accountId: string | null): AlphaChallenges | null {
+  const api = useApi();
+  const available = league?.state === "available" ? league : null;
+  const owner = ownsEligibility(league, accountId) ? accountId : null;
+  const receipt = available?.sync.state === "committed" ? available.sync.at : null;
+  const [got, setGot] = useState<{ owner: string; track: AlphaChallenges } | null>(null);
+  useEffect(() => {
+    if (!owner) return;
+    let live = true;
+    api.getAlphaChallenges().then(
+      (track) => live && setGot({ owner, track }),
+      () => live && setGot(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, owner, receipt]);
+  return owner !== null && got?.owner === owner ? got.track : null;
+}
+
+/** How long before a configured season end the launcher announces it (#379). */
+export const SEASON_END_NOTICE_DAYS = 14;
+const DAY_MS = 86_400_000;
+
+/** Where the track stands against its configured end, if any: final once frozen or past it. */
+function seasonEnd(track: AlphaChallenges, now = Date.now()) {
+  const end = track.end ? Date.parse(track.end) : NaN;
+  return { final: track.frozen || end <= now, days: Math.ceil((end - now) / DAY_MS), end: new Date(end) };
+}
+
+/**
+ * The small read-only Season Challenges summary above Play (#379): completed out of the catalog's objectives and the
+ * next milestone, then a season-end announcement from SEASON_END_NOTICE_DAYS before `end`. Final once frozen or ended.
+ * shortcut: the time is read at render, so the announcement appears on the next re-render after the window opens.
+ */
+export function ChallengeSummary({ track }: { track: AlphaChallenges }) {
+  const { final, days, end } = seasonEnd(track);
+  const next = track.rewards.find((r) => !r.unlocked);
+  const progress = `${track.completed} of ${track.objectives.length} objectives`;
+  return (
+    <div className="challenges">
+      <p>
+        <b>Season Challenges{final ? " · final" : ""}</b> · {progress}
+        {final ? "" : next ? ` · next reward at ${next.objectives}` : " · every reward unlocked"}
+      </p>
+      {!final && days <= SEASON_END_NOTICE_DAYS && (
+        <p className="challenges-end">
+          This Alpha League season ends {end.toLocaleDateString(undefined, { month: "long", day: "numeric" })} (in {days}{" "}
+          {days === 1 ? "day" : "days"}). Season Challenges become final then.
+        </p>
+      )}
+    </div>
+  );
+}
 
 function Row({ s }: { s: AlphaStanding }) {
   return (
