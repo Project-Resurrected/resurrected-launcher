@@ -30,13 +30,27 @@ const ACCESS_POLL: Duration = Duration::from_secs(120);
 const ACCOUNT_POLL: Duration = Duration::from_secs(5);
 
 pub(super) fn refused(r: Refusal) -> LauncherError {
+    if let Some(reason) = r.settings_reason() {
+        return LauncherError::new(
+            ErrorCode::AlphaLoaderSettings,
+            format!("{reason}: Alpha League refused: {r:?}"),
+        );
+    }
     let code = match &r {
         Refusal::GameBuildUnsupported(_) => ErrorCode::GameBuildUnsupported,
         Refusal::LoaderUnsupported(_) => ErrorCode::LoaderNotReady,
         Refusal::NotReady(_) => ErrorCode::ProductNotInstalled,
         Refusal::Io(_) => ErrorCode::Internal,
         Refusal::HeldExtensions(_) => ErrorCode::RecoveryRequired,
-        _ => ErrorCode::InventoryMismatch,
+        Refusal::NotAlphaRelease(_)
+        | Refusal::NotSameBuild(_)
+        | Refusal::GlobalExtensions(_)
+        | Refusal::UnapprovedFile(_)
+        | Refusal::MissingFile(_) => ErrorCode::InventoryMismatch,
+        Refusal::ConfigInvalid(_)
+        | Refusal::DebugEnabled(_)
+        | Refusal::ModExtensionsUnchecked(_)
+        | Refusal::ModConfigUnsafe(_) => ErrorCode::AlphaLoaderSettings,
     };
     LauncherError::new(code, format!("Alpha League refused: {r:?}"))
 }

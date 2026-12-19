@@ -93,14 +93,71 @@ function spaceText(message: string): string {
   return m ? `${formatBytes(Number(m[1]))} needed, ${formatBytes(Number(m[2]))} free. ` : "";
 }
 
+/** Safe player wording for `alpha_loader_settings` (#361), keyed only by Rust's fixed reason token. */
+const ALPHA_LOADER_SETTINGS_FALLBACK =
+  "Alpha League is blocked by a D2RLoader setting. Check D2RLoader Settings (or d2rloader/config/d2rloader.toml), then try Play again.";
+
+// UI tab, section, and toggle labels below are verified on pinned D2RLoader 1.4.0-beta
+// (`d2rloader.mpq` `data/local/lng/strings/d2rloader.json` and `D2RCore.dll`).
+// Settings with no 1.4.0-beta UI control (ask_before_mod_extensions, trusted_mods,
+// launch_arguments) keep concise file instructions.
+const ALPHA_LOADER_SETTING_COPY: Record<string, string> = {
+  enable_console:
+    "Alpha League can't start while Enable Developer Console is on. Start D2RLoader (or Standard), open the D2RLoader button on the main menu → General → Modding Tools, turn off Enable Developer Console, apply changes, close the game, and try Play again.",
+  launch_arguments_debug:
+    "Alpha League can't start while launch_arguments includes a debug option. Remove debug flags from it in d2rloader/config/d2rloader.toml, then try Play again.",
+  debug_enabled:
+    "Alpha League can't start while D2RLoader debug tools are on. Turn off Enable Developer Console in D2RLoader (General → Modding Tools), and remove any debug flag from launch_arguments in d2rloader/config/d2rloader.toml if present, then try Play again.",
+  allow_mod_extensions:
+    "Alpha League can't start while Allow mod extensions is off. Start D2RLoader (or Standard), open the D2RLoader button on the main menu → General → Advanced, turn on Allow mod extensions, apply changes, close the game, and try Play again.",
+  ask_before_mod_extensions:
+    "Alpha League can't start because ask_before_mod_extensions is turned off. Set ask_before_mod_extensions = true (or remove that line) under [d2rloader.advanced] in d2rloader/config/d2rloader.toml, then try Play again.",
+  trusted_mods:
+    "Alpha League can't start because trusted_mods includes a wildcard or an unexpected PD2RLeague entry. Remove wildcards (* or ?) and any PD2RLeague entry from it in d2rloader/config/d2rloader.toml, then try Play again.",
+  mod_extensions_unchecked:
+    "Alpha League can't start because a D2RLoader extension setting skips checks for Alpha League. Turn on Allow mod extensions in D2RLoader (General → Advanced), and review [d2rloader.advanced] in d2rloader/config/d2rloader.toml, then try Play again.",
+  config_ambiguous:
+    "Alpha League can't start because there is an extra d2rloader.toml in the D2R folder. Remove or rename that root file so only d2rloader/config/d2rloader.toml is used, then try Play again.",
+  config_missing:
+    "Alpha League can't start because d2rloader/config/d2rloader.toml is missing. Start D2RLoader once (or launch Standard) so it creates the file, then try Alpha League again.",
+  config_not_regular:
+    "Alpha League can't start because d2rloader/config/d2rloader.toml (or its folder) is a link or not a regular file. Replace it with a normal folder and file, then try Play again.",
+  config_changed:
+    "Alpha League couldn't finish checking d2rloader/config/d2rloader.toml because it changed during launch. Close anything editing it and try Play again.",
+  config_duplicate_key:
+    "Alpha League can't start because d2rloader/config/d2rloader.toml defines the same setting more than once. Remove the duplicate key, then try Play again.",
+  config_malformed:
+    "Alpha League can't start because d2rloader/config/d2rloader.toml isn't valid TOML. Fix or remove the syntax error, then try Play again.",
+  config_bad_type:
+    "Alpha League can't start because a setting in d2rloader/config/d2rloader.toml has the wrong value type. Fix the value type, then try Play again.",
+  launch_arguments_mod:
+    "Alpha League can't start because launch_arguments specifies a -mod option. Remove -mod from it in d2rloader/config/d2rloader.toml, then try Play again.",
+  launch_arguments_invalid:
+    "Alpha League can't start because launch_arguments has an invalid value. Set it to plain text (or a list of text values) in d2rloader/config/d2rloader.toml, then try Play again.",
+  trusted_mods_invalid:
+    "Alpha League can't start because trusted_mods couldn't be read safely. Set it to a list of mod names in d2rloader/config/d2rloader.toml, then try Play again.",
+  config_invalid:
+    "Alpha League can't start because d2rloader/config/d2rloader.toml is invalid or unreadable. Check it for errors, then try Play again.",
+  mod_config_unsafe:
+    "Alpha League can't start because its release loader config (mods/PD2RLeague/d2rloader/config/d2rloader.toml) contains a disallowed setting. Wait for an updated release or use Export diagnostics in Settings → Troubleshooting.",
+};
+
+function alphaLoaderSettingsText(message: string): string {
+  const m = /^([a-z_]+):/.exec(message);
+  return m && Object.hasOwn(ALPHA_LOADER_SETTING_COPY, m[1]) ? ALPHA_LOADER_SETTING_COPY[m[1]] : ALPHA_LOADER_SETTINGS_FALLBACK;
+}
+
 /** Player wording for any launcher error, by code. Rust's `message` is a diagnostic and is never
- *  shown (it carries paths and byte counts); insufficient_space only has its sizes read out of it.
+ *  shown (it carries paths and byte counts); insufficient_space only has its sizes read out of it,
+ *  and alpha_loader_settings only matches a fixed reason key against static copy.
  *  Every toast an error reaches uses this: operation outcomes, failed actions, tray requests, Settings. */
 export function operationFailureText(error: unknown, short: string): string {
   const e = isLauncherError(error) ? error : null;
   switch (e?.code) {
     case "access_denied":
       return `Windows blocked a change to the ${short} folder; close Explorer windows in it and try again.`;
+    case "alpha_loader_settings":
+      return alphaLoaderSettingsText(e.message);
     case "inventory_mismatch":
       return `The files in the ${short} folder aren't the ones the launcher installed. Choose Repair or Clean install… in the ⋯ menu.`;
     case "mandatory_setting_conflict":

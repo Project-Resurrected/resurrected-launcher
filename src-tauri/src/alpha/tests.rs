@@ -1221,3 +1221,113 @@ fn startup_rewrites_of_other_managed_files_refuse_alpha() {
         assert_eq!(i.preflight(), Err(Refusal::MissingFile(other.into())));
     }
 }
+
+#[test]
+fn settings_reason_classifies_loader_settings_separately_from_install_mismatches() {
+    for (refusal, want) in [
+        (
+            Refusal::DebugEnabled("enable_console".into()),
+            Some("enable_console"),
+        ),
+        (
+            Refusal::DebugEnabled("launch_arguments".into()),
+            Some("launch_arguments_debug"),
+        ),
+        (Refusal::DebugEnabled("other".into()), Some("debug_enabled")),
+        (
+            Refusal::ModExtensionsUnchecked("allow_mod_extensions".into()),
+            Some("allow_mod_extensions"),
+        ),
+        (
+            Refusal::ModExtensionsUnchecked("ask_before_mod_extensions".into()),
+            Some("ask_before_mod_extensions"),
+        ),
+        (
+            Refusal::ModExtensionsUnchecked("trusted_mods".into()),
+            Some("trusted_mods"),
+        ),
+        (
+            Refusal::ConfigInvalid(
+                "d2rloader.toml in the game folder makes the configuration ambiguous".into(),
+            ),
+            Some("config_ambiguous"),
+        ),
+        (
+            Refusal::ConfigInvalid(
+                "d2rloader/config/d2rloader.toml is missing; start D2RLoader once".into(),
+            ),
+            Some("config_missing"),
+        ),
+        (
+            Refusal::ConfigInvalid("d2rloader/config/d2rloader.toml is not a regular file".into()),
+            Some("config_not_regular"),
+        ),
+        (
+            Refusal::ConfigInvalid(
+                "d2rloader/config/d2rloader.toml changed while it was updated; try again".into(),
+            ),
+            Some("config_changed"),
+        ),
+        (
+            Refusal::ConfigInvalid("d2rloader.advanced.trusted_mods is set twice".into()),
+            Some("config_duplicate_key"),
+        ),
+        (
+            Refusal::ConfigInvalid(
+                "d2rloader/config/d2rloader.toml is not valid TOML: duplicate key `x`".into(),
+            ),
+            Some("config_duplicate_key"),
+        ),
+        (
+            Refusal::ConfigInvalid(
+                "d2rloader/config/d2rloader.toml is not valid TOML: unclosed array".into(),
+            ),
+            Some("config_malformed"),
+        ),
+        (
+            Refusal::ConfigInvalid(
+                "d2rloader.developer.enable_console must be true or false".into(),
+            ),
+            Some("config_bad_type"),
+        ),
+        (
+            Refusal::ConfigInvalid("launch_arguments names a mod".into()),
+            Some("launch_arguments_mod"),
+        ),
+        (
+            Refusal::ConfigInvalid("launch_arguments must be text".into()),
+            Some("launch_arguments_invalid"),
+        ),
+        (
+            Refusal::ConfigInvalid("trusted_mods must be a list".into()),
+            Some("trusted_mods_invalid"),
+        ),
+        (
+            Refusal::ConfigInvalid("something unexpected".into()),
+            Some("config_invalid"),
+        ),
+        (
+            Refusal::ModConfigUnsafe("d2rloader.developer".into()),
+            Some("mod_config_unsafe"),
+        ),
+        // Genuine install/release mismatches and other categories return None.
+        (
+            Refusal::MissingFile("d2rloader/patches/fix.json".into()),
+            None,
+        ),
+        (
+            Refusal::UnapprovedFile("d2rloader/plugins/x.dll".into()),
+            None,
+        ),
+        (Refusal::NotAlphaRelease("wrong folder".into()), None),
+        (Refusal::NotSameBuild("differs".into()), None),
+        (Refusal::NotReady("not installed".into()), None),
+        (Refusal::LoaderUnsupported("wrong build".into()), None),
+        (Refusal::GameBuildUnsupported("wrong stamp".into()), None),
+        (Refusal::HeldExtensions("collision".into()), None),
+        (Refusal::GlobalExtensions(vec!["x.dll".into()]), None),
+        (Refusal::Io("boom".into()), None),
+    ] {
+        assert_eq!(refusal.settings_reason(), want, "{refusal:?}");
+    }
+}

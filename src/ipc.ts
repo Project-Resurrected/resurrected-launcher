@@ -67,7 +67,8 @@ export type ErrorCode =
   | "launch_failed"
   | "account_unavailable"
   | "not_signed_in"
-  | "sign_in_refused";
+  | "sign_in_refused"
+  | "alpha_loader_settings";
 
 /**
  * Mirrors `contract::LauncherError`. Every command rejects with one, except a

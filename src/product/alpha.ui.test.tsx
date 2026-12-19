@@ -281,6 +281,47 @@ describe("Alpha League Play", () => {
     expect(screen.getByText(/Both are kept/)).toBeTruthy();
     expect(screen.getByText(/your progress is kept on this PC/)).toBeTruthy();
   });
+
+  it("#361: Loader settings refusals use verified UI steps or concise file steps without suggesting Repair or Clean install", async () => {
+    const cases: [string, RegExp, RegExp?][] = [
+      ["enable_console", /General → Modding Tools.*turn off Enable Developer Console/, /toml|enable_console =/i],
+      ["allow_mod_extensions", /General → Advanced.*turn on Allow mod extensions/, /toml|allow_mod_extensions =/i],
+      ["launch_arguments_debug", /launch_arguments includes a debug option/],
+      ["ask_before_mod_extensions", /ask_before_mod_extensions is turned off/],
+      ["trusted_mods", /trusted_mods includes a wildcard/],
+      ["config_malformed", /isn't valid TOML/],
+      ["config_missing", /d2rloader\/config\/d2rloader\.toml is missing/],
+    ];
+    for (const [reason, pattern, forbidden] of cases) {
+      const { api, user } = mount({ account: "signed_in", league: "committed" });
+      api.playAlpha = () =>
+        Promise.reject({
+          code: "alpha_loader_settings",
+          message: `${reason}: Alpha League refused: C:\\secret\\path`,
+        });
+      await choose(user, "Alpha League");
+      await user.click(await play());
+      const toast = await screen.findByText(pattern);
+      expect(toast.textContent).not.toMatch(/Repair|Clean install|aren't the ones|secret/i);
+      if (forbidden) expect(toast.textContent).not.toMatch(forbidden);
+      cleanup();
+      api.dispose();
+    }
+  });
+
+  it("#361: genuine install mismatch on Alpha Play still recommends Repair or Clean install", async () => {
+    const { api, user } = mount({ account: "signed_in", league: "committed" });
+    api.playAlpha = () =>
+      Promise.reject({
+        code: "inventory_mismatch",
+        message: 'Alpha League refused: MissingFile("d2rloader/patches/fix.json")',
+      });
+    await choose(user, "Alpha League");
+    await user.click(await play());
+    const toast = await screen.findByText(/aren't the ones the launcher installed/);
+    expect(toast.textContent).toMatch(/Repair or Clean install/);
+    expect(toast.textContent).not.toContain("MissingFile");
+  });
 });
 
 describe("who sees Alpha League data", () => {

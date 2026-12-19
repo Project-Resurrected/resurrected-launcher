@@ -67,6 +67,8 @@ pub enum ErrorCode {
     NotSignedIn,
     /// The account service refused the sign-in or request (#327).
     SignInRefused,
+    /// A D2RLoader setting or configuration file prevents Alpha League from starting (#361).
+    AlphaLoaderSettings,
 }
 
 /// Error with a stable [`ErrorCode`] and a diagnostic message.
