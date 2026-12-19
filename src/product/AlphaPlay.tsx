@@ -406,15 +406,14 @@ export function visibleLeague(league: AlphaLeagueStatus | null, accountId: strin
   return own ? league : { ...league, sync: { state: "none" } };
 }
 
-/** The status line beside Play in Alpha League. */
-export function alphaLine(league: AlphaLeagueStatus | null, signedIn: boolean): { dot: "ok" | "warn" | "idle"; text: string } {
+/** Actionable Alpha League status beside Play, or null to show Standard's ready/version line (#384). */
+export function alphaLine(league: AlphaLeagueStatus | null, signedIn: boolean): { dot: "ok" | "warn" | "idle"; text: string } | null {
   if (!league || league.state === "unavailable") return { dot: "idle", text: "Alpha League · not available in this launcher build yet" };
   const sync: AlphaSync = league.sync;
   if (sync.state === "pending") return { dot: "warn", text: "Alpha League · progress saved on this PC · uploads automatically" };
   if (sync.state === "kept_local") return { dot: "warn", text: "Alpha League · your progress is kept on this PC" };
   if (!signedIn) return { dot: "idle", text: "Alpha League · sign in to play" };
-  if (sync.state === "committed") return { dot: "ok", text: `Alpha League · progress uploaded ${startedAgo(sync.at)}` };
-  return { dot: "ok", text: "Alpha League · invite only" };
+  return null;
 }
 
 /** Whether progress waits on this PC, so a lost role or outage can say it is kept. */

@@ -156,16 +156,14 @@ describe("the Play mode", () => {
     expect(accountCalls(api)).toEqual([]);
   });
 
-  it("#347: Alpha League alone shows the plugin approval hint under Play, inline, with D2RLoader's button names", async () => {
+  it("#347, #384: Alpha League alone shows the shortened plugin approval hint under Play and Update, inline, with D2RLoader's button names", async () => {
     const { api, user } = mount({ account: "signed_in", league: "committed" });
     const hint = () => document.querySelector(".alpha-hint");
     await toggle();
     expect(hint()).toBeNull();
     await choose(user, "Alpha League");
     const h = hint()!;
-    expect(h.textContent).toBe(
-      "First launch or update? If D2RLoader asks for plugin approval, select Allow. Avoid Always allow this mod.",
-    );
+    expect(h.textContent).toBe("If prompted, choose Allow, not Always allow this mod.");
     expect([...h.querySelectorAll("b")].map((b) => b.textContent)).toEqual(["Allow", "Always allow this mod"]);
     // Inline in the action row after Play and its status line: no dialog, no notice, nothing launched.
     const act = h.parentElement!;
@@ -184,6 +182,31 @@ describe("the Play mode", () => {
     await user.click(await screen.findByRole("tab", { name: "Overview" }));
     await choose(user, "Standard");
     expect(hint()).toBeNull();
+  });
+
+  it("#384: Alpha League update state shows the same shortened plugin approval hint", async () => {
+    const { user } = mount({ account: "signed_in", league: "committed" }, "update");
+    await toggle();
+    expect(document.querySelector(".alpha-hint")).toBeNull();
+    await choose(user, "Alpha League");
+    const h = document.querySelector(".alpha-hint")!;
+    expect(h.textContent).toBe("If prompted, choose Allow, not Always allow this mod.");
+    expect([...h.querySelectorAll("b")].map((b) => b.textContent)).toEqual(["Allow", "Always allow this mod"]);
+  });
+
+  it("#384: Alpha League uses the installed/active release version dynamically (matching Standard) and keeps offline wording", async () => {
+    const { user } = mount({ account: "signed_in", league: "committed" }, "offline");
+    const standardLine = await screen.findByText(/^Offline · alpha 0\.4\.1/);
+    const standardText = standardLine.textContent;
+    const standardDot = standardLine.querySelector(".dot")?.className;
+    expect(standardText).toBe("Offline · alpha 0.4.1 verified · can't check for updates");
+    expect(standardText).not.toContain("pd2r-0.4.1-alpha");
+
+    await choose(user, "Alpha League");
+    expect(screen.queryByText(/progress uploaded/)).toBeNull();
+    const alphaOffline = screen.getByText(/^Offline · /);
+    expect(alphaOffline.textContent).toBe(standardText);
+    expect(alphaOffline.querySelector(".dot")?.className).toBe(standardDot);
   });
 
   it("#364: Standard and Alpha League, hint or notice, Ready or Update, share one fixed Play row", async () => {
@@ -275,10 +298,19 @@ describe("Alpha League Play", () => {
     expect(accountCalls(api)).toEqual(["signIn"]);
   });
 
-  it("eligible: checks the role and launches Alpha, with Softcore and Hardcore standings and fallen characters", async () => {
+  it("eligible: hides committed upload status, reuses Standard's ready/patch line, and launches Alpha with standings", async () => {
     const { api, user } = mount({ account: "signed_in", league: "committed" });
+    const standardLine = await screen.findByText("Ready · alpha 0.4.2 (latest)");
+    const standardText = standardLine.textContent;
+    const standardDot = standardLine.querySelector(".dot")?.className;
+    expect(standardText).not.toContain("pd2r-0.4.2-alpha");
+
     await choose(user, "Alpha League");
-    expect(screen.getByText(/Alpha League · progress uploaded/)).toBeTruthy();
+    expect(screen.queryByText(/progress uploaded/)).toBeNull();
+    const alphaReady = screen.getByText(/^Ready · /);
+    expect(alphaReady.textContent).toBe(standardText);
+    expect(alphaReady.className).toBe("ready-line");
+    expect(alphaReady.querySelector(".dot")?.className).toBe(standardDot);
     const standings = panel();
     expect(within(standings).getByText(/Provisional · not official/)).toBeTruthy();
     expect(within(standings).queryByText("Fallen")).toBeNull();
@@ -402,7 +434,8 @@ describe("who sees Alpha League data", () => {
     await choose(user, "Alpha League");
     sameBoard();
     expect(screen.queryByText(/progress saved on this PC/)).toBeNull();
-    expect(screen.getByText(/Alpha League · invite only/)).toBeTruthy();
+    expect(screen.queryByText(/progress uploaded/)).toBeNull();
+    expect(screen.getByText("Ready · alpha 0.4.2 (latest)")).toBeTruthy();
   });
 
   it("an expired eligibility keeps the board and the owner's pending notice", async () => {
