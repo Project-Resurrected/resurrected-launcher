@@ -36,11 +36,19 @@ export type AlphaOutcome =
 export interface AlphaSetupState {
   active: boolean;
   samples: Sample[];
+  /** True once a setup phase (other than `launching`) or setup outcome arrived for this play. */
+  sawSetup: boolean;
   setupSucceeded: boolean;
   outcome: AlphaOutcome | null;
 }
 
-const INITIAL_SETUP: AlphaSetupState = { active: false, samples: [], setupSucceeded: false, outcome: null };
+const INITIAL_SETUP: AlphaSetupState = {
+  active: false,
+  samples: [],
+  sawSetup: false,
+  setupSucceeded: false,
+  outcome: null,
+};
 
 class AlphaSetupStore {
   private state: AlphaSetupState = INITIAL_SETUP;
@@ -55,22 +63,25 @@ class AlphaSetupStore {
     this.listeners.forEach((l) => l());
   }
   start() {
-    this.set({ active: true, samples: [], setupSucceeded: false, outcome: null });
+    this.set({ active: true, samples: [], sawSetup: false, setupSucceeded: false, outcome: null });
   }
   progress(event: ProgressEvent) {
+    if (!this.state.active) return;
     const kept = this.state.samples.filter((s) => s.event.kind === event.kind).slice(-30);
     this.set({
       ...this.state,
-      active: true,
+      sawSetup: this.state.sawSetup || event.phase !== "launching",
       samples: [...kept, { at: Date.now(), event }],
     });
   }
-  markSetupSucceeded() {
-    if (!this.state.active || this.state.setupSucceeded) return;
-    this.set({ ...this.state, setupSucceeded: true });
+  markSetupOutcome(succeeded: boolean) {
+    if (!this.state.active) return;
+    const nextSucceeded = this.state.setupSucceeded || succeeded;
+    if (this.state.sawSetup && this.state.setupSucceeded === nextSucceeded) return;
+    this.set({ ...this.state, sawSetup: true, setupSucceeded: nextSucceeded });
   }
   finish(outcome: AlphaOutcome | null) {
-    this.set({ active: false, samples: [], setupSucceeded: false, outcome });
+    this.set({ active: false, samples: [], sawSetup: false, setupSucceeded: false, outcome });
   }
   clearOutcome() {
     if (!this.state.outcome) return;
@@ -241,7 +252,7 @@ export function useAlphaPlay(
       }),
       api.onOutcome((outcome) => {
         if (outcome.product_id !== ALPHA_PRODUCT_ID) return;
-        if (outcome.status === "succeeded") store.markSetupSucceeded();
+        store.markSetupOutcome(outcome.status === "succeeded");
       }),
     );
     return sub.stop;
@@ -271,7 +282,7 @@ export function useAlphaPlay(
       store.finish(null);
       await onLaunched().catch(fail);
     } catch (e) {
-      const setupSucceeded = store.get().setupSucceeded;
+      const { setupSucceeded, sawSetup } = store.get();
       const code = isLauncherError(e) ? e.code : null;
       if (code === "not_signed_in") {
         store.finish(setupSucceeded ? { kind: "ready", detail: "Alpha League is set up. Sign in, then choose Play to launch it." } : null);
@@ -289,8 +300,11 @@ export function useAlphaPlay(
             ? "Diablo II: Resurrected wasn't opened in this attempt."
             : `Diablo II: Resurrected didn't open: ${operationFailureText(e, "Alpha League")}`;
         store.finish({ kind: "ready", detail });
-      } else {
+      } else if (sawSetup) {
         store.finish({ kind: "error", text: operationFailureText(e, "Alpha League") });
+      } else {
+        store.finish(null);
+        fail(e);
       }
     }
   }, [api, league, onLaunched, fail, refreshAccount, store]);
