@@ -127,7 +127,8 @@ describe("Settings (#272)", () => {
     const { user } = mount("ready", (a) => {
       a.scene.state.running = "update";
     });
-    await user.click(await screen.findByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
     const change = await screen.findByRole("button", { name: "Change…" });
     expect((change as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("Wait for the update to finish")).toBeTruthy();

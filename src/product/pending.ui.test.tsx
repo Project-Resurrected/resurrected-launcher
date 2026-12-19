@@ -53,6 +53,11 @@ const busy = (b: HTMLElement) => b.getAttribute("aria-busy") === "true";
 const blocked = (b: HTMLElement) => b.getAttribute("aria-disabled") === "true";
 const loaded = () => screen.findByRole("tablist");
 
+async function openSettings(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: /^(Account|fixture-account)/ }));
+  await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
+}
+
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
@@ -332,7 +337,7 @@ describe("Settings folder buttons (issue 138)", () => {
   it("an open-folder button is busy until File Explorer answers, and opens once", async () => {
     const { api, user } = mount("ready");
     await loaded();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await openSettings(user);
     await user.click(screen.getByRole("tab", { name: "Folders and plugins" }));
     const open = hold(api, "openFolder");
     const region = within(screen.getByRole("tabpanel")).getByRole("region", { name: "PD2R" });
@@ -498,7 +503,7 @@ describe("self-update requests (issue 138)", () => {
       sent++;
       return Promise.resolve();
     };
-    await user.click(screen.getByRole("button", { name: /^Settings/ }));
+    await openSettings(user);
     await user.click(screen.getByRole("tab", { name: "Launcher" }));
     const download = await within(screen.getByRole("tabpanel")).findByRole("button", { name: "Download" });
     await user.click(download);
@@ -515,7 +520,7 @@ describe("self-update requests (issue 138)", () => {
   it("a failed Download frees the button and says why", async () => {
     const { su, user } = mountSelfUpdate("available");
     su.download = () => Promise.reject(new Error("offline"));
-    await user.click(screen.getByRole("button", { name: /^Settings/ }));
+    await openSettings(user);
     await user.click(screen.getByRole("tab", { name: "Launcher" }));
     const download = await within(screen.getByRole("tabpanel")).findByRole("button", { name: "Download" });
     await user.click(download);
@@ -531,7 +536,7 @@ describe("self-update requests (issue 138)", () => {
       sent++;
       return Promise.resolve();
     };
-    await user.click(screen.getByRole("button", { name: /^Settings/ }));
+    await openSettings(user);
     await user.click(screen.getByRole("tab", { name: "Launcher" }));
     const restart = await within(screen.getByRole("tabpanel")).findByRole("button", { name: "Restart to update" });
     await user.click(restart);
@@ -549,7 +554,7 @@ describe("pending across pages and the Manage menu (issue 138)", () => {
     await screen.findByText(/free space needed/);
     const start = hold(api, "startOperation");
     await user.click(screen.getByRole("button", { name: "Install" }));
-    await user.click(screen.getByRole("button", { name: /^Settings/ }));
+    await openSettings(user);
     await user.click(screen.getByRole("button", { name: "Project Diablo 2: Resurrected" }));
     const install = await screen.findByRole("button", { name: "Install" });
     expect(busy(install)).toBe(true);
