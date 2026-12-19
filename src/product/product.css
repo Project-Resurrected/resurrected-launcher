@@ -182,8 +182,9 @@
   min-height: 60px;
 }
 
-/* With a secondary button beside it, the primary narrows so the row fits at 1024. */
-.act:has(> .btn.ghost) .btn.primary {
+/* With a secondary button beside it, the primary narrows so the row fits at 1024. Not under the mode
+   selector (#364): Standard's Update keeps Alpha League's width there. */
+.act:has(> .btn.ghost) > .btn.primary {
   min-width: 200px;
 }
 
@@ -221,9 +222,22 @@
   color: var(--muted);
 }
 
-/* Its row comes partly out of the bottom margin, so Alpha notices above Play stay clear of the copy at 1024x640. */
-.bottom:has(.alpha-hint) {
+/* #364: with Play modes, the action row keeps one size in Standard and Alpha League, hint or not, so switching
+   never moves Play, the selector or the news column. It reserves Play, a gap, then two hint lines (the hint
+   wraps at 1280x720); its room comes partly out of the bottom margin, so Alpha notices above Play stay clear
+   of the copy at 1024x640. Only when a row needs more (at 1024x640) does it grow upward instead of clipping. */
+.bottom.alpha {
   bottom: 16px;
+}
+
+.action-col .act:has(> .play-stack) {
+  padding-top: 46px;
+  min-height: 144px;
+  align-content: flex-start;
+}
+
+.action-col .play-stack > .menu-wrap {
+  bottom: calc(100% + 12px);
 }
 
 .alpha-hint b {
@@ -234,10 +248,6 @@
 
 .act .play-stack > .btn.primary {
   min-width: 220px;
-}
-
-.act:has(> .btn.ghost) .play-stack > .btn.primary {
-  min-width: 200px;
 }
 
 .btn.wide.mode-select {

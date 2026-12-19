@@ -1157,7 +1157,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
         <Ghosted key="overview" className={`tabpanel${switched ? " enter-overview" : ""}`} role="tabpanel" id={ids.overview} aria-labelledby={`${ids.overview}-tab`}>
           <HeroArt product={product} />
           <HeroCopy product={product} />
-          <div className="bottom">
+          <div className={alphaOffered ? "bottom alpha" : "bottom"}>
             <div className="action-col">
               {backups.length > 0 && (
                 <Notice>
