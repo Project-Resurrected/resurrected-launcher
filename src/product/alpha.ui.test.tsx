@@ -178,13 +178,61 @@ describe("the Play mode", () => {
     // Its own full-width row under Play, quiet; not repeated in the compact Patch Notes row.
     const css = readFileSync("src/product/product.css", "utf8");
     expect(css).toMatch(/\.act > \.alpha-hint \{\s*flex: 1 0 100%;\s*margin: -6px 0 0;\s*font-size: 12px;[^}]*color: var\(--muted\);/);
-    expect(css).toMatch(/\.bottom:has\(\.alpha-hint\) \{\s*bottom: 16px;/);
     await user.click(await screen.findByRole("tab", { name: "Patch Notes" }));
     await toggle();
     expect(hint()).toBeNull();
     await user.click(await screen.findByRole("tab", { name: "Overview" }));
     await choose(user, "Standard");
     expect(hint()).toBeNull();
+  });
+
+  it("#364: Standard and Alpha League, hint or notice, Ready or Update, share one fixed Play row", async () => {
+    const { user } = mount({ account: "signed_out", league: "committed" });
+    // The row's size and the bottom margin never depend on the mode or the hint (jsdom has no layout: check the hooks).
+    const shape = () => {
+      const stack = document.querySelector(".action-col .act > .play-stack")!;
+      const act = stack.parentElement!;
+      return {
+        bottom: act.closest(".bottom")!.className,
+        stack: stack.firstElementChild!.className.includes("menu-wrap"),
+        primary: stack.querySelector(":scope > .btn.primary")!.textContent,
+        hint: !!act.querySelector(":scope > .alpha-hint"),
+      };
+    };
+    await toggle();
+    expect(shape()).toEqual({ bottom: "bottom alpha", stack: true, primary: "Play", hint: false });
+    await choose(user, "Alpha League");
+    expect(shape()).toEqual({ bottom: "bottom alpha", stack: true, primary: "Play", hint: true });
+    await user.click(await play());
+    await screen.findByText(/Alpha League needs a Project account/);
+    expect(shape()).toEqual({ bottom: "bottom alpha", stack: true, primary: "Play", hint: false });
+    const css = readFileSync("src/product/product.css", "utf8");
+    expect(css).toMatch(/\.bottom\.alpha \{\s*bottom: 16px;\s*\}/);
+    expect(css).not.toMatch(/\.bottom:has\(\.alpha-hint\)/);
+    // Room for Play plus two hint lines, whatever is shown; 12px between the selector and Play.
+    expect(css).toMatch(/\.action-col \.act:has\(> \.play-stack\) \{\s*padding-top: 46px;\s*min-height: 144px;\s*align-content: flex-start;/);
+    expect(css).toMatch(/\.action-col \.play-stack > \.menu-wrap \{\s*bottom: calc\(100% \+ 12px\);/);
+    // Narrower windows reserve the wrapped status line, hint or ⋯ row; short ones keep the hero copy clear of notices.
+    expect(css).toMatch(/@media \(max-width: 1279px\) \{\s*\.action-col \.act:has\(> \.play-stack\) \{\s*min-height: 178px;/);
+    expect(css).toMatch(/@media \(max-width: 1279px\) and \(max-height: 760px\) \{\s*\.tabpanel:has\(\.bottom\.alpha\) \.copy \{\s*top: 170px;\s*translate: none;\s*\}\s*\.tabpanel:has\(\.bottom\.alpha\) \.copy \.description \{\s*display: none;/);
+    // Standard's ghost Play x.y no longer narrows Update under the selector.
+    expect(css).toMatch(/\.act:has\(> \.btn\.ghost\) > \.btn\.primary \{\s*min-width: 200px;/);
+    expect(css).not.toMatch(/\.act:has\(> \.btn\.ghost\) \.play-stack > \.btn\.primary/);
+  });
+
+  it("#364: Update keeps the same row in Standard and Alpha League", async () => {
+    mount({ account: "signed_in", league: "committed" }, "update");
+    const update = async () => (await screen.findAllByRole("button", { name: "Update" })).find((b) => b.closest(".action-col"))!;
+    expect((await update()).parentElement!.classList.contains("play-stack")).toBe(true);
+    expect(document.querySelector(".bottom")!.className).toBe("bottom alpha");
+    expect(document.querySelector(".action-col .act > .btn.ghost")?.textContent).toMatch(/^Play /);
+  });
+
+  it("#364: without the account service the page keeps its old bottom margin and no Play row", async () => {
+    mount({ account: "unavailable" });
+    await play();
+    expect(document.querySelector(".bottom")!.className).toBe("bottom");
+    expect(document.querySelector(".play-stack")).toBeNull();
   });
 
   it("Standard plays account-free, whatever the account says", async () => {
