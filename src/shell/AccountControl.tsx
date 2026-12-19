@@ -55,7 +55,7 @@ const ITEM = "[role=menuitem]";
 // Mirrors native `shown_name` (#375): bidi, line-break and control characters disqualify a name;
 // invisible or filler characters alone leave nothing to show.
 const BANNED = /[\p{Cc}\u200E\u200F\u2028-\u202E\u2066-\u2069]/u;
-const INVISIBLE = /^[\s\u00AD\u034F\u115F\u1160\u180E\u200B-\u200D\u2060-\u2064\u2800\u3164\uFEFF\uFFA0]*$/u;
+const INVISIBLE = /^(?:[\s\u00AD\u115F\u1160\u180E\u200B-\u200D\u2060-\u2064\u2800\u3164\uFEFF\uFFA0]|\u034F)*$/u;
 
 /** The signed-in label: the account's display name when usable, else "Signed in". Never `account_id`. */
 export function signedInLabel(status: { account_id: string; display_name?: string }): string {
