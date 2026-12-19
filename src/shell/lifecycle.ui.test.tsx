@@ -144,7 +144,8 @@ describe("tray requests", () => {
     const { api, user } = mount("blocked");
     await loaded();
     await user.click(screen.getByRole("tab", { name: "Patch Notes" }));
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("menuitem", { name: "Settings" }));
     const error: LauncherError = { code: "game_build_unsupported", message: "D2R build 3.3.1 isn't supported." };
     await act(async () => api.emitTrayRequest({ action: "show_what_happened", product_id: "pd2r", error }));
     expect((await screen.findByRole("tab", { name: "Overview" })).getAttribute("aria-selected")).toBe("true");
@@ -260,7 +261,8 @@ describe("outcome report", () => {
   it("keeps clean-install backup locations that arrive while the product page isn't shown", async () => {
     const { api, user } = mount("ready");
     await loaded();
-    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(await screen.findByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("menuitem", { name: "Settings" }));
     const backup = String.raw`C:\Games\D2R\mods\pd2r.backup-2`;
     await act(async () =>
       api.emitOutcome({

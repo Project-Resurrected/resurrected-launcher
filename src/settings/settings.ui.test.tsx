@@ -22,7 +22,8 @@ async function openSettings(key: string, prepare?: (api: FixtureApi) => void, re
       </ToastProvider>
     </ApiContext.Provider>,
   );
-  await user.click(screen.getByRole("button", { name: "Settings" }));
+  await user.click(await screen.findByRole("button", { name: "Account" }));
+  await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
   // Product state has loaded once the location row shows a store or the "not found" hint.
   await screen.findByText(ready);
   return { api, user };
