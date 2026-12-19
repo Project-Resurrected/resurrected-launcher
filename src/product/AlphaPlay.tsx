@@ -446,15 +446,13 @@ export function LeaguePanel({ league }: { league: AlphaLeagueStatus | null }) {
   const pub = available?.public_standings ?? null;
   // Only a board of this build's own, known season: an unknown season never shows any rows.
   const board = pub && available?.season && pub.season === available.season ? pub : null;
-  const season = board?.season ?? available?.season ?? null;
   const rows = board?.[ladder] ?? [];
   const title = useId();
   return (
     <section className="standings" aria-labelledby={title}>
       <div className="standings-head">
-        <h2 id={title} title={season ? `Alpha League · ${season}` : undefined}>
-          Alpha League{season && <span className="standings-season"> · {season}</span>}
-        </h2>
+        {/* The season id stays internal: it only selects the board. */}
+        <h2 id={title}>Alpha League</h2>
         {board && (
           <div role="tablist" aria-label="Ladder" className="standings-tabs" onKeyDown={arrowKeys("[role=tab]", "horizontal", true)}>
             {(["softcore", "hardcore"] as const).map((l) => (

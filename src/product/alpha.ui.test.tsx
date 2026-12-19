@@ -428,7 +428,8 @@ describe("who sees Alpha League data", () => {
     const { api, user } = mount({ account: "signed_out", league: "committed" });
     await waitFor(() => expect(standings()).toBeTruthy());
     expect((await toggle()).getAttribute("aria-label")).toBe("Play mode: Standard");
-    expect(within(panel()).getByRole("heading").textContent).toBe(`Alpha League · ${FIXTURE_SEASON}`);
+    expect(within(panel()).getByRole("heading").textContent).toBe("Alpha League");
+    expect(panel().innerHTML).not.toContain(FIXTURE_SEASON);
     const side = panel().closest(".side")!;
     const news = await waitFor(() => side.querySelector<HTMLElement>(".feed-item")!);
     // News first, then the league.
@@ -475,18 +476,23 @@ describe("who sees Alpha League data", () => {
       expect(await within(await screen.findByRole("region", { name: /^Alpha League/ })).findByText(text)).toBeTruthy();
       expect(standings()).toBeNull();
       if (fixture.board !== "empty") expect(within(panel()).queryByRole("tab")).toBeNull();
-      expect(panel().textContent).not.toMatch(/sign in|invite|alpha-0|fixture-account/i);
+      expect(panel().textContent).not.toMatch(/sign in|invite|alpha-\d|fixture-account/i);
+      expect(within(panel()).getByRole("heading").textContent).toBe("Alpha League");
       expect(accountCalls(api)).toEqual([]);
       cleanup();
       api.dispose();
     }
   });
 
-  it("a long season label stays one ellipsized line with its full name as the title", async () => {
+  it("the season id never shows, in text or on hover, even a long one", async () => {
     mount({ account: "signed_out", league: "committed", board: "long" });
     await waitFor(() => expect(standings()).toBeTruthy());
     const h = within(panel()).getByRole("heading");
-    expect(h.getAttribute("title")).toBe(`Alpha League · ${FIXTURE_LONG_SEASON}`);
+    expect(h.textContent).toBe("Alpha League");
+    expect(h.hasAttribute("title")).toBe(false);
+    expect(panel().innerHTML).not.toContain(FIXTURE_LONG_SEASON);
+    expect(panel().innerHTML).not.toContain(FIXTURE_SEASON);
+    expect(panel().querySelector("[title]")).toBeNull();
     const css = readFileSync("src/product/product.css", "utf8");
     expect(css).toMatch(/\.standings-head h2 \{\s*max-width: 100%;\s*overflow: hidden;\s*text-overflow: ellipsis;\s*white-space: nowrap;/);
   });
