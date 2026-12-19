@@ -209,6 +209,7 @@ struct Cache {
     season: Option<String>,
     build: Option<String>,
     frozen: bool,
+    compatible_upload_builds: Vec<String>,
 }
 
 impl Cache {
@@ -589,6 +590,8 @@ impl AlphaSync {
             c.season.clone_from(&access.season);
             c.build.clone_from(&access.build);
             c.frozen = access.frozen != Some(false);
+            c.compatible_upload_builds
+                .clone_from(&access.compatible_upload_builds);
         });
     }
 
@@ -613,6 +616,7 @@ impl AlphaSync {
                 build: None,
                 frozen: None,
                 modes: None,
+                compatible_upload_builds: Vec::new(),
             }),
             _ => None,
         };
@@ -808,13 +812,21 @@ impl AlphaSync {
                 .and_then(|a| a.season.zip(a.build)),
         };
         match scope {
-            Some((season, build)) => self.flush_in(account, &me, &season, &build),
+            Some((season, build)) => self.flush_in(account, &me, &season, &build, false),
             None => true,
         }
     }
 
-    /// [`flush`](AlphaSync::flush) of `me`'s uploads for exactly `season` and `build`.
-    fn flush_in(&self, account: &Account, me: &str, season: &str, build: &str) -> bool {
+    /// Only an explicit launch/update may drain compatible older uploads.
+    /// Compatibility never grants permission to play an earlier build.
+    fn flush_in(
+        &self,
+        account: &Account,
+        me: &str,
+        season: &str,
+        build: &str,
+        drain: bool,
+    ) -> bool {
         let _g = self.guard();
         let scope = (season.to_owned(), build.to_owned());
         let mut changed = false;
@@ -822,14 +834,27 @@ impl AlphaSync {
         let pending = loop {
             let (mut pending, mut resolved) = (false, false);
             for mut upload in self.uploads() {
-                if upload.account_id != me || !self.in_scope(&upload, Some(&scope)) {
+                if upload.account_id != me || upload.season != season {
+                    continue;
+                }
+                let prior = !self.in_scope(&upload, Some(&scope));
+                if prior
+                    && !(drain && {
+                        let c = self.cache();
+                        c.current(me)
+                            && !c.frozen
+                            && c.season.as_deref() == Some(season)
+                            && c.build.as_deref() == Some(build)
+                            && c.compatible_upload_builds.contains(&upload.build)
+                    })
+                {
                     continue;
                 }
                 if upload.retry_at.is_some_and(|t| t > now()) {
                     pending = true;
                     continue;
                 }
-                match self.send(account, &mut upload) {
+                match self.send(account, &mut upload, prior) {
                     Ok(done) => {
                         changed = true;
                         resolved |= done;
@@ -853,7 +878,12 @@ impl AlphaSync {
 
     /// One upload. `Ok(true)`: resolved (committed or kept aside); `Ok(false)`:
     /// pending with a retry time; `Err`: signed out, stop for now.
-    fn send(&self, account: &Account, upload: &mut Upload) -> Result<bool, LauncherError> {
+    fn send(
+        &self,
+        account: &Account,
+        upload: &mut Upload,
+        prior: bool,
+    ) -> Result<bool, LauncherError> {
         let id = line_id(&upload.account_id, &upload.season, upload.mode);
         let path = self.outbox(&id, false);
         if !upload.attempted {
@@ -909,6 +939,11 @@ impl AlphaSync {
             // so nothing goes there again until a fresh answer brings it back.
             404 => {
                 self.forget();
+                self.later(&path, upload, Some(RETRY_MAX)).map(|()| false)
+            }
+            // A rejected cutover must not turn a blocked update into a
+            // successful one. Keep both requests intact for reconciliation.
+            400 | 409 | 413 | 422 if prior => {
                 self.later(&path, upload, Some(RETRY_MAX)).map(|()| false)
             }
             400 | 409 | 413 | 422 => {
@@ -977,6 +1012,38 @@ impl AlphaSync {
 
     // ---- launch ----
 
+    // The outbox is keyed by account, season and mode, not build. Read
+    // both slots directly so an unreadable request cannot look like success.
+    fn require_drained(&self, me: &str, season: &str) -> Result<(), LauncherError> {
+        for mode in Mode::BOTH {
+            let id = line_id(me, season, mode);
+            for next in [false, true] {
+                if Self::read_json::<Upload>(&self.outbox(&id, next))?.is_some() {
+                    return Err(err(
+                        ErrorCode::AccountUnavailable,
+                        "Alpha progress on this PC has not uploaded yet",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Called after checking access and excluding running games, before
+    /// replacing either installation or pulling a replacement profile.
+    pub(crate) fn drain_progress(
+        &self,
+        account: &Account,
+        me: &str,
+        build: &str,
+    ) -> Result<(), LauncherError> {
+        let season = self.season()?;
+        self.recover()?;
+        self.flush_in(account, me, season, build, true);
+        let _g = self.guard();
+        self.require_drained(me, season)
+    }
+
     /// The network half of an Alpha launch, for `account_id` (signed in, role
     /// just checked) on the installed Alpha `build`; call with no game running.
     /// Recovers and uploads pending progress, then enrolls and pulls both modes
@@ -992,14 +1059,7 @@ impl AlphaSync {
         build: &str,
     ) -> Result<Pulled, LauncherError> {
         let season = self.season()?.to_owned();
-        self.recover()?;
-        // Only this season's and build's progress can block this launch.
-        if self.flush_in(account, account_id, &season, build) {
-            return Err(err(
-                ErrorCode::AccountUnavailable,
-                "Alpha progress on this PC has not uploaded yet",
-            ));
-        }
+        self.drain_progress(account, account_id, build)?;
         let mut heads = Vec::new();
         for mode in Mode::BOTH {
             let route = format!("/v1/alpha/{season}/{}/launch", mode.as_str());
@@ -1156,17 +1216,13 @@ impl AlphaSync {
     fn still_fresh(&self, pulled: &Pulled) -> Result<(), LauncherError> {
         self.capture_locked(None, Duration::ZERO)?;
         let p = &pulled.profile;
-        let scope = (p.season.clone(), p.build.clone());
-        let pending = self
-            .uploads()
-            .iter()
-            .any(|u| u.account_id == p.account_id && self.in_scope(u, Some(&scope)));
+        self.require_drained(&p.account_id, &p.season)?;
         let mut moved = false;
         for (mode, head) in &pulled.heads {
             let id = line_id(&p.account_id, &p.season, *mode);
             moved |= self.line(&id)?.is_some_and(|l| l.revision > head.revision);
         }
-        if pending || moved {
+        if moved {
             return Err(err(
                 ErrorCode::AccountUnavailable,
                 "Alpha progress changed while starting; press Play again",

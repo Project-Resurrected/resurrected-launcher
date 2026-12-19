@@ -500,6 +500,9 @@ impl Launcher {
                 account,
                 account_id,
             )?;
+            sync.drain_progress(account, account_id, &manifest.release_id)?;
+            account.while_signed_in_as(account_id, || Ok(()))?;
+            self.refuse_running_game(&d2r)?;
             let host = GameAware {
                 host: &*self.host,
                 game: &*self.game,
@@ -800,6 +803,9 @@ impl Launcher {
             account.while_signed_in_as(&account_id, || Ok(()))?;
             self.refuse_running_game(&d2r)?;
 
+            sync.drain_progress(account, &account_id, &alpha_manifest.release_id)?;
+            account.while_signed_in_as(&account_id, || Ok(()))?;
+            self.refuse_running_game(&d2r)?;
             let host = GameAware {
                 host: &*self.host,
                 game: &*self.game,
