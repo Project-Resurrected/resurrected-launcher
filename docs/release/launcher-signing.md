@@ -43,14 +43,22 @@ No other secret is needed. `GITHUB_TOKEN` is read-only everywhere except `draft-
 
 ## Alpha League variables (#354)
 
-Two **variables**, not secrets, turn on Alpha League in a release build. Set them under Settings → Secrets and variables → Actions → Variables (repository or `launcher-release` environment). Only the `build` step reads them, and it compiles them in only when both are non-empty; with either unset the launcher ships with Alpha inert. Never put a private or staging endpoint here.
+The signed build validates these public Actions variables before packaging. Use repository or `launcher-release` environment variables. Leave both service and season unset for Standard only. A partial pair fails the build. Never put a private or staging endpoint here.
 
 | Variable | Value |
 | --- | --- |
-| `PROJECT_ACCOUNT_URL` | The public HTTPS base URL of the account service. |
-| `PROJECT_ALPHA_SEASON` | The one Alpha season this build joins, as the service names it. |
+| `PROJECT_ACCOUNT_URL` | Public HTTPS origin with optional port and no trailing slash. |
+| `PROJECT_ALPHA_SEASON` | Exact season ID, matching `[a-z0-9][a-z0-9-]{0,39}` as required by the game. |
+| `PROJECT_REQUIRE_ALPHA` | Set to `true` for an intended Alpha release so that two missing inputs also fail. Unset or `false` permits Standard only when both are absent. |
 
 A release build provisions Alpha from the verified Standard install it finds on the player's machine (see `docs/specs/alpha-sync.md`). `PROJECT_ALPHA_MANIFEST_SHA256` is for local staging builds only; never set it in this workflow.
+
+### Alpha readiness checklist
+
+1. In a clean shell with the intended public variables exported, run `python -B scripts/check_alpha_release.py --require-alpha`. Expect `Release inputs validated for Standard + Alpha`. Run `python -B scripts/test_alpha_release.py` for offline fixture coverage. These checks validate configuration only. They cannot verify DNS, service availability or a compiled artifact.
+2. Check the build log for the same result before signing off on the unpublished installer. Confirm Standard still plays independently and Alpha derives its isolated profile from the same verified Standard release.
+3. On a disposable authenticated rehearsal profile, match the access season and build to the intended season and derived `pd2r-alpha-<version>`. Verify a pending save survives update and is acknowledged before replacing its profile.
+4. For a tracked season, compare the approved catalog digest against the confirmed track and installed catalog. Verify the game receives the open track for this account and accepted progress survives Save and Exit and a fresh pull. Hold publication on any mismatch or missing evidence.
 
 Environment settings:
 - Required reviewer: the owner.
