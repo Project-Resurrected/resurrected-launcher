@@ -390,6 +390,23 @@ describe("Alpha League Play", () => {
     }
   });
 
+  it.each([
+    ["inventory_mismatch", 'GlobalExtensions(["plugins/secret.dll"])', /global D2RLoader plugins or patches.*Close any apps/],
+    ["recovery_required", 'HeldExtensions("could not set aside plugins/secret.dll: os error 32")', /set aside.*locked.*Close the game/],
+    ["recovery_required", 'HeldExtensions("could not put back secret.dll: os error 32")', /restore.*locked.*Close the game/],
+    ["recovery_required", 'HeldExtensions("d2rloader/pd2r-league-held/plugins/secret.dll already exists; both files are kept")', /same name.*Both files were kept.*backup folder/],
+    ["recovery_required", 'HeldExtensions("patches/secret.json exists both in its folder and in d2rloader/pd2r-league-held; both files are kept")', /same name.*Both files were kept.*backup folder/],
+    ["recovery_required", 'HeldExtensions("d2rloader/pd2r-league-held/plugins/secret.dll changed")', /missing or changed files/],
+  ] as const)("#356: offers safe steps for %s %s", async (code, reason, guidance) => {
+    const { api, user } = mount({ account: "signed_in", league: "committed" });
+    api.playAlpha = () => Promise.reject({ code, message: `Alpha League refused: ${reason}` });
+    await choose(user, "Alpha League");
+    await user.click(await play());
+    const toast = await screen.findByText(guidance);
+    expect(toast.textContent).toMatch(/try Play again/);
+    expect(toast.textContent).not.toMatch(/Repair|Clean install|secret|os error/i);
+  });
+
   it("#361: genuine install mismatch on Alpha Play still recommends Repair or Clean install", async () => {
     const { api, user } = mount({ account: "signed_in", league: "committed" });
     api.playAlpha = () =>
