@@ -147,9 +147,23 @@ function alphaLoaderSettingsText(message: string): string {
   return m && Object.hasOwn(ALPHA_LOADER_SETTING_COPY, m[1]) ? ALPHA_LOADER_SETTING_COPY[m[1]] : ALPHA_LOADER_SETTINGS_FALLBACK;
 }
 
+// Alpha's HeldExtensions refusal also reaches Standard Play during recovery.
+// Match only known diagnostics and keep paths and Windows errors out of the toast.
+function heldExtensionsText(message: string): string {
+  const restoring = message.startsWith('Alpha League refused: HeldExtensions("could not put back ');
+  if (message.endsWith('; both files are kept")')) {
+    return "A global D2RLoader plugin or patch has the same name as one in d2rloader/pd2r-league-held. Both files were kept. Move the matching file from d2rloader/plugins or d2rloader/patches to a backup folder outside the game, then try Play again.";
+  }
+  if (message.startsWith('Alpha League refused: HeldExtensions("could not set aside ') || restoring) {
+    const action = restoring ? "restore" : "set aside";
+    return `The launcher couldn't ${action} a global D2RLoader plugin or patch. The file may be locked. Close the game and any apps using the file, then try Play again.`;
+  }
+  return "The launcher couldn't safely move a global D2RLoader plugin or patch. Check d2rloader/plugins, d2rloader/patches and d2rloader/pd2r-league-held for missing or changed files or links. Keep your backups and try Play again.";
+}
+
 /** Player wording for any launcher error, by code. Rust's `message` is a diagnostic and is never
  *  shown (it carries paths and byte counts); insufficient_space only has its sizes read out of it,
- *  and alpha_loader_settings only matches a fixed reason key against static copy.
+ *  and Alpha refusals only select static guidance from known diagnostics.
  *  Every toast an error reaches uses this: operation outcomes, failed actions, tray requests, Settings. */
 export function operationFailureText(error: unknown, short: string): string {
   const e = isLauncherError(error) ? error : null;
@@ -159,6 +173,9 @@ export function operationFailureText(error: unknown, short: string): string {
     case "alpha_loader_settings":
       return alphaLoaderSettingsText(e.message);
     case "inventory_mismatch":
+      if (e.message.startsWith("Alpha League refused: GlobalExtensions(")) {
+        return "Alpha League can't start while global D2RLoader plugins or patches are active. Close any apps adding files to d2rloader/plugins or d2rloader/patches, then try Play again.";
+      }
       return `The files in the ${short} folder aren't the ones the launcher installed. Choose Repair or Clean install… in the ⋯ menu.`;
     case "mandatory_setting_conflict":
       return `Settings you changed stop this ${short} release from installing over them. Choose Clean install… in the ⋯ menu.`;
@@ -168,6 +185,9 @@ export function operationFailureText(error: unknown, short: string): string {
       // The same code means the launcher is quitting, so the copy fits both.
       return `${short} is busy with another change, or the launcher is closing. Wait a moment, then try again.`;
     case "recovery_required":
+      if (e.message.startsWith("Alpha League refused: HeldExtensions(")) {
+        return heldExtensionsText(e.message);
+      }
       return `An earlier change to ${short} didn't finish. Choose Check again to restore it.`;
     case "download_failed":
       return "The download failed. Check your connection, then try again.";
