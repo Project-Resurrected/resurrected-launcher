@@ -842,6 +842,28 @@ impl Account {
             .call(Method::Get, "/v1/alpha/standings", None, None, REPLY_LIMIT)
     }
 
+    /// A fresh, account-bound decision for one launch. Independent of Alpha access.
+    pub fn genesis_footsteps(&self, account_id: &str) -> bool {
+        #[derive(Deserialize)]
+        struct Cosmetics {
+            genesis_footsteps: bool,
+        }
+        self.send_as(
+            account_id,
+            Method::Get,
+            "/v1/account/cosmetics",
+            None,
+            Limit::Json,
+        )
+        .is_ok_and(|reply| {
+            reply.status == 200
+                // Serde also accepts positional struct arrays such as [true].
+                && reply.body.trim_ascii_start().starts_with(b"{")
+                && serde_json::from_slice::<Cosmetics>(&reply.body)
+                    .is_ok_and(|c| c.genesis_footsteps)
+        })
+    }
+
     /// The Alpha Tester role check. Never changes the global sign-in except when the
     /// service refuses the session itself.
     pub fn alpha_access(&self) -> AlphaAccess {

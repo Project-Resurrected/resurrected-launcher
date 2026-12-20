@@ -1832,8 +1832,98 @@ impl Rig {
         crate::alpha::held::pending(&self.root)
     }
     fn play_standard(&self) -> Result<RunningGame, LauncherError> {
-        self.launcher
-            .play(self.app.handle(), &ProductId(STANDARD_PRODUCT.into()))
+        self.launcher.play(
+            self.app.handle(),
+            &ProductId(STANDARD_PRODUCT.into()),
+            Some(&self.account),
+        )
+    }
+}
+
+#[test]
+fn genesis_is_account_wide_and_only_the_flag_reaches_the_game() {
+    use crate::account::tests::Answer;
+    for league in [false, true] {
+        let r = rig();
+        r.world.force(
+            "GET /v1/account/cosmetics",
+            Answer::new(200, r#"{"genesis_footsteps":true}"#),
+        );
+        if league {
+            r.play().unwrap();
+        } else {
+            r.play_standard().unwrap();
+            assert!(r.world.mock.hits("/v1/alpha/access").is_empty());
+        }
+        assert_eq!(
+            r.world.mock.hits("/v1/account/cosmetics")[0]
+                .auth
+                .as_deref(),
+            Some("Bearer at-a")
+        );
+        let mut env = r.host.spawned.lock().unwrap()[0].2.clone();
+        if league {
+            assert_eq!(env.remove(0).0, "PD2R_ALPHA_RUN");
+        }
+        assert_eq!(env, [("PD2R_GENESIS_FOOTSTEPS".into(), "1".into())]);
+        r.end_game();
+    }
+}
+
+#[test]
+fn genesis_fails_closed_without_blocking_standard() {
+    use crate::account::tests::Answer;
+    let r = rig();
+    for (status, body) in [
+        (200, r#"{"genesis_footsteps":false}"#),
+        (200, r#"{"genesis_footsteps":"true"}"#),
+        (200, "{}"),
+        (200, "[true]"),
+        (
+            200,
+            r#"{"genesis_footsteps":false,"genesis_footsteps":true}"#,
+        ),
+        (200, "{"),
+        (503, r#"{"genesis_footsteps":true}"#),
+    ] {
+        r.world
+            .force("GET /v1/account/cosmetics", Answer::new(status, body));
+        r.play_standard().unwrap();
+        assert!(r.host.spawned.lock().unwrap().last().unwrap().2.is_empty());
+        r.end_game();
+    }
+    r.account.sign_out().unwrap();
+    r.play_standard().unwrap();
+    assert!(r.host.spawned.lock().unwrap().last().unwrap().2.is_empty());
+    assert_eq!(r.world.mock.hits("/v1/account/cosmetics").len(), 7);
+    r.end_game();
+}
+
+#[test]
+fn genesis_reply_after_sign_out_or_switch_cannot_grant_standard_footsteps() {
+    use crate::account::tests::Answer;
+    for switch in [false, true] {
+        let r = rig();
+        r.world.force(
+            "GET /v1/account/cosmetics",
+            Answer::new(200, r#"{"genesis_footsteps":true}"#),
+        );
+        let (entered, release) = r.world.hold("/v1/account/cosmetics");
+        let launcher = r.launcher.clone();
+        let account = r.account.clone();
+        let app = r.app.handle().clone();
+        let play = std::thread::spawn(move || {
+            launcher.play(&app, &ProductId(STANDARD_PRODUCT.into()), Some(&account))
+        });
+        entered.recv_timeout(Duration::from_secs(30)).unwrap();
+        r.account.sign_out().unwrap();
+        if switch {
+            r.account.sign_in().unwrap();
+        }
+        release.send(()).unwrap();
+        play.join().unwrap().unwrap();
+        assert!(r.host.spawned.lock().unwrap()[0].2.is_empty());
+        r.end_game();
     }
 }
 

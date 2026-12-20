@@ -13,6 +13,17 @@ use crate::contract::{ErrorCode, GameLocation, LauncherError, Readiness, Running
 use crate::install::journal::refuse_pending_journal;
 use crate::install::plan::product_root;
 
+const GENESIS: &str = "PD2R_GENESIS_FOOTSTEPS";
+
+pub(crate) fn genesis_env() -> (String, String) {
+    (GENESIS.into(), "1".into())
+}
+
+#[test]
+fn inherited_footsteps_never_grant_ownership() {
+    assert!(not_inherited("pd2r_genesis_footsteps"));
+}
+
 /// Starts the installed release of `manifest`'s product at `location` through
 /// [`GameHost::spawn`]: exe `<root>\D2RLoader.exe`, args exactly
 /// `["-mod", manifest.mod_folder()]`, working directory the root.
@@ -128,7 +139,7 @@ const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 /// ("not been online in the last 30 days"); `MOZ_*` is Firefox's own state.
 fn not_inherited(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
-    name == "__COMPAT_LAYER" || name.starts_with("MOZ_")
+    name == GENESIS || name == "__COMPAT_LAYER" || name.starts_with("MOZ_")
 }
 
 /// The game's command: exe, args, working directory, null stdio, and the

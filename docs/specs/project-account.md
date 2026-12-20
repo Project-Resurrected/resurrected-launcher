@@ -34,7 +34,7 @@ Sign-out, a cancelled late exchange and a session that could not be sealed all q
 - **Retries**: a background worker, started only when the build has a service, sends due entries without holding the session or sign-in locks. Only 204 confirms: the service answers 204 for an ended or unknown session, so any other answer (outage, lost answer, 429, 5xx, other 2xx, 400/401/403) is no proof and is retried. It waits `Retry-After` when given, else 30 s doubling per failure, never more than 1 hour; a clock set back cannot push a due time or the worker's sleep past that hour. Entries survive restarts and are dropped only after 30 days by the local clock, a client-side cap since the service does not state refresh lifetimes (a clock set far ahead drops them early).
 - **Bound**: nothing is evicted. With 32 or more pending, sign-in answers `unavailable` before it starts a new session, so the file stays at about 32 entries (a sign-out, a renewal and an open exchange can each add one).
 - **Durability**: a pending entry is written before `session.bin` is removed. If that write fails, sign-out still clears the session at once; the entry is retried from memory and the worker rewrites the file every 30 s until it succeeds. A crash before then loses the retry, and the session then lives at the service until it expires. A write that fails after a 204 can leave a confirmed entry on disk; it is only re-sent.
-- **Contention**: sign-out never waits for a renewal in flight. It queues the sealed token and forgets the session at once; the renewal, seeing the sign-out, never stores its rotated token and queues it (or the old one, if the renewal failed) instead. The one wait is the Alpha handoff (#330): `while_signed_in_as` holds the session and then the sign-out lock across its local publish and spawn only (never a network call), so a sign-out that starts then lands right after the game is spawned.
+- **Contention**: sign-out never waits for a renewal in flight. It queues the sealed token and forgets the session at once; the renewal, seeing the sign-out, never stores its rotated token and queues it (or the old one, if the renewal failed) instead. During Alpha handoff or a Standard launch with confirmed footsteps, `while_signed_in_as` holds the session and then the sign-out lock through local handoff and spawn only. Sign-out during this step completes after spawn. Network requests run outside the handoff.
 
 ## Alpha access
 
@@ -65,3 +65,11 @@ New error codes: `account_unavailable` (no service in this build, or it did not 
 - **Shipped builds** take the service base URL at compile time from `PROJECT_ACCOUNT_URL` (a public `https://` host, checked like other catalog URLs). A build without it shows `unavailable` and has no sign-in. No production host is chosen yet.
 - **HTTP**: native `ureq` with rustls and WebPKI roots, HTTPS only, no redirects followed, 15 s connect and 30 s whole-request timeouts.
 - **Local TLS fixture (#330)**: `Service::with_tls("https://127.0.0.1:<port>", tls)` adds the fixture's own root certificate. Certificate verification stays on; the shipped launcher never builds it.
+
+## Genesis footsteps
+
+On PD2R Standard and League Play the launcher asks `GET /v1/account/cosmetics` with the current account bearer.
+Only HTTP 200 with a JSON boolean `genesis_footsteps` set to true grants `PD2R_GENESIS_FOOTSTEPS=1` to that game.
+The launcher strips inherited values, checks the account again at spawn and never caches ownership.
+No identity or token accompanies the flag. Standard remains playable offline and needs no Alpha eligibility.
+League retains its usual access and save checks.
