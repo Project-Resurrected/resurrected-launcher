@@ -117,6 +117,9 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
         .and_then(|a| a.strip_prefix("Bearer at-"))
         .unwrap_or("")
         .to_owned();
+    if hit.path == "/v1/account/cosmetics" {
+        return Answer::new(200, r#"{"genesis_footsteps":false}"#);
+    }
     if hit.path == "/v1/alpha/access" {
         let body = if l.eligible.contains(&acct) {
             json!({"eligible": true, "season": l.active.as_deref().unwrap_or(S1),

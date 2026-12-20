@@ -9,12 +9,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use super::operations::{
     invalid, locked, Launcher, RecoveryView, Release, ReleaseSummary, Running,
 };
 use super::winapi::{self, ProcessHandle};
+use crate::account::{Account, AccountStatus};
 use crate::catalog::{self, Availability, Feed, FEED_IDENTITY};
 use crate::contract::{
     ErrorCode, GameLocation, LauncherError, LoaderGuidance, OperationKind, ProductId, Readiness,
@@ -587,7 +588,19 @@ impl Launcher {
         self: &Arc<Self>,
         app: &AppHandle<R>,
         product: &ProductId,
+        account: Option<&Account>,
     ) -> Result<RunningGame, LauncherError> {
+        // Do network I/O outside the operation lock. Offline Standard always works.
+        let grant = account
+            .filter(|_| product.0 == crate::alpha::STANDARD_PRODUCT)
+            .and_then(|account| match account.status() {
+                AccountStatus::SignedIn { account_id, .. }
+                    if account.genesis_footsteps(&account_id) =>
+                {
+                    Some((account, account_id))
+                }
+                _ => None,
+            });
         let running = self.running();
         running.refuse_any()?;
         // Private Standard (#340) would write this profile's own saves.
@@ -613,7 +626,24 @@ impl Launcher {
             self.refuse_running_game(&location.path)?;
             crate::alpha::held::restore(&location.path).map_err(super::alpha::refused)?;
         }
-        let game = launch::play(&location, &installed.manifest, &a.readiness, &*self.game)
+        // Keep sign-out serialized with spawn. Only a failed account check
+        // falls back to ordinary Play. Never retry a failed spawn.
+        let start = |env: &[(String, String)]| {
+            launch::play_env(
+                &location,
+                &installed.manifest,
+                &a.readiness,
+                &*self.game,
+                env,
+            )
+        };
+        let game = grant
+            .and_then(|(account, id)| {
+                account
+                    .while_signed_in_as(&id, || Ok(start(&[launch::genesis_env()])))
+                    .ok()
+            })
+            .unwrap_or_else(|| start(&[]))
             .map_err(|e| match e.code {
                 // play's only Internal is a process-listing failure: fail closed.
                 ErrorCode::Internal => LauncherError::new(ErrorCode::GameRunning, e.message),
@@ -984,7 +1014,14 @@ pub async fn play_product<R: Runtime>(
     launcher: State<'_, Arc<Launcher>>,
     product_id: ProductId,
 ) -> Result<Versioned<RunningGame>, LauncherError> {
-    launcher.inner().play(&app, &product_id).map(Versioned::new)
+    let launcher = Arc::clone(&launcher);
+    tauri::async_runtime::spawn_blocking(move || {
+        let account = app.try_state::<Arc<Account>>();
+        launcher.play(&app, &product_id, account.as_deref().map(Arc::as_ref))
+    })
+    .await
+    .map_err(|e| LauncherError::new(ErrorCode::Internal, e.to_string()))?
+    .map(Versioned::new)
 }
 
 /// `open_loader_download_page`: opens the official D2RLoader page for the loader

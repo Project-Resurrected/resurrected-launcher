@@ -742,6 +742,7 @@ fn without_a_service_standard_needs_no_account() {
         Box::new(|_| Ok(())),
     );
     assert_eq!(account.status(), AccountStatus::Unavailable);
+    assert!(!account.genesis_footsteps("a"));
     assert_eq!(account.alpha_access(), AlphaAccess::SignedOut);
     assert_eq!(
         account.sign_in().unwrap_err().code,
