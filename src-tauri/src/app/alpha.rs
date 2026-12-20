@@ -22,7 +22,7 @@ use crate::contract::{
 };
 use crate::game::{launch, read_ahead};
 
-/// How often a running Alpha game's departure hint is read.
+/// How often a running Alpha game's session hint is read.
 const HINT_POLL: Duration = Duration::from_secs(2);
 /// How often pending uploads are retried and crash leftovers recovered.
 const RETRY_POLL: Duration = Duration::from_secs(30);
@@ -262,7 +262,14 @@ impl Launcher {
             });
         self.watch_exit(app, location.path.clone(), Some(tracked));
         drop(running);
-        self.watch_departures(root, run, alive, Arc::clone(account), Arc::clone(sync));
+        self.watch_sessions(
+            root,
+            run,
+            alive,
+            Arc::clone(account),
+            Arc::clone(sync),
+            pulled.starters(),
+        );
         Ok(game)
     }
 
@@ -341,22 +348,25 @@ impl Launcher {
         Ok((location.path, installed.manifest))
     }
 
+    /// An in-game hint retries starter registration while the first pair settles.
     /// While `alive`: a `left` hint of this run, from a game process now running
     /// under `root`, with a new generation, settles and uploads the save set. A
     /// rejoin before it settles abandons that capture.
-    fn watch_departures(
+    fn watch_sessions(
         self: &Arc<Self>,
         root: PathBuf,
         run: String,
         alive: Arc<AtomicBool>,
         account: Arc<Account>,
         sync: Arc<AlphaSync>,
+        mut starters: crate::alpha::sync::Starters,
     ) {
         let launcher = Arc::clone(self);
         std::thread::spawn(move || {
             let live = sync.save_folder().to_path_buf();
             let mut latest = 0;
             let mut captured = None;
+            let mut registered = None;
 
             while alive.load(Ordering::SeqCst) {
                 std::thread::sleep(HINT_POLL);
@@ -367,10 +377,27 @@ impl Launcher {
                     continue;
                 }
                 latest = h.generation;
-                if !h.left()
-                    || !launcher
-                        .games_under(&root)
-                        .is_ok_and(|g| g.iter().any(|p| p.pid == h.pid))
+                if !h.left() {
+                    if registered != Some(h.generation) {
+                        let current = || {
+                            alive.load(Ordering::SeqCst)
+                                && launcher
+                                    .games_under(&root)
+                                    .is_ok_and(|g| g.iter().any(|p| p.pid == h.pid))
+                                && read_hint(&live, &run).as_ref() == Some(&h)
+                        };
+                        if current()
+                            && matches!(sync.capture_starter(&mut starters, &current), Ok(true))
+                        {
+                            registered = Some(h.generation);
+                            sync.flush(&account);
+                        }
+                    }
+                    continue;
+                }
+                if !launcher
+                    .games_under(&root)
+                    .is_ok_and(|g| g.iter().any(|p| p.pid == h.pid))
                 {
                     continue;
                 }
