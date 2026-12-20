@@ -253,6 +253,49 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 }
 
 #[test]
+fn first_game_registers_once_before_departure_and_reloads_progress() {
+    let r = rig();
+    r.play().unwrap();
+    let live = r.world.live();
+    let run = r.host.spawned.lock().unwrap()[0].2[0].1.clone();
+    let hint = |generation, state: &str| {
+        fs::write(live.join("pd2r-session.json"), format!(
+            r#"{{"version":1,"run":"{run}","pid":{PID},"generation":{generation},"state":"{state}"}}"#
+        )).unwrap();
+    };
+    let revisions = || r.world.server("a", "softcore").len();
+    let fresh = session(1);
+    r.world.play(&fresh[..1]);
+    hint(1, "in-game");
+    std::thread::sleep(Duration::from_millis(2300));
+    assert_eq!(revisions(), 1, "no unpaired starter");
+    r.world.play(&fresh[1..]);
+    wait_until("fresh registration while still in game", || {
+        revisions() == 2
+    });
+    let progressed = session(41);
+    r.world.play(&progressed);
+    std::thread::sleep(Duration::from_millis(2300));
+    assert_eq!(revisions(), 2, "ordinary autosaves stay local");
+    hint(2, "left");
+    wait_until("first Save and Exit", || revisions() == 3);
+    assert_eq!(r.host.processes.lock().unwrap()[0].pid, PID);
+    r.host.processes.lock().unwrap().clear();
+    wait_until("exit", || {
+        r.launcher.exit_watches.load(Ordering::SeqCst) == 0
+    });
+    r.play().unwrap();
+    for (name, bytes) in progressed {
+        assert_eq!(fs::read(live.join(name)).unwrap(), bytes);
+    }
+    assert_eq!(revisions(), 3);
+    r.host.processes.lock().unwrap().clear();
+    wait_until("second exit", || {
+        r.launcher.exit_watches.load(Ordering::SeqCst) == 0
+    });
+}
+
+#[test]
 fn alpha_play_spawns_the_isolated_profile_and_syncs_on_departure_and_exit() {
     let r = rig();
     let standard = r.standard();

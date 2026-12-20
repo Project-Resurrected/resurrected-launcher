@@ -4,7 +4,8 @@
 //! crash or tray quit, uploads pending progress, then pulls both modes with
 //! `POST /v1/alpha/{season}/{mode}/launch` (idempotent enrollment), verifies
 //! every byte and publishes the profile into the one `PD2RLeague` save folder
-//! with an atomic folder swap. After a verified departure (`pd2r-session.json`)
+//! with an atomic folder swap. Entry queues a new starter before its first departure.
+//! After a verified departure (`pd2r-session.json`)
 //! or process exit, [`AlphaSync::capture`] settles the complete save set into a
 //! durable outbox and [`AlphaSync::flush`] uploads it.
 //!
@@ -19,7 +20,7 @@ pub mod saves;
 pub(crate) mod tests;
 pub mod wire;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -146,7 +147,7 @@ struct Upload {
     request_id: String,
     content_digest: String,
     files: BTreeMap<String, String>,
-    /// Possibly sent: from now on only the identical request may go out.
+    /// Frozen starter or possibly sent request: only identical bytes may go out.
     attempted: bool,
     retry_at: Option<u64>,
 }
@@ -230,7 +231,28 @@ pub struct Pulled {
     catalog: Option<Vec<u8>>,
 }
 
+/// The verified roster at Play, extended only after a starter is durably queued.
+pub(crate) struct Starters {
+    profile: Profile,
+    known: BTreeSet<String>,
+    created: BTreeSet<(Mode, String)>,
+}
+
 impl Pulled {
+    pub(crate) fn starters(&self) -> Starters {
+        Starters {
+            profile: self.profile.clone(),
+            created: BTreeSet::new(),
+            known: self
+                .heads
+                .iter()
+                .flat_map(|(_, h)| h.files.keys())
+                .filter(|n| n.ends_with(".d2s"))
+                .map(|n| n.to_ascii_lowercase())
+                .collect(),
+        }
+    }
+
     fn check_track(&self) -> Result<(), LauncherError> {
         let Some(pin) = &self.catalog_pin else {
             return Ok(());
@@ -738,6 +760,71 @@ impl AlphaSync {
         Ok(())
     }
 
+    /// On a verified game entry, capture the first complete starter before a
+    /// later autosave replaces it. Never manufacture save bytes or grant access.
+    /// The service still validates the entire snapshot, including freshness.
+    pub(crate) fn capture_starter(
+        &self,
+        starters: &mut Starters,
+        still_in_game: &dyn Fn() -> bool,
+    ) -> Result<bool, LauncherError> {
+        let _g = self.guard();
+        let profile = &starters.profile;
+        if self.owner()?.current.as_ref() != Some(profile) {
+            return Ok(false);
+        }
+        let names = saves::list(&self.live).map_err(|e| io_err("reading starter", e))?;
+        for (name, path) in &names {
+            let Some(stem) = name.strip_suffix(".d2s") else {
+                continue;
+            };
+            if starters.known.contains(&name.to_ascii_lowercase()) {
+                continue;
+            }
+            // A character can level up before the first sidecar is written.
+            // Remember seeing level one, but never send the unpaired stub.
+            let Ok(bytes) = fs::read(path) else { continue };
+            let Some(mode) = wire::save_mode(&bytes) else {
+                continue;
+            };
+            let key = (mode, name.to_ascii_lowercase());
+            if bytes.get(0x1b) == Some(&1) {
+                starters.created.insert(key);
+            } else if !starters.created.contains(&key) {
+                continue;
+            }
+            // The native creation stub precedes the first paired save; the
+            // service also requires a shared stash for this exact mode.
+            if !names.contains_key(&format!("{stem}.d2rl"))
+                || !mode.stashes().iter().any(|n| names.contains_key(*n))
+            {
+                continue;
+            };
+            let id = line_id(&profile.account_id, &profile.season, mode);
+            if self.line(&id)?.is_none() || self.outbox(&id, false).exists() {
+                continue;
+            }
+            let Ok(files) = saves::settled(&self.live, mode, self.settle) else {
+                continue;
+            };
+            if files.get(name) != Some(&bytes)
+                || !mode.stashes().iter().any(|n| files.contains_key(*n))
+                || !still_in_game()
+            {
+                continue;
+            }
+            let roster = files
+                .keys()
+                .filter(|n| n.ends_with(".d2s"))
+                .map(|n| n.to_ascii_lowercase())
+                .collect::<Vec<_>>();
+            self.queue(profile, mode, &id, files, true)?;
+            starters.known.extend(roster);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Settles the owner's save set for each mode and queues changed progress for
     /// upload. `still_left` (after a departure hint) is asked after the files
     /// settled; `false` (a rejoin) abandons the capture.
@@ -775,7 +862,7 @@ impl AlphaSync {
             return Ok(false);
         }
         for (mode, id, files) in settled {
-            self.queue(&profile, mode, &id, files)?;
+            self.queue(&profile, mode, &id, files, false)?;
         }
         Ok(true)
     }
@@ -786,6 +873,7 @@ impl AlphaSync {
         mode: Mode,
         id: &str,
         files: Files,
+        starter: bool,
     ) -> Result<(), LauncherError> {
         let Some(mut line) = self.line(id)? else {
             return Ok(());
@@ -822,7 +910,9 @@ impl AlphaSync {
             request_id: random_hex()?,
             content_digest: digest,
             files: wire::encode(&files),
-            attempted: false,
+            // Freeze registration even before the first network attempt.
+            // Exit or crash recovery must queue progress behind these bytes.
+            attempted: starter,
             retry_at: None,
         };
         Self::write_json(&self.outbox(id, next), &upload)

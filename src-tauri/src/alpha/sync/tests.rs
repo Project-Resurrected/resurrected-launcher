@@ -365,6 +365,52 @@ pub(crate) fn session(tag: u8) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+#[test]
+fn starter_survives_recovery_before_the_first_send() {
+    let w = World::new();
+    let s = w.sync();
+    let a = w.account("a");
+    let p = s.pull(&a, "a", BUILD, None).unwrap();
+    s.publish(&p).unwrap();
+    let mut roster = p.starters();
+    w.play(&session(41));
+    assert!(!s.capture_starter(&mut roster, &|| true).unwrap());
+    w.play(&session(1));
+    assert!(!s.capture_starter(&mut roster, &|| false).unwrap());
+    assert!(s.capture_starter(&mut roster, &|| true).unwrap());
+    w.play(&session(41));
+    let restarted = w.sync();
+    restarted.recover().unwrap();
+    assert!(!restarted.flush(&a));
+    let heads = w.server("a", "softcore");
+    assert_eq!(heads.len(), 3);
+    assert_eq!(heads[1].files["Amazona.d2s"][0x1b], 1);
+    assert_eq!(heads[2].files["Amazona.d2s"][0x1b], 41);
+    assert_eq!(w.server("a", "hardcore").len(), 1);
+}
+
+#[test]
+fn first_paired_autosave_can_follow_level_one_and_waits_for_its_stash() {
+    let w = World::new();
+    let s = w.sync();
+    let a = w.account("a");
+    let p = s.pull(&a, "a", BUILD, None).unwrap();
+    s.publish(&p).unwrap();
+    let mut roster = p.starters();
+    w.play(&session(1)[..1]);
+    assert!(!s.capture_starter(&mut roster, &|| true).unwrap());
+    w.play(&session(2)[..2]);
+    assert!(!s.capture_starter(&mut roster, &|| true).unwrap());
+    w.play(&session(2));
+    assert!(s.capture_starter(&mut roster, &|| true).unwrap());
+    assert!(!s.flush(&a));
+    assert!(!s.capture_starter(&mut roster, &|| true).unwrap());
+    let next = s.pull(&a, "a", BUILD, None).unwrap();
+    s.publish(&next).unwrap();
+    assert!(!s.capture_starter(&mut next.starters(), &|| true).unwrap());
+    assert_eq!(w.server("a", "softcore").len(), 2);
+}
+
 fn sync_state(sync: &AlphaSync, me: &str) -> SyncState {
     match sync.status(Some(me)) {
         LeagueStatus::Available { sync, .. } => sync,
