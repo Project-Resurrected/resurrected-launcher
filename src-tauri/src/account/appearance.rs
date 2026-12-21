@@ -31,15 +31,37 @@ impl Appearance {
 /// The handoff value that owns nothing: signed out, offline or a failed read.
 pub const NONE: &str = "null";
 
-/// The game's `PD2R_ACCOUNT_APPEARANCE` value for a 200 `body` (#399): the body
-/// verbatim, since the game validates it itself. A body no environment variable
-/// can carry (not UTF-8, a NUL, near Windows' 32,767-character variable limit)
-/// hands off [`NONE`] instead, so the launch still starts.
-pub fn handoff(body: &[u8]) -> String {
-    match std::str::from_utf8(body) {
-        Ok(s) if !s.contains('\0') && s.len() < 32_000 => s.to_owned(),
-        _ => NONE.to_owned(),
+/// The game's `PD2R_ACCOUNT_APPEARANCE` value for a 200 `body` at `now` (#399):
+/// only what [`parse`] accepts, rebuilt from the checked members so nothing else
+/// in the body reaches the game. A fully valid version 1 reply in its window
+/// passes whole (compact; its exact shape leaves only known members, ids and
+/// integers, at most 256 looks, so it stays far below Windows' 32,767-character
+/// variable limit). A valid one outside its window hands off [`NONE`]. Anything
+/// else hands off the legacy flag alone, or [`NONE`] when even that is invalid.
+pub fn handoff(body: &[u8], now: u64) -> String {
+    let Some(legacy) = legacy(body) else {
+        return NONE.to_owned();
+    };
+    match v1(body, legacy) {
+        Some(s) if !(s.issued_at <= now && now < s.valid_until) => NONE.to_owned(),
+        Some(_) => serde_json::from_slice::<Value>(body)
+            .map_or_else(|_| NONE.to_owned(), |t| t.to_string()),
+        None => serde_json::json!({ "genesis_footsteps": legacy }).to_string(),
     }
+}
+
+/// The legacy flag of a body that is an object with a boolean
+/// `genesis_footsteps`, exactly once; `None` grants nothing. A backslash
+/// anywhere means an escape, which no valid reply has and the game refuses in
+/// member names.
+fn legacy(body: &[u8]) -> Option<bool> {
+    // Serde also accepts positional struct arrays such as [true].
+    if !body.trim_ascii_start().starts_with(b"{") || body.contains(&b'\\') {
+        return None;
+    }
+    serde_json::from_slice::<Legacy>(body)
+        .ok()
+        .map(|l| l.genesis_footsteps)
 }
 
 #[derive(Deserialize)]
@@ -118,6 +140,7 @@ fn v1(body: &[u8], legacy: bool) -> Option<V1> {
         .any(|e| e.id == LOOKS[0] && e.until.is_none());
     let valid = s.version == 1
         && s.issued_at < s.valid_until
+        && s.looks.len() <= 256
         && ids.windows(2).all(|p| p[0] != p[1])
         && s.looks
             .iter()
@@ -149,20 +172,12 @@ impl Entry {
 /// window; a fully valid one outside `issued_at <= now < valid_until` grants
 /// nothing at all.
 pub fn parse(body: &[u8], now: u64) -> Appearance {
-    // Serde also accepts positional struct arrays such as [true].
-    if !body.trim_ascii_start().starts_with(b"{") {
-        return Appearance::default();
-    }
-    let Ok(legacy) = serde_json::from_slice::<Legacy>(body) else {
+    let Some(legacy) = legacy(body) else {
         return Appearance::default();
     };
-    let Some(s) = v1(body, legacy.genesis_footsteps) else {
+    let Some(s) = v1(body, legacy) else {
         return Appearance {
-            looks: if legacy.genesis_footsteps {
-                vec![LOOKS[0]]
-            } else {
-                vec![]
-            },
+            looks: if legacy { vec![LOOKS[0]] } else { vec![] },
             ..Appearance::default()
         };
     };

@@ -1851,16 +1851,39 @@ fn env_of(env: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Both launch paths hand the current account's reply to the game verbatim
-/// (#399), with the older Genesis flag beside it; no identity or token.
+/// Both launch paths hand the game only the checked appearance of the current
+/// account's reply (#399), with the older Genesis flag beside it: a valid
+/// snapshot whole, else the legacy flag alone, never an extra member; a stale
+/// snapshot hands off nothing.
 #[test]
 fn appearance_is_account_wide_and_reaches_both_launch_paths() {
     use crate::account::tests::Answer;
-    let body = r#"{"genesis_footsteps":true,"appearance":{"version":1,"revision":1,"issued_at":0,"valid_until":99999999999,"looks":[{"id":"genesis_footsteps","until":null}],"title":null,"badge":null}}"#;
-    for league in [false, true] {
+    let v1 = |until: u64| {
+        format!(
+            r#"{{"genesis_footsteps":true,"appearance":{{"version":1,"revision":1,"issued_at":1,"valid_until":{until},"looks":[{{"id":"genesis_footsteps","until":null}}],"title":null,"badge":null}}}}"#
+        )
+    };
+    let current = v1(99_999_999_999);
+    let legacy = r#"{"genesis_footsteps":true}"#;
+    let cases = [
+        (current.clone(), Some(current.as_str())),
+        (
+            r#"{"genesis_footsteps":true,"account_id":"a","token":"at-a"}"#.to_owned(),
+            Some(legacy),
+        ),
+        (
+            current.replacen('{', r#"{"account_id":"a","#, 1),
+            Some(legacy),
+        ),
+        (v1(2), None),
+    ];
+    for (league, (body, handed)) in [false, true]
+        .into_iter()
+        .flat_map(|l| cases.iter().map(move |c| (l, c)))
+    {
         let r = rig();
         r.world
-            .force("GET /v1/account/cosmetics", Answer::new(200, body));
+            .force("GET /v1/account/cosmetics", Answer::new(200, body.clone()));
         if league {
             r.play().unwrap();
         } else {
@@ -1877,10 +1900,12 @@ fn appearance_is_account_wide_and_reaches_both_launch_paths() {
         if league {
             assert_eq!(env.remove(0).0, "PD2R_ALPHA_RUN");
         }
-        assert_eq!(
-            env,
-            env_of(&[(APPEARANCE, body), ("PD2R_GENESIS_FOOTSTEPS", "1")])
-        );
+        let (name, value) = env.remove(0);
+        assert_eq!(name, APPEARANCE);
+        let parsed = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        assert_eq!(parsed(&value), parsed(handed.unwrap_or("null")), "{body}");
+        let genesis = env_of(&[("PD2R_GENESIS_FOOTSTEPS", "1")]);
+        assert_eq!(env, if handed.is_some() { genesis } else { vec![] });
         r.end_game();
     }
 }
@@ -1904,8 +1929,12 @@ fn genesis_fails_closed_without_blocking_standard() {
         r.world
             .force("GET /v1/account/cosmetics", Answer::new(status, body));
         r.play_standard().unwrap();
-        // The game validates a 200 body itself; a failed read owns nothing.
-        let handed = if status == 200 { body } else { "null" };
+        // Only a checked reply reaches the game; anything else owns nothing.
+        let handed = if status == 200 && body == NO_LOOKS {
+            body
+        } else {
+            "null"
+        };
         assert_eq!(
             r.host.spawned.lock().unwrap().last().unwrap().2,
             env_of(&[(APPEARANCE, handed)])

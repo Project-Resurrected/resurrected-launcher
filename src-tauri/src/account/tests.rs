@@ -1579,16 +1579,60 @@ fn appearance_is_judged_when_the_reply_arrives() {
     );
 }
 
-/// The launch handoff is the 200 body verbatim, or `null` when the game cannot
-/// be handed it (#399); a failed read never hands off anything but `null`.
+/// The launch handoff (#399) carries only what the #398 reader accepts: a valid
+/// version 1 reply in its window, else the legacy flag alone, else `null`.
+/// Nothing else in the body reaches the game; stale snapshots never widen.
 #[test]
-fn launch_handoff_is_the_body_verbatim_or_null() {
+fn launch_handoff_forwards_only_a_checked_appearance() {
     use super::appearance::handoff;
-    assert_eq!(handoff(V1.as_bytes()), V1);
-    assert_eq!(handoff(b"{"), "{", "the game validates the body itself");
-    assert_eq!(handoff(b"\xff"), "null");
-    assert_eq!(handoff(b"{\"a\":\"\0\"}"), "null");
-    assert_eq!(handoff(&vec![b' '; 32_000]), "null");
+    let value = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+    // A valid v1 passes whole, compacted; padding never reaches the game.
+    assert_eq!(value(&handoff(V1.as_bytes(), ISSUED)), value(V1));
+    let padded = format!("{}{V1}", " ".repeat(40_000));
+    assert_eq!(handoff(padded.as_bytes(), ISSUED), value(V1).to_string());
+    assert!(handoff(padded.as_bytes(), ISSUED).len() < 1_000);
+    // Stale or future v1: nothing, not even the legacy flag.
+    assert_eq!(handoff(V1.as_bytes(), UNTIL), "null");
+    assert_eq!(handoff(V1.as_bytes(), ISSUED - 1), "null");
+    // Unknown or private members drop the body to the legacy flag alone.
+    let legacy_true = r#"{"genesis_footsteps":true}"#;
+    for body in [
+        r#"{"genesis_footsteps":true,"account_id":"acct-1"}"#.to_owned(),
+        V1.replacen('{', r#"{"account_id":"acct-1","#, 1),
+        V1.replace(r#""revision":12"#, r#""revision":12,"account_id":"acct-1""#),
+        V1.replace(r#""revision":12"#, r#""revision":12,"revision":13"#),
+        V1.replace(r#""version":1"#, r#""version":2"#),
+    ] {
+        assert_eq!(handoff(body.as_bytes(), ISSUED), legacy_true, "{body}");
+    }
+    // More than 256 looks is not a valid v1 (the game's limit).
+    let many: Vec<String> = (0..257)
+        .map(|i| format!(r#"{{"id":"look_{i}","until":null}}"#))
+        .collect();
+    let big = V1.replacen(
+        r#""looks":["#,
+        &format!(r#""looks":[{},"#, many.join(",")),
+        1,
+    );
+    assert_eq!(handoff(big.as_bytes(), ISSUED), legacy_true);
+    assert_eq!(parse(big.as_bytes(), ISSUED).looks, ["genesis_footsteps"]);
+    // Not a reply at all: nothing.
+    for body in [
+        &b"{"[..],
+        b"",
+        b"null",
+        b"[true]",
+        b"{}",
+        b"{\"x\":1}",
+        b"{\"genesis_footsteps\":\"true\"}",
+        b"{\"genesis_footsteps\":false,\"genesis_footsteps\":true}",
+        b"{\"genesis\\u005ffootsteps\":true}",
+        b"{\"genesis_footsteps\":true,\"n\":\"\\u0000\"}",
+        b"\xff",
+    ] {
+        assert_eq!(handoff(body, ISSUED), "null", "{body:?}");
+        assert_eq!(parse(body, ISSUED), Appearance::default());
+    }
     let account = Account::new(
         None,
         Box::new(Memory::default()),

@@ -865,7 +865,7 @@ impl Account {
     }
 
     /// One cosmetics read for one launch (#399): the rights active now and the
-    /// game's `PD2R_ACCOUNT_APPEARANCE` value, the reply body verbatim, or
+    /// game's `PD2R_ACCOUNT_APPEARANCE` value ([`appearance::handoff`]), or
     /// [`appearance::NONE`] on a failed request or a non-200 reply.
     pub fn launch_appearance(&self, account_id: &str) -> (appearance::Appearance, String) {
         self.launch_appearance_with(account_id, revoke::now)
@@ -883,10 +883,13 @@ impl Account {
             None,
             Limit::Json,
         ) {
-            Ok(reply) if reply.status == 200 => (
-                appearance::parse(&reply.body, clock()),
-                appearance::handoff(&reply.body),
-            ),
+            Ok(reply) if reply.status == 200 => {
+                let now = clock();
+                (
+                    appearance::parse(&reply.body, now),
+                    appearance::handoff(&reply.body, now),
+                )
+            }
             _ => (appearance::Appearance::default(), appearance::NONE.into()),
         }
     }
