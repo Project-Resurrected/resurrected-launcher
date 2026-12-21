@@ -161,6 +161,11 @@ pub(crate) fn answer(
     let Some(req) = request(body) else {
         return r#"{"error":"bad_request"}"#.to_owned();
     };
+    let stale = if req == Request::Account {
+        appearance::NONE
+    } else {
+        FAILED
+    };
     let post = |path: &str, body: Value| {
         account.send_as(account_id, Method::Post, path, Some(&body), Limit::Json)
     };
@@ -206,6 +211,11 @@ pub(crate) fn answer(
             }
         }
     };
+    // send_as checks the account when it takes the token; a reply that arrives
+    // after a sign-out or switch belongs to no one this game may show.
+    if account.while_signed_in_as(account_id, || Ok(())).is_err() {
+        return stale.to_owned();
+    }
     if out.len() <= MAX_REPLY {
         out
     } else {
@@ -598,7 +608,7 @@ mod pipe {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::account::appearance::parse;
+    use crate::account::appearance::{parse, Appearance};
     use crate::account::tests::Answer;
     use crate::alpha::sync::tests::World;
 
@@ -840,6 +850,91 @@ pub(crate) mod tests {
             Answer::new(404, r#"{"error":"unknown_game"}"#),
         );
         assert_eq!(ask(&a, "a", &first, T), FAILED);
+    }
+
+    /// A reply that arrives after a sign-out or switch never reaches the game:
+    /// `null` for the account, a failed call for the rest.
+    #[test]
+    fn a_reply_after_sign_out_or_switch_is_dropped() {
+        let present =
+            json!({"op": "presentation", "version": 1, "game": GAME, "character": "Example"});
+        let cases = [
+            (
+                "/v1/account/cosmetics",
+                "GET /v1/account/cosmetics",
+                snapshot_body(T, T + 900),
+                json!({"op": "account", "version": 1}),
+                "null",
+            ),
+            (
+                "/v1/account/presentation",
+                "POST /v1/account/presentation",
+                presentation(GAME, PLAYER, "Example", 600).to_string(),
+                present,
+                FAILED,
+            ),
+            (
+                "/v1/account/games",
+                "POST /v1/account/games",
+                json!({"game": GAME, "expires_at": T}).to_string(),
+                json!({"op": "game_open", "version": 1}),
+                FAILED,
+            ),
+        ];
+        for switch in [false, true] {
+            for (path, route, reply, req, want) in &cases {
+                let w = World::new();
+                let account = Arc::new(w.account("a"));
+                w.force(route, Answer::new(200, reply.clone()));
+                let (entered, release) = w.hold(path);
+                let (a, body) = (Arc::clone(&account), req.to_string());
+                let asked = std::thread::spawn(move || answer(&a, "a", body.as_bytes(), || T));
+                entered.recv_timeout(Duration::from_secs(30)).unwrap();
+                account.sign_out().unwrap();
+                if switch {
+                    account.sign_in().unwrap();
+                }
+                release.send(()).unwrap();
+                assert_eq!(asked.join().unwrap(), *want, "{path} switch={switch}");
+                assert_eq!(w.mock.hits(path).len(), 1);
+            }
+        }
+    }
+
+    /// The service ends a snapshot at its first `until`: the badge's. The fresh
+    /// reply at that cutoff is title only; the old one is never served past it.
+    #[test]
+    fn a_badge_cutoff_ends_the_snapshot_and_the_next_keeps_the_title() {
+        let cut = T + 300;
+        let old = json!({"genesis_footsteps": false, "appearance": {"version": 1, "revision": 3,
+            "issued_at": T, "valid_until": cut, "looks": [],
+            "title": {"id": "genesis_founder", "until": null},
+            "badge": {"id": "member_2", "until": cut}}})
+        .to_string();
+        let fresh = json!({"genesis_footsteps": false, "appearance": {"version": 1, "revision": 5,
+            "issued_at": cut, "valid_until": cut + 900, "looks": [],
+            "title": {"id": "genesis_founder", "until": null}, "badge": null}})
+        .to_string();
+        let w = World::new();
+        let a = w.account("a");
+        let req = json!({"op": "account", "version": 1});
+        w.force("GET /v1/account/cosmetics", Answer::new(200, old.clone()));
+        let first = ask(&a, "a", &req, T);
+        let shown = parse(first.as_bytes(), cut - 1);
+        assert_eq!(
+            (shown.title, shown.badge),
+            (Some("genesis_founder"), Some("member_2"))
+        );
+        // At the cutoff the old snapshot grants nothing, title included...
+        assert_eq!(parse(first.as_bytes(), cut), Appearance::default());
+        // ...and a late copy of it is a failed call, never served again.
+        w.force("GET /v1/account/cosmetics", Answer::new(200, old));
+        assert_eq!(ask(&a, "a", &req, cut), FAILED);
+        w.force("GET /v1/account/cosmetics", Answer::new(200, fresh));
+        let next = ask(&a, "a", &req, cut);
+        let shown = parse(next.as_bytes(), cut);
+        assert_eq!((shown.title, shown.badge), (Some("genesis_founder"), None));
+        assert!(shown.looks.is_empty());
     }
 
     /// One request and its reply over the real local pipe, from outside.
