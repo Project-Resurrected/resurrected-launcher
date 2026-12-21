@@ -591,16 +591,16 @@ impl Launcher {
         account: Option<&Account>,
     ) -> Result<RunningGame, LauncherError> {
         // Do network I/O outside the operation lock. Offline Standard always works.
-        let grant = account
-            .filter(|_| product.0 == crate::alpha::STANDARD_PRODUCT)
-            .and_then(|account| match account.status() {
-                AccountStatus::SignedIn { account_id, .. }
-                    if account.genesis_footsteps(&account_id) =>
-                {
-                    Some((account, account_id))
-                }
-                _ => None,
-            });
+        let pd2r = account.filter(|_| product.0 == crate::alpha::STANDARD_PRODUCT);
+        let grant = pd2r.and_then(|account| match account.status() {
+            AccountStatus::SignedIn { account_id, .. } => {
+                let (rights, body) = account.launch_appearance(&account_id);
+                Some((account, account_id, launch::appearance_env(&rights, body)))
+            }
+            _ => None,
+        });
+        // Signed out, or the account changed before spawn: the game owns nothing (#399).
+        let signed_out = pd2r.map_or_else(Vec::new, |_| launch::no_appearance_env());
         let running = self.running();
         running.refuse_any()?;
         // Private Standard (#340) would write this profile's own saves.
@@ -638,12 +638,8 @@ impl Launcher {
             )
         };
         let game = grant
-            .and_then(|(account, id)| {
-                account
-                    .while_signed_in_as(&id, || Ok(start(&[launch::genesis_env()])))
-                    .ok()
-            })
-            .unwrap_or_else(|| start(&[]))
+            .and_then(|(account, id, env)| account.while_signed_in_as(&id, || Ok(start(&env))).ok())
+            .unwrap_or_else(|| start(&signed_out))
             .map_err(|e| match e.code {
                 // play's only Internal is a process-listing failure: fail closed.
                 ErrorCode::Internal => LauncherError::new(ErrorCode::GameRunning, e.message),

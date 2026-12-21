@@ -1578,3 +1578,25 @@ fn appearance_is_judged_when_the_reply_arrives() {
         Appearance::default()
     );
 }
+
+/// The launch handoff is the 200 body verbatim, or `null` when the game cannot
+/// be handed it (#399); a failed read never hands off anything but `null`.
+#[test]
+fn launch_handoff_is_the_body_verbatim_or_null() {
+    use super::appearance::handoff;
+    assert_eq!(handoff(V1.as_bytes()), V1);
+    assert_eq!(handoff(b"{"), "{", "the game validates the body itself");
+    assert_eq!(handoff(b"\xff"), "null");
+    assert_eq!(handoff(b"{\"a\":\"\0\"}"), "null");
+    assert_eq!(handoff(&vec![b' '; 32_000]), "null");
+    let account = Account::new(
+        None,
+        Box::new(Memory::default()),
+        Box::new(Memory::default()),
+        Box::new(|_| Ok(())),
+    );
+    assert_eq!(
+        account.launch_appearance("a"),
+        (Appearance::default(), "null".to_owned())
+    );
+}

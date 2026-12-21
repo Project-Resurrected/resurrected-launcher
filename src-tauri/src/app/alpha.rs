@@ -171,7 +171,8 @@ impl Launcher {
         let pin = sync.check_access(account, &account_id, &alpha_manifest.release_id)?;
         self.refuse_running_game(&root)?;
         let pulled = sync.pull(account, &account_id, &alpha_manifest.release_id, pin)?;
-        let footsteps = account.genesis_footsteps(&account_id);
+        let (rights, body) = account.launch_appearance(&account_id);
+        let appearance = launch::appearance_env(&rights, body);
         // Publication and spawn under the operation lock, like Play.
         let running = self.running();
         running.refuse_any()?;
@@ -217,9 +218,7 @@ impl Launcher {
                 // Refuses if a capture or upload since the pull made it stale.
                 handoff.publish(&pulled)?;
                 let mut env = vec![("PD2R_ALPHA_RUN".to_owned(), run.clone())];
-                if footsteps {
-                    env.push(launch::genesis_env());
-                }
+                env.extend(appearance.iter().cloned());
                 launch::play_env(
                     &location,
                     &installed.manifest,

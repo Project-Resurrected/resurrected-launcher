@@ -84,4 +84,15 @@ League retains its usual access and save checks.
 - The whole snapshot is validated before its window. Anything short of a fully valid version 1 snapshot (missing, null, malformed, or another version) falls back to the legacy flag alone, whatever its window.
 - A fully valid version 1 snapshot outside `issued_at <= now < valid_until` grants nothing, not even the legacy flag.
 - Known ids: looks `genesis_footsteps`, `angelic_footprints`, `angelic_wings`, `archangels_wake`; title `genesis_founder`; badges `member_1` to `member_3`. Unknown ids are ignored, and the rest of the snapshot still counts.
-- The launcher passes only `genesis_footsteps` to the game so far.
+- `Account::launch_appearance(account_id)` reads the same reply once per launch and also returns the game's handoff value (below).
+
+### Appearance handoff (#399)
+
+Both PD2R launch paths (Standard Play and League Play) hand the game exactly one cosmetics reply, read for the account that starts it, following the game's account appearance handoff contract:
+
+- `PD2R_ACCOUNT_APPEARANCE`: the 200 reply body verbatim; the game validates it. A failed request, a non-200 reply, or a body an environment variable cannot carry (not UTF-8, a NUL, 32,000 bytes or more) hands off `null`.
+- `PD2R_GENESIS_FOOTSTEPS=1` beside it only when that reply grants an active `genesis_footsteps` look, for game builds that predate the handoff. Builds that read both ignore it once `PD2R_ACCOUNT_APPEARANCE` is set.
+- Standard signed out gets `PD2R_ACCOUNT_APPEARANCE=null`. Standard spawns with the reply only while the same account is still signed in; a sign-out or switch during the read starts it with `null` instead. League keeps its usual signed-in, access and save checks.
+- Inherited `PD2R_ACCOUNT_APPEARANCE`, `PD2R_GENESIS_FOOTSTEPS` and `PD2R_PRESENTATION_PIPE` values are stripped from every game, so nothing stale reaches it. Other products get none of these.
+- The reply carries no identity or token, and the launcher logs neither the body nor any credential. Nothing is cached between launches.
+- No per-launch presentation companion runs yet, so `PD2R_PRESENTATION_PIPE` is never set and the game keeps account looks off for guests. Refreshing the snapshot while a game runs (the pipe's `account` request) is #400 and builds on this handoff.

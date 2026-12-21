@@ -861,6 +861,21 @@ impl Account {
         account_id: &str,
         clock: impl FnOnce() -> u64,
     ) -> appearance::Appearance {
+        self.launch_appearance_with(account_id, clock).0
+    }
+
+    /// One cosmetics read for one launch (#399): the rights active now and the
+    /// game's `PD2R_ACCOUNT_APPEARANCE` value, the reply body verbatim, or
+    /// [`appearance::NONE`] on a failed request or a non-200 reply.
+    pub fn launch_appearance(&self, account_id: &str) -> (appearance::Appearance, String) {
+        self.launch_appearance_with(account_id, revoke::now)
+    }
+
+    pub(crate) fn launch_appearance_with(
+        &self,
+        account_id: &str,
+        clock: impl FnOnce() -> u64,
+    ) -> (appearance::Appearance, String) {
         match self.send_as(
             account_id,
             Method::Get,
@@ -868,8 +883,11 @@ impl Account {
             None,
             Limit::Json,
         ) {
-            Ok(reply) if reply.status == 200 => appearance::parse(&reply.body, clock()),
-            _ => appearance::Appearance::default(),
+            Ok(reply) if reply.status == 200 => (
+                appearance::parse(&reply.body, clock()),
+                appearance::handoff(&reply.body),
+            ),
+            _ => (appearance::Appearance::default(), appearance::NONE.into()),
         }
     }
 

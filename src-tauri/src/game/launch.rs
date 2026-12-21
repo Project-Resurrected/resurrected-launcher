@@ -8,20 +8,47 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::process::running_under;
 use super::GameHost;
+use crate::account::appearance::{Appearance, NONE};
 use crate::catalog::ReleaseManifest;
 use crate::contract::{ErrorCode, GameLocation, LauncherError, Readiness, RunningGame};
 use crate::install::journal::refuse_pending_journal;
 use crate::install::plan::product_root;
 
 const GENESIS: &str = "PD2R_GENESIS_FOOTSTEPS";
+const APPEARANCE: &str = "PD2R_ACCOUNT_APPEARANCE";
+/// The per-launch companion's pipe; never passed until a companion exists.
+const PRESENTATION_PIPE: &str = "PD2R_PRESENTATION_PIPE";
 
-pub(crate) fn genesis_env() -> (String, String) {
-    (GENESIS.into(), "1".into())
+/// The account appearance handoff for one PD2R game (#399): `body` verbatim as
+/// `PD2R_ACCOUNT_APPEARANCE` (`null` owns nothing), plus the older Genesis flag
+/// for game builds before it. Any `PD2R_ACCOUNT_APPEARANCE` value overrides that
+/// flag in builds that read both.
+pub(crate) fn appearance_env(rights: &Appearance, body: String) -> Vec<(String, String)> {
+    let mut env = vec![(APPEARANCE.to_owned(), body)];
+    if rights.has("genesis_footsteps") {
+        env.push((GENESIS.into(), "1".into()));
+    }
+    env
+}
+
+/// What a signed-out or offline PD2R game gets: owns nothing.
+pub(crate) fn no_appearance_env() -> Vec<(String, String)> {
+    appearance_env(&Appearance::default(), NONE.into())
 }
 
 #[test]
-fn inherited_footsteps_never_grant_ownership() {
-    assert!(not_inherited("pd2r_genesis_footsteps"));
+fn inherited_appearance_never_grants_ownership() {
+    for name in [
+        "pd2r_genesis_footsteps",
+        "PD2R_ACCOUNT_APPEARANCE",
+        "pd2r_presentation_pipe",
+    ] {
+        assert!(not_inherited(name), "{name}");
+    }
+    assert_eq!(
+        no_appearance_env(),
+        [(APPEARANCE.to_owned(), "null".to_owned())]
+    );
 }
 
 /// Starts the installed release of `manifest`'s product at `location` through
@@ -137,9 +164,15 @@ const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 /// `__COMPAT_LAYER` (e.g. `DetectorsAppHealth`) applies Windows compatibility
 /// shims to every descendant, and under it D2R fails its offline licence check
 /// ("not been online in the last 30 days"); `MOZ_*` is Firefox's own state.
+/// Account appearance comes only from this launch's account (#399), never an
+/// inherited value.
 fn not_inherited(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
-    name == GENESIS || name == "__COMPAT_LAYER" || name.starts_with("MOZ_")
+    name == GENESIS
+        || name == APPEARANCE
+        || name == PRESENTATION_PIPE
+        || name == "__COMPAT_LAYER"
+        || name.starts_with("MOZ_")
 }
 
 /// The game's command: exe, args, working directory, null stdio, and the

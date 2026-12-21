@@ -310,8 +310,9 @@ fn alpha_play_spawns_the_isolated_profile_and_syncs_on_departure_and_exit() {
     let (exe, args, env) = &spawned[0];
     assert_eq!(exe, &r.root.join("D2RLoader.exe"));
     assert_eq!(args, &["-mod", ALPHA_FOLDER_NAME]);
-    assert_eq!(env.len(), 1);
+    assert_eq!(env.len(), 2);
     assert_eq!(env[0].0, "PD2R_ALPHA_RUN");
+    assert_eq!(env[1], (APPEARANCE.into(), NO_LOOKS.into()));
     let run = env[0].1.clone();
     assert!(run.len() == 32 && run.bytes().all(|b| b.is_ascii_hexdigit()));
     // A second Alpha Play while this one runs is refused and spawns nothing.
@@ -1840,15 +1841,26 @@ impl Rig {
     }
 }
 
+const APPEARANCE: &str = "PD2R_ACCOUNT_APPEARANCE";
+/// The rig service's cosmetics reply.
+const NO_LOOKS: &str = r#"{"genesis_footsteps":false}"#;
+
+fn env_of(env: &[(&str, &str)]) -> Vec<(String, String)> {
+    env.iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// Both launch paths hand the current account's reply to the game verbatim
+/// (#399), with the older Genesis flag beside it; no identity or token.
 #[test]
-fn genesis_is_account_wide_and_only_the_flag_reaches_the_game() {
+fn appearance_is_account_wide_and_reaches_both_launch_paths() {
     use crate::account::tests::Answer;
+    let body = r#"{"genesis_footsteps":true,"appearance":{"version":1,"revision":1,"issued_at":0,"valid_until":99999999999,"looks":[{"id":"genesis_footsteps","until":null}],"title":null,"badge":null}}"#;
     for league in [false, true] {
         let r = rig();
-        r.world.force(
-            "GET /v1/account/cosmetics",
-            Answer::new(200, r#"{"genesis_footsteps":true}"#),
-        );
+        r.world
+            .force("GET /v1/account/cosmetics", Answer::new(200, body));
         if league {
             r.play().unwrap();
         } else {
@@ -1865,7 +1877,10 @@ fn genesis_is_account_wide_and_only_the_flag_reaches_the_game() {
         if league {
             assert_eq!(env.remove(0).0, "PD2R_ALPHA_RUN");
         }
-        assert_eq!(env, [("PD2R_GENESIS_FOOTSTEPS".into(), "1".into())]);
+        assert_eq!(
+            env,
+            env_of(&[(APPEARANCE, body), ("PD2R_GENESIS_FOOTSTEPS", "1")])
+        );
         r.end_game();
     }
 }
@@ -1889,12 +1904,20 @@ fn genesis_fails_closed_without_blocking_standard() {
         r.world
             .force("GET /v1/account/cosmetics", Answer::new(status, body));
         r.play_standard().unwrap();
-        assert!(r.host.spawned.lock().unwrap().last().unwrap().2.is_empty());
+        // The game validates a 200 body itself; a failed read owns nothing.
+        let handed = if status == 200 { body } else { "null" };
+        assert_eq!(
+            r.host.spawned.lock().unwrap().last().unwrap().2,
+            env_of(&[(APPEARANCE, handed)])
+        );
         r.end_game();
     }
     r.account.sign_out().unwrap();
     r.play_standard().unwrap();
-    assert!(r.host.spawned.lock().unwrap().last().unwrap().2.is_empty());
+    assert_eq!(
+        r.host.spawned.lock().unwrap().last().unwrap().2,
+        env_of(&[(APPEARANCE, "null")])
+    );
     assert_eq!(r.world.mock.hits("/v1/account/cosmetics").len(), 7);
     r.end_game();
 }
@@ -1922,7 +1945,11 @@ fn genesis_reply_after_sign_out_or_switch_cannot_grant_standard_footsteps() {
         }
         release.send(()).unwrap();
         play.join().unwrap().unwrap();
-        assert!(r.host.spawned.lock().unwrap()[0].2.is_empty());
+        // Never the earlier account's reply: signed out, or another account now.
+        assert_eq!(
+            r.host.spawned.lock().unwrap()[0].2,
+            env_of(&[(APPEARANCE, "null")])
+        );
         r.end_game();
     }
 }
@@ -1990,7 +2017,10 @@ fn extensions_left_aside_are_put_back_on_every_path() {
             }
             "standard" => {
                 r.play_standard().unwrap();
-                assert_eq!(r.host.spawned.lock().unwrap()[0].2, Vec::new());
+                assert_eq!(
+                    r.host.spawned.lock().unwrap()[0].2,
+                    env_of(&[(APPEARANCE, NO_LOOKS)])
+                );
             }
             _ => {
                 r.play().unwrap();

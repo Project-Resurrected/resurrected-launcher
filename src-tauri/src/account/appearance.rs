@@ -28,6 +28,20 @@ impl Appearance {
     }
 }
 
+/// The handoff value that owns nothing: signed out, offline or a failed read.
+pub const NONE: &str = "null";
+
+/// The game's `PD2R_ACCOUNT_APPEARANCE` value for a 200 `body` (#399): the body
+/// verbatim, since the game validates it itself. A body no environment variable
+/// can carry (not UTF-8, a NUL, near Windows' 32,767-character variable limit)
+/// hands off [`NONE`] instead, so the launch still starts.
+pub fn handoff(body: &[u8]) -> String {
+    match std::str::from_utf8(body) {
+        Ok(s) if !s.contains('\0') && s.len() < 32_000 => s.to_owned(),
+        _ => NONE.to_owned(),
+    }
+}
+
 #[derive(Deserialize)]
 struct Legacy {
     genesis_footsteps: bool,
