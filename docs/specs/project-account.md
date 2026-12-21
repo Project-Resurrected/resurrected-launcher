@@ -69,7 +69,19 @@ New error codes: `account_unavailable` (no service in this build, or it did not 
 ## Genesis footsteps
 
 On PD2R Standard and League Play the launcher asks `GET /v1/account/cosmetics` with the current account bearer.
-Only HTTP 200 with a JSON boolean `genesis_footsteps` set to true grants `PD2R_GENESIS_FOOTSTEPS=1` to that game.
+Only an active `genesis_footsteps` look (below) grants `PD2R_GENESIS_FOOTSTEPS=1` to that game.
 The launcher strips inherited values, checks the account again at spawn and never caches ownership.
 No identity or token accompanies the flag. Standard remains playable offline and needs no Alpha eligibility.
 League retains its usual access and save checks.
+
+### Appearance snapshot (#398)
+
+`Account::appearance(account_id)` reads the same response into the known rights active now: looks, one title and one badge. Signed out, for another account, or on a failed request or a non-200 reply it grants nothing. The clock is read when the reply arrives, after any renewal and retry.
+
+- The body must be a JSON object with a boolean `genesis_footsteps` (the legacy flag), or nothing is granted.
+- An optional `appearance` object, version 1, with exactly the members `version`, `revision`, `issued_at`, `valid_until` (Unix seconds, nonnegative integers, `issued_at < valid_until`), `looks` (an array of entries), `title` and `badge` (an entry or null, never omitted). An entry is exactly `{"id", "until"}`: `until` is an exclusive Unix-second end, or null for permanent. The envelope then has exactly `genesis_footsteps` and `appearance`. Every level must be an object (no positional arrays), with no unknown or duplicate members.
+- Ids match `[a-z][a-z0-9_]{0,31}` and look ids are unique. The legacy flag must equal "a permanent `genesis_footsteps` look exists".
+- The whole snapshot is validated before its window. Anything short of a fully valid version 1 snapshot (missing, null, malformed, or another version) falls back to the legacy flag alone, whatever its window.
+- A fully valid version 1 snapshot outside `issued_at <= now < valid_until` grants nothing, not even the legacy flag.
+- Known ids: looks `genesis_footsteps`, `angelic_footprints`, `angelic_wings`, `archangels_wake`; title `genesis_founder`; badges `member_1` to `member_3`. Unknown ids are ignored, and the rest of the snapshot still counts.
+- The launcher passes only `genesis_footsteps` to the game so far.

@@ -304,6 +304,11 @@ fn identity(
             let (status, body) = *alpha.lock().unwrap();
             (status, body.to_owned())
         }
+        // The first access token is refused, so a renewal and retry come first.
+        "/v1/account/cosmetics" if hit.auth.as_deref() == Some("Bearer access-1") => {
+            (401, "{}".into())
+        }
+        "/v1/account/cosmetics" => (200, V1.to_owned()),
         _ => (404, "{}".into()),
     })
 }
@@ -743,6 +748,10 @@ fn without_a_service_standard_needs_no_account() {
     );
     assert_eq!(account.status(), AccountStatus::Unavailable);
     assert!(!account.genesis_footsteps("a"));
+    assert_eq!(
+        account.appearance_with("a", || ISSUED),
+        Appearance::default()
+    );
     assert_eq!(account.alpha_access(), AlphaAccess::SignedOut);
     assert_eq!(
         account.sign_in().unwrap_err().code,
@@ -1322,5 +1331,250 @@ fn unusable_display_names_are_dropped_but_the_sign_in_stands() {
     assert_eq!(
         shown_name(Some("👩\u{200d}💻 Dev".into()), "a").as_deref(),
         Some("👩\u{200d}💻 Dev")
+    );
+}
+
+// Approved #398 fixtures. Signed out, the launcher has no response at all.
+const LEGACY: &str = r#"{"genesis_footsteps":true}"#;
+const V1: &str = r#"{"genesis_footsteps":true,"appearance":{"version":1,"revision":12,"issued_at":1797789600,"valid_until":1797790500,"looks":[{"id":"genesis_footsteps","until":null},{"id":"angelic_footprints","until":null},{"id":"angelic_wings","until":null},{"id":"archangels_wake","until":null}],"title":{"id":"genesis_founder","until":null},"badge":{"id":"member_2","until":1800381600}}}"#;
+const ISSUED: u64 = 1_797_789_600;
+const UNTIL: u64 = 1_797_790_500;
+
+use super::appearance::{parse, Appearance};
+
+fn full() -> Appearance {
+    Appearance {
+        looks: vec![
+            "genesis_footsteps",
+            "angelic_footprints",
+            "angelic_wings",
+            "archangels_wake",
+        ],
+        title: Some("genesis_founder"),
+        badge: Some("member_2"),
+    }
+}
+
+fn genesis_only() -> Appearance {
+    Appearance {
+        looks: vec!["genesis_footsteps"],
+        ..Appearance::default()
+    }
+}
+
+/// The V1 fixture with `edit` applied to its `appearance`.
+fn v1(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut v: Value = serde_json::from_str(V1).unwrap();
+    edit(&mut v["appearance"]);
+    serde_json::to_vec(&v).unwrap()
+}
+
+#[test]
+fn appearance_reads_the_legacy_flag_and_the_v1_snapshot() {
+    assert_eq!(parse(LEGACY.as_bytes(), ISSUED), genesis_only());
+    assert_eq!(
+        parse(br#"{"genesis_footsteps":false}"#, ISSUED),
+        Appearance::default()
+    );
+    assert_eq!(parse(V1.as_bytes(), ISSUED), full());
+    assert_eq!(parse(V1.as_bytes(), UNTIL - 1), full());
+}
+
+#[test]
+fn appearance_outside_its_window_grants_nothing_not_even_the_legacy_flag() {
+    for now in [0, ISSUED - 1, UNTIL, UNTIL + 1, u64::MAX] {
+        assert_eq!(parse(V1.as_bytes(), now), Appearance::default(), "{now}");
+    }
+}
+
+#[test]
+fn appearance_entries_end_at_their_exclusive_until() {
+    let body = v1(|a| {
+        a["valid_until"] = json!(2_000_000_000u64);
+        a["looks"][1]["until"] = json!(ISSUED + 10);
+        a["title"]["until"] = json!(ISSUED + 10);
+    });
+    assert_eq!(parse(&body, ISSUED + 9), full());
+    let later = parse(&body, ISSUED + 10);
+    assert_eq!(
+        later.looks,
+        ["genesis_footsteps", "angelic_wings", "archangels_wake"]
+    );
+    assert_eq!(later.title, None);
+    assert_eq!(later.badge, Some("member_2"));
+    // Title and badge are independent of each other.
+    assert_eq!(parse(&body, 1_800_381_600).badge, None);
+    let no_title = v1(|a| a["title"] = Value::Null);
+    assert_eq!(parse(&no_title, ISSUED).badge, Some("member_2"));
+    // A timed genesis look is a right of its own; the legacy flag then says false.
+    let timed = br#"{"genesis_footsteps":false,"appearance":{"version":1,"revision":0,"issued_at":0,"valid_until":10,"looks":[{"id":"genesis_footsteps","until":5}],"title":null,"badge":null}}"#;
+    assert_eq!(parse(timed, 4), genesis_only());
+    assert_eq!(parse(timed, 5), Appearance::default());
+}
+
+#[test]
+fn appearance_ignores_unknown_identifiers() {
+    let body = v1(|a| {
+        a["looks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "id": "halo_2", "until": null }));
+        a["title"]["id"] = json!("future_title");
+        a["badge"]["id"] = json!("member_4");
+    });
+    let seen = parse(&body, ISSUED);
+    assert_eq!(seen.looks, full().looks);
+    assert_eq!((seen.title, seen.badge), (None, None));
+}
+
+#[test]
+fn malformed_or_unsupported_appearance_falls_back_to_the_legacy_flag() {
+    let edits: Vec<fn(&mut Value)> = vec![
+        |a| *a = Value::Null,
+        |a| *a = json!("v1"),
+        |a| a["version"] = json!(2),
+        |a| a["version"] = json!(1.0),
+        |a| a["revision"] = json!(-1),
+        |a| a["revision"] = json!(12.5),
+        |a| a["issued_at"] = json!("1797789600"),
+        |a| a["valid_until"] = a["issued_at"].clone(),
+        |a| a["valid_until"] = json!(ISSUED - 1),
+        // Every v1 member is required; title and badge may be null, never omitted.
+        |a| drop(a.as_object_mut().unwrap().remove("version")),
+        |a| drop(a.as_object_mut().unwrap().remove("revision")),
+        |a| drop(a.as_object_mut().unwrap().remove("issued_at")),
+        |a| drop(a.as_object_mut().unwrap().remove("valid_until")),
+        |a| drop(a.as_object_mut().unwrap().remove("looks")),
+        |a| drop(a.as_object_mut().unwrap().remove("title")),
+        |a| drop(a.as_object_mut().unwrap().remove("badge")),
+        |a| drop(a["looks"][1].as_object_mut().unwrap().remove("id")),
+        |a| drop(a["badge"].as_object_mut().unwrap().remove("until")),
+        // Positional arrays are not objects.
+        |a| *a = Value::Array(a.as_object().unwrap().values().cloned().collect()),
+        |a| a["looks"][2] = json!(["angelic_wings", null]),
+        |a| {
+            a["looks"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(["angelic_wings", null]))
+        },
+        |a| a["title"] = json!(["genesis_founder", null]),
+        |a| a["badge"] = json!(["member_2", null]),
+        |a| a["looks"] = json!({ "id": "angelic_wings", "until": null }),
+        // No unknown members on the snapshot or its grants.
+        |a| a["extra"] = json!(1),
+        |a| a["looks"][2]["extra"] = json!(1),
+        |a| a["title"]["extra"] = json!(1),
+        |a| a["badge"]["extra"] = json!(1),
+        // Ids: unique and well formed.
+        |a| a["looks"][1]["id"] = json!("angelic_wings"),
+        |a| a["looks"][1]["id"] = json!("Angelic"),
+        |a| a["looks"][1]["id"] = json!("9lives"),
+        |a| a["looks"][1]["id"] = json!(""),
+        |a| a["looks"][1]["id"] = json!("a".repeat(33)),
+        |a| a["title"]["id"] = json!("bad-id"),
+        |a| a["badge"]["until"] = json!(-1),
+        |a| a["badge"]["until"] = json!(1.5),
+        // The legacy flag must agree with a permanent genesis look.
+        |a| a["looks"][0]["until"] = json!(UNTIL),
+        |a| drop(a["looks"].as_array_mut().unwrap().remove(0)),
+    ];
+    let mut bodies: Vec<Vec<u8>> = edits.into_iter().map(v1).collect();
+    let raw = [
+        // An extra envelope member.
+        V1.replacen('{', r#"{"extra":1,"#, 1),
+        // Duplicate keys at every level.
+        V1.replacen(r#""revision":12"#, r#""revision":12,"revision":13"#, 1),
+        V1.replacen(r#""looks":"#, r#""looks":[],"looks":"#, 1),
+        V1.replacen(
+            r#"{"id":"angelic_wings""#,
+            r#"{"id":"angelic_wings","id":"angelic_wings""#,
+            1,
+        ),
+        V1.replacen(
+            r#""badge":{"id":"member_2""#,
+            r#""badge":{"id":"member_1","id":"member_2""#,
+            1,
+        ),
+        format!(
+            r#"{},"appearance":{}}}"#,
+            &V1[..V1.len() - 1],
+            &V1[V1.find(r#""appearance":"#).unwrap() + 13..V1.len() - 1]
+        ),
+    ];
+    bodies.extend(raw.map(String::into_bytes));
+    for (i, body) in bodies.iter().enumerate() {
+        // Malformed falls back to the strict legacy flag even when stale or early.
+        for now in [ISSUED, ISSUED - 1, UNTIL] {
+            assert_eq!(parse(body, now), genesis_only(), "body {i} at {now}");
+        }
+    }
+    // A legacy-false body that claims a permanent genesis look gets nothing.
+    let lying = V1.replacen("true", "false", 1);
+    assert_eq!(parse(lying.as_bytes(), ISSUED), Appearance::default());
+}
+
+#[test]
+fn appearance_needs_a_strict_legacy_flag() {
+    for body in [
+        "",
+        "{",
+        "[true]",
+        "{}",
+        r#"{"appearance":{}}"#,
+        r#"{"genesis_footsteps":"true"}"#,
+        r#"{"genesis_footsteps":false,"genesis_footsteps":true}"#,
+    ] {
+        assert_eq!(
+            parse(body.as_bytes(), ISSUED),
+            Appearance::default(),
+            "{body}"
+        );
+    }
+    let stringly = V1.replacen("true", r#""true""#, 1);
+    assert_eq!(parse(stringly.as_bytes(), ISSUED), Appearance::default());
+}
+
+#[test]
+fn appearance_is_bound_to_the_signed_in_account() {
+    let w = signed_in();
+    assert_eq!(w.account.appearance_with("acct-1", || ISSUED), full());
+    assert_eq!(w.mock.hits("/v1/account/cosmetics").len(), 2);
+    assert_eq!(
+        w.account.appearance_with("acct-2", || ISSUED),
+        Appearance::default()
+    );
+    w.account.sign_out().unwrap();
+    assert_eq!(
+        w.account.appearance_with("acct-1", || ISSUED),
+        Appearance::default()
+    );
+    assert_eq!(w.mock.hits("/v1/account/cosmetics").len(), 2);
+}
+
+#[test]
+fn appearance_is_judged_when_the_reply_arrives() {
+    let w = signed_in();
+    let seen = || {
+        (
+            w.mock.hits("/v1/auth/refresh").len(),
+            w.mock.hits("/v1/account/cosmetics").len(),
+        )
+    };
+    // The clock is read after the refused token, its renewal and the retry.
+    let at = |want, now| {
+        move || {
+            assert_eq!(seen(), want);
+            now
+        }
+    };
+    assert_eq!(
+        w.account.appearance_with("acct-1", at((1, 2), UNTIL - 1)),
+        full()
+    );
+    // Asked inside the window, but the reply arrives at valid_until.
+    assert_eq!(
+        w.account.appearance_with("acct-1", at((1, 3), UNTIL)),
+        Appearance::default()
     );
 }

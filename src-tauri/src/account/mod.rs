@@ -18,6 +18,7 @@
 //! use [`Service::with_tls`], which adds trust roots but never disables
 //! certificate verification.
 
+pub mod appearance;
 pub mod loopback;
 mod revoke;
 pub mod store;
@@ -844,24 +845,32 @@ impl Account {
 
     /// A fresh, account-bound decision for one launch. Independent of Alpha access.
     pub fn genesis_footsteps(&self, account_id: &str) -> bool {
-        #[derive(Deserialize)]
-        struct Cosmetics {
-            genesis_footsteps: bool,
-        }
-        self.send_as(
+        self.appearance(account_id).has("genesis_footsteps")
+    }
+
+    /// The account's known appearance rights now (#398); empty when signed out,
+    /// for another account or on any failed request. Never cached.
+    pub fn appearance(&self, account_id: &str) -> appearance::Appearance {
+        self.appearance_with(account_id, revoke::now)
+    }
+
+    /// `clock` is read only once the reply is in, after any renewal and retry,
+    /// so a slow reply is judged at its arrival.
+    pub(crate) fn appearance_with(
+        &self,
+        account_id: &str,
+        clock: impl FnOnce() -> u64,
+    ) -> appearance::Appearance {
+        match self.send_as(
             account_id,
             Method::Get,
             "/v1/account/cosmetics",
             None,
             Limit::Json,
-        )
-        .is_ok_and(|reply| {
-            reply.status == 200
-                // Serde also accepts positional struct arrays such as [true].
-                && reply.body.trim_ascii_start().starts_with(b"{")
-                && serde_json::from_slice::<Cosmetics>(&reply.body)
-                    .is_ok_and(|c| c.genesis_footsteps)
-        })
+        ) {
+            Ok(reply) if reply.status == 200 => appearance::parse(&reply.body, clock()),
+            _ => appearance::Appearance::default(),
+        }
     }
 
     /// The Alpha Tester role check. Never changes the global sign-in except when the

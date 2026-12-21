@@ -1,0 +1,167 @@
+//! The account appearance snapshot from `GET /v1/account/cosmetics` (#398):
+//! the legacy `genesis_footsteps` flag and its versioned successor.
+
+use serde::Deserialize;
+use serde_json::Value;
+
+/// Looks, titles and badges this launcher knows. Anything else is ignored.
+const LOOKS: [&str; 4] = [
+    "genesis_footsteps",
+    "angelic_footprints",
+    "angelic_wings",
+    "archangels_wake",
+];
+const TITLES: [&str; 1] = ["genesis_founder"];
+const BADGES: [&str; 3] = ["member_1", "member_2", "member_3"];
+
+/// The known rights active now. Empty means none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Appearance {
+    pub looks: Vec<&'static str>,
+    pub title: Option<&'static str>,
+    pub badge: Option<&'static str>,
+}
+
+impl Appearance {
+    pub fn has(&self, look: &str) -> bool {
+        self.looks.contains(&look)
+    }
+}
+
+#[derive(Deserialize)]
+struct Legacy {
+    genesis_footsteps: bool,
+}
+
+/// The exact envelope of a version 1 snapshot. Duplicate keys and wrong
+/// types fail here; [`shape`] has already required objects with exact keys.
+#[derive(Deserialize)]
+struct Envelope {
+    appearance: V1,
+}
+
+#[derive(Deserialize)]
+struct V1 {
+    version: u64,
+    #[serde(rename = "revision")]
+    _revision: u64,
+    issued_at: u64,
+    valid_until: u64,
+    looks: Vec<Entry>,
+    title: Option<Entry>,
+    badge: Option<Entry>,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    id: String,
+    until: Option<u64>,
+}
+
+/// `v` is an object with exactly the members `want`.
+fn exact(v: &Value, want: &[&str]) -> bool {
+    v.as_object()
+        .is_some_and(|o| o.len() == want.len() && want.iter().all(|k| o.contains_key(*k)))
+}
+
+/// Objects all the way down, every member present, none unknown. Serde alone
+/// would accept positional arrays for structs, extra members and omitted nulls.
+fn shape(tree: &Value) -> bool {
+    let entry = |e: &Value| exact(e, &["id", "until"]);
+    let a = &tree["appearance"];
+    exact(tree, &["genesis_footsteps", "appearance"])
+        && exact(
+            a,
+            &[
+                "version",
+                "revision",
+                "issued_at",
+                "valid_until",
+                "looks",
+                "title",
+                "badge",
+            ],
+        )
+        && a["looks"].as_array().is_some_and(|l| l.iter().all(entry))
+        && [&a["title"], &a["badge"]]
+            .iter()
+            .all(|e| e.is_null() || entry(e))
+}
+
+/// A fully valid version 1 snapshot, or `None` for an absent, unsupported or
+/// malformed one.
+fn v1(body: &[u8], legacy: bool) -> Option<V1> {
+    let tree: Value = serde_json::from_slice(body).ok()?;
+    if !shape(&tree) {
+        return None;
+    }
+    let s = serde_json::from_slice::<Envelope>(body).ok()?.appearance;
+    let mut ids: Vec<&str> = s.looks.iter().map(|e| e.id.as_str()).collect();
+    ids.sort_unstable();
+    let permanent_genesis = s
+        .looks
+        .iter()
+        .any(|e| e.id == LOOKS[0] && e.until.is_none());
+    let valid = s.version == 1
+        && s.issued_at < s.valid_until
+        && ids.windows(2).all(|p| p[0] != p[1])
+        && s.looks
+            .iter()
+            .chain(&s.title)
+            .chain(&s.badge)
+            .all(Entry::valid_id)
+        && permanent_genesis == legacy;
+    valid.then_some(s)
+}
+
+impl Entry {
+    fn valid_id(&self) -> bool {
+        let b = self.id.as_bytes();
+        (1..=32).contains(&b.len())
+            && b[0].is_ascii_lowercase()
+            && b.iter()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+    }
+
+    fn known(&self, list: &[&'static str], now: u64) -> Option<&'static str> {
+        let id = list.iter().find(|k| **k == self.id)?;
+        self.until.is_none_or(|u| now < u).then_some(*id)
+    }
+}
+
+/// Reads a 200 body at `now` (Unix seconds). A body that is not an object with
+/// a boolean `genesis_footsteps` grants nothing. Anything but a fully valid
+/// version 1 `appearance` falls back to the legacy flag alone, whatever its
+/// window; a fully valid one outside `issued_at <= now < valid_until` grants
+/// nothing at all.
+pub fn parse(body: &[u8], now: u64) -> Appearance {
+    // Serde also accepts positional struct arrays such as [true].
+    if !body.trim_ascii_start().starts_with(b"{") {
+        return Appearance::default();
+    }
+    let Ok(legacy) = serde_json::from_slice::<Legacy>(body) else {
+        return Appearance::default();
+    };
+    let Some(s) = v1(body, legacy.genesis_footsteps) else {
+        return Appearance {
+            looks: if legacy.genesis_footsteps {
+                vec![LOOKS[0]]
+            } else {
+                vec![]
+            },
+            ..Appearance::default()
+        };
+    };
+    if !(s.issued_at <= now && now < s.valid_until) {
+        return Appearance::default();
+    }
+    Appearance {
+        looks: s
+            .looks
+            .iter()
+            .filter_map(|e| e.known(&LOOKS, now))
+            .collect(),
+        title: s.title.as_ref().and_then(|e| e.known(&TITLES, now)),
+        badge: s.badge.as_ref().and_then(|e| e.known(&BADGES, now)),
+    }
+}
