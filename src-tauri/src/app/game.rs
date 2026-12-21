@@ -15,6 +15,7 @@ use super::operations::{
     invalid, locked, Launcher, RecoveryView, Release, ReleaseSummary, Running,
 };
 use super::winapi::{self, ProcessHandle};
+use crate::account::companion::Companion;
 use crate::account::{Account, AccountStatus};
 use crate::catalog::{self, Availability, Feed, FEED_IDENTITY};
 use crate::contract::{
@@ -588,14 +589,17 @@ impl Launcher {
         self: &Arc<Self>,
         app: &AppHandle<R>,
         product: &ProductId,
-        account: Option<&Account>,
+        account: Option<&Arc<Account>>,
     ) -> Result<RunningGame, LauncherError> {
         // Do network I/O outside the operation lock. Offline Standard always works.
         let pd2r = account.filter(|_| product.0 == crate::alpha::STANDARD_PRODUCT);
         let grant = pd2r.and_then(|account| match account.status() {
             AccountStatus::SignedIn { account_id, .. } => {
                 let (rights, body) = account.launch_appearance(&account_id);
-                Some((account, account_id, launch::appearance_env(&rights, body)))
+                // No companion (a pipe error): the launch handoff alone, as before.
+                let companion = Companion::start(Arc::clone(account), &account_id).ok();
+                let env = launch::companion_env(&rights, body, companion.as_ref());
+                Some((account, account_id, env, companion))
             }
             _ => None,
         });
@@ -637,14 +641,21 @@ impl Launcher {
                 env,
             )
         };
-        let game = grant
-            .and_then(|(account, id, env)| account.while_signed_in_as(&id, || Ok(start(&env))).ok())
-            .unwrap_or_else(|| start(&signed_out))
-            .map_err(|e| match e.code {
-                // play's only Internal is a process-listing failure: fail closed.
-                ErrorCode::Internal => LauncherError::new(ErrorCode::GameRunning, e.message),
-                _ => e,
-            })?;
+        // The companion lives with the game it was started for, or not at all.
+        let (game, companion) = match grant {
+            Some((account, id, env, companion)) => {
+                match account.while_signed_in_as(&id, || Ok(start(&env))) {
+                    Ok(game) => (game, companion),
+                    Err(_) => (start(&signed_out), None),
+                }
+            }
+            None => (start(&signed_out), None),
+        };
+        let game = game.map_err(|e| match e.code {
+            // play's only Internal is a process-listing failure: fail closed.
+            ErrorCode::Internal => LauncherError::new(ErrorCode::GameRunning, e.message),
+            _ => e,
+        })?;
         // Opened at once, so the exit code is still readable after the exit.
         let mut tracked = Tracked {
             product: product.clone(),
@@ -652,6 +663,7 @@ impl Launcher {
             process: ProcessHandle::open(game.pid),
             read_ahead: None,
             after_exit: None,
+            companion,
         };
         locked(&self.startup)?.remove(product);
         let launcher = Arc::clone(self);
@@ -718,8 +730,10 @@ impl Launcher {
             }
             .ok();
             if let Some(t) = &mut tracked {
-                // Stop the optional reads before advertising the game as exited.
+                // Stop the optional reads and the companion before advertising
+                // the game as exited.
                 drop(t.read_ahead.take());
+                drop(t.companion.take());
                 // Always run: a failed watch must still stop what the Play started.
                 if let Some(after) = t.after_exit.take() {
                     after(exited.is_some());
@@ -911,6 +925,8 @@ pub(super) struct Tracked {
     /// Runs once the watch ends, before the exit is announced (Alpha sync, #329):
     /// `true` once the game is gone, `false` when the watch failed (it may still run).
     pub(super) after_exit: Option<Box<dyn FnOnce(bool) + Send>>,
+    /// This game's appearance companion (#400), stopped when the watch ends.
+    pub(super) companion: Option<Companion>,
 }
 
 /// `get_product_state`: installed and recommended releases, the running operation,
@@ -1013,7 +1029,7 @@ pub async fn play_product<R: Runtime>(
     let launcher = Arc::clone(&launcher);
     tauri::async_runtime::spawn_blocking(move || {
         let account = app.try_state::<Arc<Account>>();
-        launcher.play(&app, &product_id, account.as_deref().map(Arc::as_ref))
+        launcher.play(&app, &product_id, account.as_deref())
     })
     .await
     .map_err(|e| LauncherError::new(ErrorCode::Internal, e.to_string()))?

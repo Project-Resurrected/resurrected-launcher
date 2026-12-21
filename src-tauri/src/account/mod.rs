@@ -19,6 +19,7 @@
 //! certificate verification.
 
 pub mod appearance;
+pub mod companion;
 pub mod loopback;
 mod revoke;
 pub mod store;

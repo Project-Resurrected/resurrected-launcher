@@ -43,11 +43,22 @@ pub fn handoff(body: &[u8], now: u64) -> String {
         return NONE.to_owned();
     };
     match v1(body, legacy) {
-        Some(s) if !(s.issued_at <= now && now < s.valid_until) => NONE.to_owned(),
-        Some(_) => serde_json::from_slice::<Value>(body)
-            .map_or_else(|_| NONE.to_owned(), |t| t.to_string()),
+        Some(_) => snapshot(body, now).unwrap_or_else(|| NONE.to_owned()),
         None => serde_json::json!({ "genesis_footsteps": legacy }).to_string(),
     }
+}
+
+/// A fully valid version 1 reply inside its window, rebuilt compact as
+/// [`handoff`] passes it; `None` for anything else. The companion's running
+/// `account` answer (#400): only this may replace the game's snapshot.
+pub fn snapshot(body: &[u8], now: u64) -> Option<String> {
+    let s = v1(body, legacy(body)?)?;
+    if !(s.issued_at <= now && now < s.valid_until) {
+        return None;
+    }
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .map(|t| t.to_string())
 }
 
 /// The legacy flag of a body that is an object with a boolean

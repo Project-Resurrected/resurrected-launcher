@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::process::running_under;
 use super::GameHost;
 use crate::account::appearance::{Appearance, NONE};
+use crate::account::companion::Companion;
 use crate::catalog::ReleaseManifest;
 use crate::contract::{ErrorCode, GameLocation, LauncherError, Readiness, RunningGame};
 use crate::install::journal::refuse_pending_journal;
@@ -16,8 +17,22 @@ use crate::install::plan::product_root;
 
 const GENESIS: &str = "PD2R_GENESIS_FOOTSTEPS";
 const APPEARANCE: &str = "PD2R_ACCOUNT_APPEARANCE";
-/// The per-launch companion's pipe; never passed until a companion exists.
+/// The per-launch appearance companion's pipe (#400).
 const PRESENTATION_PIPE: &str = "PD2R_PRESENTATION_PIPE";
+
+/// The account appearance handoff plus, when `companion` runs, its pipe name:
+/// the game asks it for running refreshes and presentations (#400).
+pub(crate) fn companion_env(
+    rights: &Appearance,
+    body: String,
+    companion: Option<&Companion>,
+) -> Vec<(String, String)> {
+    let mut env = appearance_env(rights, body);
+    if let Some(c) = companion {
+        env.push((PRESENTATION_PIPE.to_owned(), c.name().to_owned()));
+    }
+    env
+}
 
 /// The account appearance handoff for one PD2R game (#399): the checked body as
 /// `PD2R_ACCOUNT_APPEARANCE` (`null` owns nothing), plus the older Genesis flag
