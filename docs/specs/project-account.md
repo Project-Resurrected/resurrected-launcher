@@ -78,10 +78,25 @@ League retains its usual access and save checks.
 
 `Account::appearance(account_id)` reads the same response into the known rights active now: looks, one title and one badge. Signed out, for another account, or on a failed request or a non-200 reply it grants nothing. The clock is read when the reply arrives, after any renewal and retry.
 
-- The body must be a JSON object with a boolean `genesis_footsteps` (the legacy flag), or nothing is granted.
-- An optional `appearance` object, version 1, with exactly the members `version`, `revision`, `issued_at`, `valid_until` (Unix seconds, nonnegative integers, `issued_at < valid_until`), `looks` (an array of entries), `title` and `badge` (an entry or null, never omitted). An entry is exactly `{"id", "until"}`: `until` is an exclusive Unix-second end, or null for permanent. The envelope then has exactly `genesis_footsteps` and `appearance`. Every level must be an object (no positional arrays), with no unknown or duplicate members.
+- The body must be a JSON object with a boolean `genesis_footsteps` (the legacy flag) and no backslash escape anywhere, or nothing is granted.
+- An optional `appearance` object, version 1, with exactly the members `version`, `revision`, `issued_at`, `valid_until` (Unix seconds, nonnegative integers, `issued_at < valid_until`), `looks` (an array of at most 256 entries), `title` and `badge` (an entry or null, never omitted). An entry is exactly `{"id", "until"}`: `until` is an exclusive Unix-second end, or null for permanent. The envelope then has exactly `genesis_footsteps` and `appearance`. Every level must be an object (no positional arrays), with no unknown or duplicate members.
 - Ids match `[a-z][a-z0-9_]{0,31}` and look ids are unique. The legacy flag must equal "a permanent `genesis_footsteps` look exists".
-- The whole snapshot is validated before its window. Anything short of a fully valid version 1 snapshot (missing, null, malformed, or another version) falls back to the legacy flag alone, whatever its window.
+- Invalid UTF-8 or a repeated top-level `genesis_footsteps` or `appearance` grants nothing. The whole snapshot is validated before its window. Anything short of a fully valid version 1 snapshot (missing, null, malformed, or another version) falls back to the legacy flag alone, whatever its window.
 - A fully valid version 1 snapshot outside `issued_at <= now < valid_until` grants nothing, not even the legacy flag.
 - Known ids: looks `genesis_footsteps`, `angelic_footprints`, `angelic_wings`, `archangels_wake`; title `genesis_founder`; badges `member_1` to `member_3`. Unknown ids are ignored, and the rest of the snapshot still counts.
-- The launcher passes only `genesis_footsteps` to the game so far.
+- `Account::launch_appearance(account_id)` reads the same reply once per launch and also returns the game's handoff value (below).
+
+### Appearance handoff (#399)
+
+Both PD2R launch paths (Standard Play and League Play) hand the game exactly one cosmetics reply, read for the account that starts it, following the game's account appearance handoff contract:
+
+- `PD2R_ACCOUNT_APPEARANCE`: only what the snapshot reader above accepts, rebuilt from its checked members so nothing else in the reply (no identifier or unknown member) reaches the game:
+  - a fully valid version 1 reply inside its window: the whole reply, compact (at most 256 looks, so it always fits one environment variable);
+  - a fully valid version 1 reply outside its window: `null`, never the legacy flag;
+  - otherwise a valid legacy flag: `{"genesis_footsteps":<bool>}` alone;
+  - anything else (not an object, a missing or ill-typed flag, a repeated flag or top-level `appearance`, any backslash escape, not UTF-8), a failed request or a non-200 reply: `null`.
+- `PD2R_GENESIS_FOOTSTEPS=1` beside it only when that reply grants an active `genesis_footsteps` look, for game builds that predate the handoff. Builds that read both ignore it once `PD2R_ACCOUNT_APPEARANCE` is set.
+- Standard signed out gets `PD2R_ACCOUNT_APPEARANCE=null`. Standard spawns with the reply only while the same account is still signed in; a sign-out or switch during the read starts it with `null` instead. League keeps its usual signed-in, access and save checks.
+- Inherited `PD2R_ACCOUNT_APPEARANCE`, `PD2R_GENESIS_FOOTSTEPS` and `PD2R_PRESENTATION_PIPE` values are stripped from every game, so nothing stale reaches it. Other products get none of these.
+- The reply carries no identity or token, and the launcher logs neither the body nor any credential. Nothing is cached between launches.
+- The launcher starts no per-launch presentation companion yet, so `PD2R_PRESENTATION_PIPE` is never set and the game keeps account looks off for guests. The companion and refreshing the snapshot while a game runs (the pipe's `account` request) are #400, on this handoff.
