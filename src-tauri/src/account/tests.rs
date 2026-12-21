@@ -304,6 +304,7 @@ fn identity(
             let (status, body) = *alpha.lock().unwrap();
             (status, body.to_owned())
         }
+        "/v1/account/cosmetics" => (200, V1.to_owned()),
         _ => (404, "{}".into()),
     })
 }
@@ -743,6 +744,7 @@ fn without_a_service_standard_needs_no_account() {
     );
     assert_eq!(account.status(), AccountStatus::Unavailable);
     assert!(!account.genesis_footsteps("a"));
+    assert_eq!(account.appearance_at("a", ISSUED), Appearance::default());
     assert_eq!(account.alpha_access(), AlphaAccess::SignedOut);
     assert_eq!(
         account.sign_in().unwrap_err().code,
@@ -1323,4 +1325,176 @@ fn unusable_display_names_are_dropped_but_the_sign_in_stands() {
         shown_name(Some("👩\u{200d}💻 Dev".into()), "a").as_deref(),
         Some("👩\u{200d}💻 Dev")
     );
+}
+
+// Approved #398 fixtures. Signed out, the launcher has no response at all.
+const LEGACY: &str = r#"{"genesis_footsteps":true}"#;
+const V1: &str = r#"{"genesis_footsteps":true,"appearance":{"version":1,"revision":12,"issued_at":1797789600,"valid_until":1797790500,"looks":[{"id":"genesis_footsteps","until":null},{"id":"angelic_footprints","until":null},{"id":"angelic_wings","until":null},{"id":"archangels_wake","until":null}],"title":{"id":"genesis_founder","until":null},"badge":{"id":"member_2","until":1800381600}}}"#;
+const ISSUED: u64 = 1_797_789_600;
+const UNTIL: u64 = 1_797_790_500;
+
+use super::appearance::{parse, Appearance};
+
+fn full() -> Appearance {
+    Appearance {
+        looks: vec![
+            "genesis_footsteps",
+            "angelic_footprints",
+            "angelic_wings",
+            "archangels_wake",
+        ],
+        title: Some("genesis_founder"),
+        badge: Some("member_2"),
+    }
+}
+
+fn genesis_only() -> Appearance {
+    Appearance {
+        looks: vec!["genesis_footsteps"],
+        ..Appearance::default()
+    }
+}
+
+/// The V1 fixture with `edit` applied to its `appearance`.
+fn v1(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut v: Value = serde_json::from_str(V1).unwrap();
+    edit(&mut v["appearance"]);
+    serde_json::to_vec(&v).unwrap()
+}
+
+#[test]
+fn appearance_reads_the_legacy_flag_and_the_v1_snapshot() {
+    assert_eq!(parse(LEGACY.as_bytes(), ISSUED), genesis_only());
+    assert_eq!(
+        parse(br#"{"genesis_footsteps":false}"#, ISSUED),
+        Appearance::default()
+    );
+    assert_eq!(parse(V1.as_bytes(), ISSUED), full());
+    assert_eq!(parse(V1.as_bytes(), UNTIL - 1), full());
+}
+
+#[test]
+fn appearance_outside_its_window_grants_nothing_not_even_the_legacy_flag() {
+    for now in [0, ISSUED - 1, UNTIL, UNTIL + 1, u64::MAX] {
+        assert_eq!(parse(V1.as_bytes(), now), Appearance::default(), "{now}");
+    }
+}
+
+#[test]
+fn appearance_entries_end_at_their_exclusive_until() {
+    let body = v1(|a| {
+        a["valid_until"] = json!(2_000_000_000u64);
+        a["looks"][1]["until"] = json!(ISSUED + 10);
+        a["title"]["until"] = json!(ISSUED + 10);
+    });
+    assert_eq!(parse(&body, ISSUED + 9), full());
+    let later = parse(&body, ISSUED + 10);
+    assert_eq!(
+        later.looks,
+        ["genesis_footsteps", "angelic_wings", "archangels_wake"]
+    );
+    assert_eq!(later.title, None);
+    assert_eq!(later.badge, Some("member_2"));
+    // Title and badge are independent of each other.
+    assert_eq!(parse(&body, 1_800_381_600).badge, None);
+    let no_title = v1(|a| a["title"] = Value::Null);
+    assert_eq!(parse(&no_title, ISSUED).badge, Some("member_2"));
+    // A timed genesis look is a right of its own; the legacy flag then says false.
+    let timed = br#"{"genesis_footsteps":false,"appearance":{"version":1,"revision":0,"issued_at":0,"valid_until":10,"looks":[{"id":"genesis_footsteps","until":5}],"title":null,"badge":null}}"#;
+    assert_eq!(parse(timed, 4), genesis_only());
+    assert_eq!(parse(timed, 5), Appearance::default());
+}
+
+#[test]
+fn appearance_ignores_unknown_identifiers() {
+    let body = v1(|a| {
+        a["looks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "id": "halo_2", "until": null }));
+        a["title"]["id"] = json!("future_title");
+        a["badge"]["id"] = json!("member_4");
+    });
+    let seen = parse(&body, ISSUED);
+    assert_eq!(seen.looks, full().looks);
+    assert_eq!((seen.title, seen.badge), (None, None));
+}
+
+#[test]
+fn malformed_or_unsupported_appearance_falls_back_to_the_legacy_flag() {
+    let edits: Vec<fn(&mut Value)> = vec![
+        |a| *a = Value::Null,
+        |a| *a = json!("v1"),
+        |a| a["version"] = json!(2),
+        |a| a["version"] = json!(1.0),
+        |a| a["revision"] = json!(-1),
+        |a| a["revision"] = json!(12.5),
+        |a| a["issued_at"] = json!("1797789600"),
+        |a| {
+            a.as_object_mut().unwrap().remove("looks");
+        },
+        |a| a["looks"][1]["id"] = json!("angelic_wings"),
+        |a| a["looks"][1]["id"] = json!("Angelic"),
+        |a| a["looks"][1]["id"] = json!("9lives"),
+        |a| a["looks"][1]["id"] = json!(""),
+        |a| a["looks"][1]["id"] = json!("a".repeat(33)),
+        |a| a["title"]["id"] = json!("bad-id"),
+        |a| a["badge"]["until"] = json!(-1),
+        |a| a["badge"]["until"] = json!(1.5),
+        |a| {
+            a["badge"].as_object_mut().unwrap().remove("until");
+        },
+        // The legacy flag must agree with a permanent genesis look.
+        |a| a["looks"][0]["until"] = json!(UNTIL),
+        |a| {
+            a["looks"].as_array_mut().unwrap().remove(0);
+        },
+    ];
+    for (i, edit) in edits.into_iter().enumerate() {
+        assert_eq!(parse(&v1(edit), ISSUED), genesis_only(), "edit {i}");
+    }
+    // A legacy-false body that claims a permanent genesis look gets nothing.
+    let lying = V1.replacen("true", "false", 1);
+    assert_eq!(parse(lying.as_bytes(), ISSUED), Appearance::default());
+    // Duplicate keys inside the snapshot are malformed too.
+    let dup = V1.replacen(r#""revision":12"#, r#""revision":12,"revision":13"#, 1);
+    assert_eq!(parse(dup.as_bytes(), ISSUED), genesis_only());
+}
+
+#[test]
+fn appearance_needs_a_strict_legacy_flag() {
+    for body in [
+        "",
+        "{",
+        "[true]",
+        "{}",
+        r#"{"appearance":{}}"#,
+        r#"{"genesis_footsteps":"true"}"#,
+        r#"{"genesis_footsteps":false,"genesis_footsteps":true}"#,
+    ] {
+        assert_eq!(
+            parse(body.as_bytes(), ISSUED),
+            Appearance::default(),
+            "{body}"
+        );
+    }
+    let stringly = V1.replacen("true", r#""true""#, 1);
+    assert_eq!(parse(stringly.as_bytes(), ISSUED), Appearance::default());
+}
+
+#[test]
+fn appearance_is_bound_to_the_signed_in_account() {
+    let w = signed_in();
+    assert_eq!(w.account.appearance_at("acct-1", ISSUED), full());
+    assert_eq!(w.mock.hits("/v1/account/cosmetics").len(), 1);
+    assert_eq!(
+        w.account.appearance_at("acct-2", ISSUED),
+        Appearance::default()
+    );
+    w.account.sign_out().unwrap();
+    assert_eq!(
+        w.account.appearance_at("acct-1", ISSUED),
+        Appearance::default()
+    );
+    assert_eq!(w.mock.hits("/v1/account/cosmetics").len(), 1);
 }
