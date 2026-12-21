@@ -99,4 +99,19 @@ Both PD2R launch paths (Standard Play and League Play) hand the game exactly one
 - Standard signed out gets `PD2R_ACCOUNT_APPEARANCE=null`. Standard spawns with the reply only while the same account is still signed in; a sign-out or switch during the read starts it with `null` instead. League keeps its usual signed-in, access and save checks.
 - Inherited `PD2R_ACCOUNT_APPEARANCE`, `PD2R_GENESIS_FOOTSTEPS` and `PD2R_PRESENTATION_PIPE` values are stripped from every game, so nothing stale reaches it. Other products get none of these.
 - The reply carries no identity or token, and the launcher logs neither the body nor any credential. Nothing is cached between launches.
-- The launcher starts no per-launch presentation companion yet, so `PD2R_PRESENTATION_PIPE` is never set and the game keeps account looks off for guests. The companion and refreshing the snapshot while a game runs (the pipe's `account` request) are #400, on this handoff.
+- A signed-in launch also gets its appearance companion (below) as `PD2R_PRESENTATION_PIPE`. Signed out, or when the pipe cannot be created, there is none and the game keeps its launch handoff only.
+
+### Appearance companion (#400)
+
+`account::companion::Companion` is the launcher end of the game's presentation pipe (version 1), one per signed-in PD2R launch, Standard or League:
+
+- **Pipe**: `\\.\pipe\pd2r-presentation-<32 random hex>`, created as the first and only instance, message mode, local clients only, with a protected DACL for the current Windows user alone. One request (at most 256 bytes; a larger one gets no reply) and one reply (at most 1024 bytes) per connection; each read and write waits at most 2 s, and an answer not ready within 1.5 s is a failed call.
+- **Lifetime**: started before the spawn, its name passed only to that game. It stops when that game's exit watch ends, when the spawn fails, and when an account change makes Standard start without the handoff.
+- **Account binding**: it holds no credential. Every answer is one `Account::send_as` call for the account that started the game, with the existing project bearer, renewal and limits. The account is checked again when the reply arrives, outside any lock during the request: a reply that lands after a sign-out or switch becomes `null` for `account` and a failed call otherwise. No token, account id or reply body goes into the environment or the log.
+- **Requests**: exactly the contract's members, no escapes or repeats, version 1, tokens `[A-Za-z0-9_-]{16,64}`, character names `[A-Za-z][A-Za-z_-]{1,14}`. Anything else gets `{"error":"bad_request"}`.
+  - `account`: `GET /v1/account/cosmetics`. A current, fully valid version 1 snapshot (`appearance::snapshot`) passes whole, so the game follows each entry's own `until`: an ended badge goes while a permanent title stays. Signed out or another account signed in: `null`, so the game owns nothing. Anything else, including a legacy-only, stale or oversized reply, a failed request or an extra member, is `{"error":"unavailable"}`: the game keeps its own snapshot until that lapses at its own `valid_until`.
+  - `game_open`: `POST /v1/account/games` with `{}`; only `{game, expires_at}` with a valid token passes.
+  - `game_close`: `POST /v1/account/games/close` with `{game}`; `{}` on success.
+  - `presentation`: `POST /v1/account/presentation` with `{game, character[, player]}`. Only a presentation with exactly the contract's members, bound to that game, character and (on renewal) join token, lasting at most 600 s, with at most 16 unique look ids and a well-formed proof passes, rebuilt from those members. The game verifies the proof itself.
+  - On those three, signed out or another account is a failed call, never sent as anyone else.
+- A late answer is dropped; the game retries after 30 s. Fixture tests drive this through a mock service and a real local pipe; they are not a game check.

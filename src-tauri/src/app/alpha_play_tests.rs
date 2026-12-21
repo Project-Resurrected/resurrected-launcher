@@ -26,7 +26,8 @@ use crate::state::{InstalledRelease, Preferences, StateStore};
 /// A pid no process can have, so the exit watch follows the root listing only.
 const PID: u32 = u32::MAX - 1;
 
-type Spawned = (PathBuf, Vec<String>, Vec<(String, String)>);
+type Env = Vec<(String, String)>;
+type Spawned = (PathBuf, Vec<String>, Env);
 
 /// Processes, versions and spawning in memory: D2R 3.4.95032 and loader 1.4.0-beta.
 #[derive(Clone, Default)]
@@ -35,6 +36,8 @@ struct Host {
     spawned: Arc<Mutex<Vec<Spawned>>>,
     /// Every spawn fails, as if the loader could not start.
     fail_spawn: Arc<AtomicBool>,
+    /// The environment each failed spawn was given.
+    refused: Arc<Mutex<Vec<Env>>>,
 }
 
 impl crate::game::GameHost for Host {
@@ -64,6 +67,7 @@ impl crate::game::GameHost for Host {
         env: &[(String, String)],
     ) -> io::Result<u32> {
         if self.fail_spawn.load(Ordering::SeqCst) {
+            self.refused.lock().unwrap().push(env.to_vec());
             return Err(io::Error::other("the loader could not start"));
         }
         self.spawned
@@ -310,9 +314,10 @@ fn alpha_play_spawns_the_isolated_profile_and_syncs_on_departure_and_exit() {
     let (exe, args, env) = &spawned[0];
     assert_eq!(exe, &r.root.join("D2RLoader.exe"));
     assert_eq!(args, &["-mod", ALPHA_FOLDER_NAME]);
-    assert_eq!(env.len(), 2);
+    assert_eq!(env.len(), 3);
     assert_eq!(env[0].0, "PD2R_ALPHA_RUN");
     assert_eq!(env[1], (APPEARANCE.into(), NO_LOOKS.into()));
+    assert_eq!(env[2].0, PIPE);
     let run = env[0].1.clone();
     assert!(run.len() == 32 && run.bytes().all(|b| b.is_ascii_hexdigit()));
     // A second Alpha Play while this one runs is refused and spawns nothing.
@@ -1845,6 +1850,15 @@ const APPEARANCE: &str = "PD2R_ACCOUNT_APPEARANCE";
 /// The rig service's cosmetics reply.
 const NO_LOOKS: &str = r#"{"genesis_footsteps":false}"#;
 
+const PIPE: &str = "PD2R_PRESENTATION_PIPE";
+
+/// `env` without the companion's pipe, and that pipe's name.
+fn split_pipe(mut env: Vec<(String, String)>) -> (Vec<(String, String)>, Option<String>) {
+    let at = env.iter().position(|(k, _)| k == PIPE);
+    let pipe = at.map(|i| env.remove(i).1);
+    (env, pipe)
+}
+
 fn env_of(env: &[(&str, &str)]) -> Vec<(String, String)> {
     env.iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1896,7 +1910,8 @@ fn appearance_is_account_wide_and_reaches_both_launch_paths() {
                 .as_deref(),
             Some("Bearer at-a")
         );
-        let mut env = r.host.spawned.lock().unwrap()[0].2.clone();
+        let (mut env, pipe) = split_pipe(r.host.spawned.lock().unwrap()[0].2.clone());
+        assert!(pipe.is_some(), "a signed-in launch gets its companion");
         if league {
             assert_eq!(env.remove(0).0, "PD2R_ALPHA_RUN");
         }
@@ -1908,6 +1923,63 @@ fn appearance_is_account_wide_and_reaches_both_launch_paths() {
         assert_eq!(env, if handed.is_some() { genesis } else { vec![] });
         r.end_game();
     }
+}
+
+/// Each signed-in game gets its own companion (#400), answering as the account
+/// that started it and only while that game runs; a failed start stops it.
+#[cfg(windows)]
+#[test]
+fn the_companion_lives_with_its_game_and_its_account() {
+    use crate::account::companion::tests::{over_pipe, snapshot_body};
+    use crate::account::tests::Answer;
+    const ACCOUNT: &[u8] = br#"{"op":"account","version":1}"#;
+    for league in [false, true] {
+        let r = rig();
+        if league {
+            r.play().unwrap();
+        } else {
+            r.play_standard().unwrap();
+        }
+        let (_, pipe) = split_pipe(r.host.spawned.lock().unwrap()[0].2.clone());
+        let pipe = pipe.unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let body = snapshot_body(now - 1, now + 900);
+        r.world
+            .force("GET /v1/account/cosmetics", Answer::new(200, body.clone()));
+        let got = over_pipe(&pipe, ACCOUNT).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&got).unwrap(),
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        );
+        if !league {
+            // Another account signs in mid-game: this game owns nothing now.
+            r.account.sign_out().unwrap();
+            r.account.sign_in().unwrap();
+            assert_eq!(over_pipe(&pipe, ACCOUNT).unwrap(), b"null");
+        }
+        r.end_game();
+        assert!(over_pipe(&pipe, ACCOUNT).is_err(), "stopped with its game");
+    }
+    let r = rig();
+    r.host.fail_spawn.store(true, Ordering::SeqCst);
+    r.play_standard().unwrap_err();
+    let (_, pipe) = split_pipe(r.host.refused.lock().unwrap()[0].clone());
+    assert!(
+        over_pipe(&pipe.unwrap(), ACCOUNT).is_err(),
+        "stopped with its failed start"
+    );
+    // Signed out: no companion at all.
+    r.host.fail_spawn.store(false, Ordering::SeqCst);
+    r.account.sign_out().unwrap();
+    r.play_standard().unwrap();
+    assert_eq!(
+        split_pipe(r.host.spawned.lock().unwrap()[0].2.clone()).1,
+        None
+    );
+    r.end_game();
 }
 
 #[test]
@@ -1935,10 +2007,9 @@ fn genesis_fails_closed_without_blocking_standard() {
         } else {
             "null"
         };
-        assert_eq!(
-            r.host.spawned.lock().unwrap().last().unwrap().2,
-            env_of(&[(APPEARANCE, handed)])
-        );
+        let (env, pipe) = split_pipe(r.host.spawned.lock().unwrap().last().unwrap().2.clone());
+        assert_eq!(env, env_of(&[(APPEARANCE, handed)]));
+        assert!(pipe.is_some());
         r.end_game();
     }
     r.account.sign_out().unwrap();
@@ -2046,10 +2117,8 @@ fn extensions_left_aside_are_put_back_on_every_path() {
             }
             "standard" => {
                 r.play_standard().unwrap();
-                assert_eq!(
-                    r.host.spawned.lock().unwrap()[0].2,
-                    env_of(&[(APPEARANCE, NO_LOOKS)])
-                );
+                let (env, _) = split_pipe(r.host.spawned.lock().unwrap()[0].2.clone());
+                assert_eq!(env, env_of(&[(APPEARANCE, NO_LOOKS)]));
             }
             _ => {
                 r.play().unwrap();

@@ -1,0 +1,990 @@
+//! The per-launch appearance companion (#400): the local end of the game's
+//! presentation pipe, version 1. It holds no credential of its own: each
+//! answer is one [`Account::send_as`] call for the account that started the
+//! game, so a sign-out or switch can never lend another account's rights. The
+//! game only ever sees checked, rebuilt values, never a service reply as is.
+//!
+//! Requests: `account`, `game_open`, `game_close` and `presentation` (see the
+//! game's verified presentation contract). One request (at most
+//! [`MAX_REQUEST`] bytes) and one reply (at most [`MAX_REPLY`]) per connection.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::{appearance, revoke, Account, Limit, Method};
+use crate::contract::{ErrorCode, LauncherError};
+
+pub const MAX_REQUEST: usize = 256;
+pub const MAX_REPLY: usize = 1024;
+/// The game waits 2 s for a reply; answer within this or not at all.
+const ANSWER_WITHIN: Duration = Duration::from_millis(1_500);
+const MAX_LOOKS: usize = 16;
+const MAX_LIFETIME: u64 = 600;
+
+/// `[A-Za-z0-9_-]{16,64}`: game and join tokens.
+fn token(s: &str) -> bool {
+    (16..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// D2R character names: `[A-Za-z][A-Za-z_-]{1,14}`.
+fn character(s: &str) -> bool {
+    let b = s.as_bytes();
+    (2..=15).contains(&b.len())
+        && b[0].is_ascii_alphabetic()
+        && b.iter()
+            .all(|c| c.is_ascii_alphabetic() || *c == b'_' || *c == b'-')
+}
+
+/// `[a-z][a-z0-9_]{0,31}`: look, title and badge ids.
+fn id(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=32).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+/// `<key_id>.<signature>`: a key id and unpadded base64url, nothing else.
+fn proof(s: &str) -> bool {
+    let b64 = |p: &str| {
+        !p.is_empty()
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    s.len() <= 200 && s.split_once('.').is_some_and(|(k, sig)| b64(k) && b64(sig))
+}
+
+/// `body` is one JSON object with exactly the members `want`, no escapes and
+/// no repeats (`T` refuses those), typed as `T`.
+fn strict<T: for<'de> Deserialize<'de>>(body: &[u8], want: &[&str]) -> Option<T> {
+    if !body.trim_ascii_start().starts_with(b"{") || body.contains(&b'\\') {
+        return None;
+    }
+    let tree: Value = serde_json::from_slice(body).ok()?;
+    let o = tree.as_object()?;
+    if o.len() != want.len() || !want.iter().all(|k| o.contains_key(*k)) {
+        return None;
+    }
+    serde_json::from_slice(body).ok()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Request {
+    Account,
+    GameOpen,
+    GameClose {
+        game: String,
+    },
+    Presentation {
+        game: String,
+        character: String,
+        player: Option<String>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wire {
+    op: String,
+    version: u64,
+    game: Option<String>,
+    character: Option<String>,
+    player: Option<String>,
+}
+
+fn request(body: &[u8]) -> Option<Request> {
+    if body.len() > MAX_REQUEST {
+        return None;
+    }
+    let tree: Value = serde_json::from_slice(body).ok()?;
+    let mut have: Vec<&str> = tree.as_object()?.keys().map(String::as_str).collect();
+    have.sort_unstable();
+    // `Wire` refuses unknown and repeated members; `only` below names the exact set.
+    let w: Wire = strict(body, &have)?;
+    if w.version != 1 {
+        return None;
+    }
+    let only = |want: &[&str]| {
+        let mut want: Vec<&str> = want.to_vec();
+        want.sort_unstable();
+        have == want
+    };
+    match (w.op.as_str(), w.game, w.character, w.player) {
+        ("account", ..) if only(&["op", "version"]) => Some(Request::Account),
+        ("game_open", ..) if only(&["op", "version"]) => Some(Request::GameOpen),
+        ("game_close", Some(game), None, None)
+            if only(&["op", "version", "game"]) && token(&game) =>
+        {
+            Some(Request::GameClose { game })
+        }
+        ("presentation", Some(game), Some(name), player)
+            if token(&game)
+                && character(&name)
+                && player.as_deref().is_none_or(token)
+                && only(if player.is_some() {
+                    &["op", "version", "game", "character", "player"][..]
+                } else {
+                    &["op", "version", "game", "character"][..]
+                }) =>
+        {
+            Some(Request::Presentation {
+                game,
+                character: name,
+                player,
+            })
+        }
+        _ => None,
+    }
+}
+
+const FAILED: &str = r#"{"error":"unavailable"}"#;
+
+fn failed() -> String {
+    FAILED.to_owned()
+}
+
+/// The reply for one request `body`, as `account_id`, read at `now()`.
+pub(crate) fn answer(
+    account: &Account,
+    account_id: &str,
+    body: &[u8],
+    now: impl FnOnce() -> u64,
+) -> String {
+    let Some(req) = request(body) else {
+        return r#"{"error":"bad_request"}"#.to_owned();
+    };
+    let stale = if req == Request::Account {
+        appearance::NONE
+    } else {
+        FAILED
+    };
+    let post = |path: &str, body: Value| {
+        account.send_as(account_id, Method::Post, path, Some(&body), Limit::Json)
+    };
+    let out = match req {
+        Request::Account => match account.send_as(
+            account_id,
+            Method::Get,
+            "/v1/account/cosmetics",
+            None,
+            Limit::Json,
+        ) {
+            // Signed out, or another account now: this game owns nothing any more.
+            Err(e) if e.code == ErrorCode::NotSignedIn => appearance::NONE.to_owned(),
+            // Only a current version 1 snapshot replaces the game's; anything
+            // else is a failed call, so it keeps its own until that lapses.
+            Ok(r) if r.status == 200 => appearance::snapshot(&r.body, now()).unwrap_or_else(failed),
+            _ => failed(),
+        },
+        Request::GameOpen => match post("/v1/account/games", json!({})) {
+            Ok(r) if r.status == 200 => game_opened(&r.body).unwrap_or_else(failed),
+            _ => failed(),
+        },
+        Request::GameClose { game } => {
+            match post("/v1/account/games/close", json!({ "game": game })) {
+                Ok(r) if r.status == 204 || r.status == 200 => "{}".to_owned(),
+                _ => failed(),
+            }
+        }
+        Request::Presentation {
+            game,
+            character,
+            player,
+        } => {
+            let mut ask = json!({ "game": game, "character": character });
+            if let Some(p) = &player {
+                ask["player"] = json!(p);
+            }
+            match post("/v1/account/presentation", ask) {
+                Ok(r) if r.status == 200 => {
+                    presented(&r.body, &game, &character, player.as_deref()).unwrap_or_else(failed)
+                }
+                _ => failed(),
+            }
+        }
+    };
+    // send_as checks the account when it takes the token; a reply that arrives
+    // after a sign-out or switch belongs to no one this game may show.
+    if account.while_signed_in_as(account_id, || Ok(())).is_err() {
+        return stale.to_owned();
+    }
+    if out.len() <= MAX_REPLY {
+        out
+    } else {
+        failed()
+    }
+}
+
+#[derive(Deserialize)]
+struct Opened {
+    game: String,
+    expires_at: u64,
+}
+
+fn game_opened(body: &[u8]) -> Option<String> {
+    let o: Opened = strict(body, &["game", "expires_at"])?;
+    token(&o.game).then(|| json!({ "game": o.game, "expires_at": o.expires_at }).to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    game: String,
+    player: String,
+}
+
+#[derive(Deserialize)]
+struct Presentation {
+    version: u64,
+    binding: Binding,
+    character: String,
+    issued_at: u64,
+    expires_at: u64,
+    looks: Vec<String>,
+    title: Option<String>,
+    badge: Option<String>,
+    proof: String,
+}
+
+/// A presentation for exactly this request, rebuilt from its checked members.
+fn presented(body: &[u8], game: &str, name: &str, player: Option<&str>) -> Option<String> {
+    let p: Presentation = strict(
+        body,
+        &[
+            "version",
+            "binding",
+            "character",
+            "issued_at",
+            "expires_at",
+            "looks",
+            "title",
+            "badge",
+            "proof",
+        ],
+    )?;
+    let b = &p.binding;
+    let mut looks: Vec<&str> = p.looks.iter().map(String::as_str).collect();
+    looks.sort_unstable();
+    let valid = p.version == 1
+        && b.game == game
+        && token(&b.player)
+        && player.is_none_or(|p| p == b.player)
+        && p.character == name
+        && p.issued_at < p.expires_at
+        && p.expires_at - p.issued_at <= MAX_LIFETIME
+        && p.looks.len() <= MAX_LOOKS
+        && looks.windows(2).all(|w| w[0] != w[1])
+        && p.looks
+            .iter()
+            .chain(&p.title)
+            .chain(&p.badge)
+            .all(|i| id(i))
+        && proof(&p.proof);
+    valid.then(|| {
+        json!({
+            "version": 1,
+            "binding": { "game": &b.game, "player": &b.player },
+            "character": p.character,
+            "issued_at": p.issued_at,
+            "expires_at": p.expires_at,
+            "looks": p.looks,
+            "title": p.title,
+            "badge": p.badge,
+            "proof": p.proof,
+        })
+        .to_string()
+    })
+}
+
+/// [`answer`] on its own thread, given up after [`ANSWER_WITHIN`] so the game's
+/// 2 s wait never sees a late reply.
+// shortcut: a late answer is dropped (the game retries after 30 s); keep it for
+// the next request if slow service calls make refreshes miss in practice.
+fn answer_in_time(account: &Arc<Account>, account_id: &str, body: Vec<u8>) -> String {
+    let (tx, rx) = mpsc::channel();
+    let (account, account_id) = (Arc::clone(account), account_id.to_owned());
+    std::thread::spawn(move || {
+        let _ = tx.send(answer(&account, &account_id, &body, revoke::now));
+    });
+    rx.recv_timeout(ANSWER_WITHIN).unwrap_or_else(|_| failed())
+}
+
+/// A running companion: its pipe lives until this is dropped.
+pub struct Companion {
+    name: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Companion {
+    /// Opens a fresh pipe for one game of `account_id`. Its name goes to that
+    /// game only, as `PD2R_PRESENTATION_PIPE`.
+    pub fn start(account: Arc<Account>, account_id: &str) -> Result<Self, LauncherError> {
+        let name = format!("pd2r-presentation-{}", crate::alpha::sync::random_hex()?);
+        let stop = Arc::new(AtomicBool::new(false));
+        let account_id = account_id.to_owned();
+        let serve = move |body: Vec<u8>| answer_in_time(&account, &account_id, body);
+        let thread = pipe::serve(&name, Arc::clone(&stop), serve)
+            .map_err(|e| LauncherError::new(ErrorCode::Internal, format!("companion pipe: {e}")))?;
+        Ok(Self {
+            name,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// The pipe's name, without the `\\.\pipe\` prefix.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Drop for Companion {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(windows)]
+mod pipe {
+    //! One message-mode pipe instance for the current Windows user only, local
+    //! clients only, served one connection at a time with bounded waits.
+
+    use std::io;
+    use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, LocalFree, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE,
+        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+        TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+        PIPE_ACCESS_DUPLEX,
+    };
+    use windows_sys::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, GetCurrentProcess, OpenProcessToken, ResetEvent, WaitForSingleObject,
+    };
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+    use super::{MAX_REPLY, MAX_REQUEST};
+
+    const IO_WAIT: Duration = Duration::from_secs(2);
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    struct Owned(HANDLE);
+    // The handles are used by the serving thread only.
+    unsafe impl Send for Owned {}
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// This process's user SID as a string, for the pipe's DACL.
+    fn user_sid() -> io::Result<String> {
+        unsafe {
+            let mut token = null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let token = Owned(token);
+            let mut buf = vec![0u64; 64];
+            let mut len = 0;
+            if GetTokenInformation(
+                token.0,
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 8) as u32,
+                &mut len,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut text = null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let n = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+            LocalFree(text.cast());
+            Ok(sid)
+        }
+    }
+
+    pub(super) fn serve(
+        name: &str,
+        stop: Arc<AtomicBool>,
+        answer: impl Fn(Vec<u8>) -> String + Send + 'static,
+    ) -> io::Result<JoinHandle<()>> {
+        // Protected DACL: the current user only (no Everyone read, no inheritance).
+        let sddl = wide(&format!("D:P(A;;GA;;;{})", user_sid()?));
+        let (pipe, event) = unsafe {
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                null_mut(),
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd,
+                bInheritHandle: 0,
+            };
+            // First instance only: an existing pipe of that name is never joined.
+            let pipe = CreateNamedPipeW(
+                wide(&format!(r"\\.\pipe\{name}")).as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                MAX_REPLY as u32,
+                MAX_REQUEST as u32,
+                0,
+                &sa,
+            );
+            let created = io::Error::last_os_error();
+            LocalFree(sd);
+            if pipe == INVALID_HANDLE_VALUE {
+                return Err(created);
+            }
+            let pipe = Owned(pipe);
+            let event = CreateEventW(null(), 1, 0, null());
+            if event.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            (pipe, Owned(event))
+        };
+        Ok(std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                if connect(&pipe, &event, &stop) {
+                    one(&pipe, &event, &stop, &answer);
+                }
+                unsafe { DisconnectNamedPipe(pipe.0) };
+            }
+        }))
+    }
+
+    /// Waits for `started` to finish: `None` on failure, after `limit` or on stop.
+    fn finish(
+        pipe: &Owned,
+        io: &mut OVERLAPPED,
+        started: i32,
+        limit: Option<Duration>,
+        stop: &AtomicBool,
+    ) -> Option<u32> {
+        unsafe {
+            if started == 0 && GetLastError() != ERROR_IO_PENDING {
+                return None;
+            }
+            let begun = Instant::now();
+            while WaitForSingleObject(io.hEvent, 100) != WAIT_OBJECT_0 {
+                if stop.load(Ordering::SeqCst) || limit.is_some_and(|l| begun.elapsed() >= l) {
+                    let mut n = 0;
+                    CancelIoEx(pipe.0, io);
+                    GetOverlappedResult(pipe.0, io, &mut n, 1);
+                    return None;
+                }
+            }
+            let mut n = 0;
+            (GetOverlappedResult(pipe.0, io, &mut n, 0) != 0).then_some(n)
+        }
+    }
+
+    fn overlapped(event: &Owned) -> OVERLAPPED {
+        unsafe { ResetEvent(event.0) };
+        OVERLAPPED {
+            hEvent: event.0,
+            ..unsafe { std::mem::zeroed() }
+        }
+    }
+
+    fn connect(pipe: &Owned, event: &Owned, stop: &AtomicBool) -> bool {
+        let mut io = overlapped(event);
+        let started = unsafe { ConnectNamedPipe(pipe.0, &mut io) };
+        if started == 0 && unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
+            return true;
+        }
+        let ok = finish(pipe, &mut io, started, None, stop).is_some();
+        if !ok && !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        ok
+    }
+
+    /// One request and its reply. An oversized request (more than one message
+    /// buffer) fails the read and gets no reply.
+    fn one(pipe: &Owned, event: &Owned, stop: &AtomicBool, answer: &impl Fn(Vec<u8>) -> String) {
+        let mut buf = vec![0u8; MAX_REQUEST];
+        let mut io = overlapped(event);
+        let started = unsafe {
+            ReadFile(
+                pipe.0,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                null_mut(),
+                &mut io,
+            )
+        };
+        let Some(n) = finish(pipe, &mut io, started, Some(IO_WAIT), stop) else {
+            return;
+        };
+        buf.truncate(n as usize);
+        let reply = answer(buf);
+        if stop.load(Ordering::SeqCst) || reply.len() > MAX_REPLY {
+            return;
+        }
+        let mut io = overlapped(event);
+        let started = unsafe {
+            WriteFile(
+                pipe.0,
+                reply.as_ptr(),
+                reply.len() as u32,
+                null_mut(),
+                &mut io,
+            )
+        };
+        if finish(pipe, &mut io, started, Some(IO_WAIT), stop).is_none() {
+            return;
+        }
+        // Disconnecting discards an unread reply: wait for the client to close.
+        let mut drain = [0u8; 1];
+        let mut io = overlapped(event);
+        let started = unsafe { ReadFile(pipe.0, drain.as_mut_ptr(), 1, null_mut(), &mut io) };
+        let _ = finish(pipe, &mut io, started, Some(IO_WAIT), stop);
+    }
+}
+
+#[cfg(not(windows))]
+mod pipe {
+    use std::io;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::thread::JoinHandle;
+
+    /// No companion off Windows: the game keeps its launch handoff only.
+    pub(super) fn serve(
+        _: &str,
+        _: Arc<AtomicBool>,
+        _: impl Fn(Vec<u8>) -> String + Send + 'static,
+    ) -> io::Result<JoinHandle<()>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::account::appearance::{parse, Appearance};
+    use crate::account::tests::Answer;
+    use crate::alpha::sync::tests::World;
+
+    const T: u64 = 1_797_789_600;
+    const GAME: &str = "gameToken_0123456789";
+    const PLAYER: &str = "joinToken-0123456789";
+    const PROOF: &str =
+        "test-1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    /// A current snapshot: the title is permanent, the badge ends at `T + 300`.
+    pub(crate) fn snapshot_body(issued: u64, until: u64) -> String {
+        json!({"genesis_footsteps": false, "appearance": {"version": 1, "revision": 3,
+            "issued_at": issued, "valid_until": until, "looks": [{"id": "angelic_wings", "until": null}],
+            "title": {"id": "genesis_founder", "until": null},
+            "badge": {"id": "member_2", "until": issued + 300}}})
+        .to_string()
+    }
+
+    fn presentation(game: &str, player: &str, name: &str, life: u64) -> Value {
+        json!({"version": 1, "binding": {"game": game, "player": player}, "character": name,
+            "issued_at": T, "expires_at": T + life, "looks": ["angelic_wings"],
+            "title": "genesis_founder", "badge": null, "proof": PROOF})
+    }
+
+    fn ask(account: &Account, id: &str, req: &Value, now: u64) -> String {
+        answer(account, id, req.to_string().as_bytes(), || now)
+    }
+
+    #[test]
+    fn only_the_contract_requests_are_read() {
+        for good in [
+            json!({"op": "account", "version": 1}),
+            json!({"op": "game_open", "version": 1}),
+            json!({"op": "game_close", "version": 1, "game": GAME}),
+            json!({"op": "presentation", "version": 1, "game": GAME, "character": "Example"}),
+            json!({"op": "presentation", "version": 1, "game": GAME, "character": "Ex_am-ple", "player": PLAYER}),
+        ] {
+            assert!(request(good.to_string().as_bytes()).is_some(), "{good}");
+        }
+        let long = format!(
+            r#"{{"op":"account","version":1}}{}"#,
+            " ".repeat(MAX_REQUEST)
+        );
+        for bad in [
+            r#"{"op":"account","version":2}"#.to_owned(),
+            r#"{"op":"account","version":1,"x":1}"#.to_owned(),
+            r#"{"op":"account","version":1,"version":1}"#.to_owned(),
+            r#"{"op":"account","version":1,"game":null}"#.to_owned(),
+            r#"{"op":"acc\u006funt","version":1}"#.to_owned(),
+            r#"["account",1]"#.to_owned(),
+            r#"{"op":"game_close","version":1,"game":"short"}"#.to_owned(),
+            format!(r#"{{"op":"game_open","version":1,"game":"{GAME}"}}"#),
+            format!(r#"{{"op":"presentation","version":1,"game":"{GAME}","character":"1abc"}}"#),
+            format!(
+                r#"{{"op":"presentation","version":1,"game":"{GAME}","character":"Example","player":null}}"#
+            ),
+            format!(
+                r#"{{"op":"presentation","version":1,"game":"{GAME}","character":"Example","account":"a"}}"#
+            ),
+            long,
+        ] {
+            assert_eq!(request(bad.as_bytes()), None, "{bad}");
+        }
+        let w = World::new();
+        assert_eq!(
+            answer(&w.account("a"), "a", b"{", || T),
+            r#"{"error":"bad_request"}"#
+        );
+    }
+
+    /// The running refresh: a current snapshot replaces the game's; a lapsed
+    /// badge ends on its own `until` while the permanent title stays.
+    #[test]
+    fn account_refresh_passes_a_current_snapshot_and_its_expiry() {
+        let w = World::new();
+        let a = w.account("a");
+        let req = json!({"op": "account", "version": 1});
+        w.force(
+            "GET /v1/account/cosmetics",
+            Answer::new(200, snapshot_body(T, T + 900)),
+        );
+        let got = ask(&a, "a", &req, T);
+        assert_eq!(
+            serde_json::from_str::<Value>(&got).unwrap(),
+            serde_json::from_str::<Value>(&snapshot_body(T, T + 900)).unwrap()
+        );
+        assert_eq!(
+            w.mock.hits("/v1/account/cosmetics")[0].auth.as_deref(),
+            Some("Bearer at-a")
+        );
+        let before = parse(got.as_bytes(), T + 299);
+        assert_eq!(
+            (before.title, before.badge),
+            (Some("genesis_founder"), Some("member_2"))
+        );
+        let after = parse(got.as_bytes(), T + 300);
+        assert_eq!((after.title, after.badge), (Some("genesis_founder"), None));
+        assert_eq!(after.looks, ["angelic_wings"]);
+        // Anything short of a current snapshot is a failed call, never `null`:
+        // the game keeps its own snapshot until that lapses.
+        for answer in [
+            Answer::new(200, snapshot_body(T, T + 900)),
+            Answer::new(200, r#"{"genesis_footsteps":true}"#),
+            Answer::new(
+                200,
+                snapshot_body(T, T + 900).replacen('{', r#"{"account_id":"a","#, 1),
+            ),
+            Answer::new(503, snapshot_body(T, T + 900)),
+        ] {
+            w.force("GET /v1/account/cosmetics", answer);
+            assert_eq!(ask(&a, "a", &req, T + 900), FAILED);
+        }
+    }
+
+    /// Signed out or switched: this game owns nothing; no other account's
+    /// rights, and no request goes out as anyone else.
+    #[test]
+    fn sign_out_or_switch_hands_off_nothing() {
+        let w = World::new();
+        let account = w.account("a");
+        let req = json!({"op": "account", "version": 1});
+        let other = w.account("b");
+        w.force(
+            "GET /v1/account/cosmetics",
+            Answer::new(200, snapshot_body(T, T + 900)),
+        );
+        assert_eq!(ask(&other, "a", &req, T), "null");
+        account.sign_out().unwrap();
+        assert_eq!(ask(&account, "a", &req, T), "null");
+        let present =
+            json!({"op": "presentation", "version": 1, "game": GAME, "character": "Example"});
+        assert_eq!(ask(&account, "a", &present, T), FAILED);
+        let open = json!({"op": "game_open", "version": 1});
+        assert_eq!(ask(&account, "a", &open, T), FAILED);
+        assert!(w.mock.hits("/v1/account/presentation").is_empty());
+        assert!(w.mock.hits("/v1/account/games").is_empty());
+        assert!(w.mock.hits("/v1/account/cosmetics").is_empty());
+    }
+
+    #[test]
+    fn games_open_and_close_as_the_launching_account() {
+        let w = World::new();
+        let a = w.account("a");
+        let open = json!({"op": "game_open", "version": 1});
+        w.force(
+            "POST /v1/account/games",
+            Answer::new(200, json!({"game": GAME, "expires_at": T}).to_string()),
+        );
+        assert_eq!(
+            ask(&a, "a", &open, T),
+            json!({"game": GAME, "expires_at": T}).to_string()
+        );
+        assert_eq!(w.mock.hits("/v1/account/games")[0].body, json!({}));
+        for bad in [
+            json!({"game": GAME, "expires_at": T, "account": "a"}),
+            json!({"game": "short", "expires_at": T}),
+            json!({"game": GAME}),
+        ] {
+            w.force("POST /v1/account/games", Answer::new(200, bad.to_string()));
+            assert_eq!(ask(&a, "a", &open, T), FAILED, "{bad}");
+        }
+        w.force("POST /v1/account/games/close", Answer::new(204, ""));
+        let close = json!({"op": "game_close", "version": 1, "game": GAME});
+        assert_eq!(ask(&a, "a", &close, T), "{}");
+        assert_eq!(
+            w.mock.hits("/v1/account/games/close")[0].body,
+            json!({"game": GAME})
+        );
+        assert_eq!(
+            w.mock.hits("/v1/account/games/close")[0].auth.as_deref(),
+            Some("Bearer at-a")
+        );
+    }
+
+    #[test]
+    fn presentations_are_rebuilt_for_exactly_the_request() {
+        let w = World::new();
+        let a = w.account("a");
+        let first =
+            json!({"op": "presentation", "version": 1, "game": GAME, "character": "Example"});
+        let good = presentation(GAME, PLAYER, "Example", 600);
+        w.force(
+            "POST /v1/account/presentation",
+            Answer::new(200, good.to_string()),
+        );
+        let got = ask(&a, "a", &first, T);
+        assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), good);
+        assert!(got.len() <= MAX_REPLY);
+        assert_eq!(
+            w.mock.hits("/v1/account/presentation")[0].body,
+            json!({"game": GAME, "character": "Example"})
+        );
+        // Renewal names its join token and gets that one back.
+        let renew = json!({"op": "presentation", "version": 1, "game": GAME, "character": "Example", "player": PLAYER});
+        w.force(
+            "POST /v1/account/presentation",
+            Answer::new(200, good.to_string()),
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&ask(&a, "a", &renew, T)).unwrap(),
+            good
+        );
+        assert_eq!(
+            w.mock.hits("/v1/account/presentation")[1].body,
+            json!({"game": GAME, "character": "Example", "player": PLAYER})
+        );
+        let mut extra = good.clone();
+        extra["account_id"] = json!("a");
+        let mut bound_extra = good.clone();
+        bound_extra["binding"]["account"] = json!("a");
+        let mut many = good.clone();
+        many["looks"] = json!((0..17).map(|i| format!("look_{i}")).collect::<Vec<_>>());
+        let mut bad_proof = good.clone();
+        bad_proof["proof"] = json!("no-dot");
+        for (req, bad) in [
+            (&first, extra),
+            (&first, bound_extra),
+            (&first, many),
+            (&first, bad_proof),
+            (
+                &first,
+                presentation("otherGame_0123456789", PLAYER, "Example", 600),
+            ),
+            (&first, presentation(GAME, PLAYER, "Another", 600)),
+            (&first, presentation(GAME, PLAYER, "Example", 601)),
+            (
+                &renew,
+                presentation(GAME, "otherJoin_0123456789", "Example", 600),
+            ),
+        ] {
+            w.force(
+                "POST /v1/account/presentation",
+                Answer::new(200, bad.to_string()),
+            );
+            assert_eq!(ask(&a, "a", req, T), FAILED, "{bad}");
+        }
+        w.force(
+            "POST /v1/account/presentation",
+            Answer::new(404, r#"{"error":"unknown_game"}"#),
+        );
+        assert_eq!(ask(&a, "a", &first, T), FAILED);
+    }
+
+    /// A reply that arrives after a sign-out or switch never reaches the game:
+    /// `null` for the account, a failed call for the rest.
+    #[test]
+    fn a_reply_after_sign_out_or_switch_is_dropped() {
+        let present =
+            json!({"op": "presentation", "version": 1, "game": GAME, "character": "Example"});
+        let cases = [
+            (
+                "/v1/account/cosmetics",
+                "GET /v1/account/cosmetics",
+                snapshot_body(T, T + 900),
+                json!({"op": "account", "version": 1}),
+                "null",
+            ),
+            (
+                "/v1/account/presentation",
+                "POST /v1/account/presentation",
+                presentation(GAME, PLAYER, "Example", 600).to_string(),
+                present,
+                FAILED,
+            ),
+            (
+                "/v1/account/games",
+                "POST /v1/account/games",
+                json!({"game": GAME, "expires_at": T}).to_string(),
+                json!({"op": "game_open", "version": 1}),
+                FAILED,
+            ),
+        ];
+        for switch in [false, true] {
+            for (path, route, reply, req, want) in &cases {
+                let w = World::new();
+                let account = Arc::new(w.account("a"));
+                w.force(route, Answer::new(200, reply.clone()));
+                let (entered, release) = w.hold(path);
+                let (a, body) = (Arc::clone(&account), req.to_string());
+                let asked = std::thread::spawn(move || answer(&a, "a", body.as_bytes(), || T));
+                entered.recv_timeout(Duration::from_secs(30)).unwrap();
+                account.sign_out().unwrap();
+                if switch {
+                    account.sign_in().unwrap();
+                }
+                release.send(()).unwrap();
+                assert_eq!(asked.join().unwrap(), *want, "{path} switch={switch}");
+                assert_eq!(w.mock.hits(path).len(), 1);
+            }
+        }
+    }
+
+    /// The service ends a snapshot at its first `until`: the badge's. The fresh
+    /// reply at that cutoff is title only; the old one is never served past it.
+    #[test]
+    fn a_badge_cutoff_ends_the_snapshot_and_the_next_keeps_the_title() {
+        let cut = T + 300;
+        let old = json!({"genesis_footsteps": false, "appearance": {"version": 1, "revision": 3,
+            "issued_at": T, "valid_until": cut, "looks": [],
+            "title": {"id": "genesis_founder", "until": null},
+            "badge": {"id": "member_2", "until": cut}}})
+        .to_string();
+        let fresh = json!({"genesis_footsteps": false, "appearance": {"version": 1, "revision": 5,
+            "issued_at": cut, "valid_until": cut + 900, "looks": [],
+            "title": {"id": "genesis_founder", "until": null}, "badge": null}})
+        .to_string();
+        let w = World::new();
+        let a = w.account("a");
+        let req = json!({"op": "account", "version": 1});
+        w.force("GET /v1/account/cosmetics", Answer::new(200, old.clone()));
+        let first = ask(&a, "a", &req, T);
+        let shown = parse(first.as_bytes(), cut - 1);
+        assert_eq!(
+            (shown.title, shown.badge),
+            (Some("genesis_founder"), Some("member_2"))
+        );
+        // At the cutoff the old snapshot grants nothing, title included...
+        assert_eq!(parse(first.as_bytes(), cut), Appearance::default());
+        // ...and a late copy of it is a failed call, never served again.
+        w.force("GET /v1/account/cosmetics", Answer::new(200, old));
+        assert_eq!(ask(&a, "a", &req, cut), FAILED);
+        w.force("GET /v1/account/cosmetics", Answer::new(200, fresh));
+        let next = ask(&a, "a", &req, cut);
+        let shown = parse(next.as_bytes(), cut);
+        assert_eq!((shown.title, shown.badge), (Some("genesis_founder"), None));
+        assert!(shown.looks.is_empty());
+    }
+
+    /// One request and its reply over the real local pipe, from outside.
+    #[cfg(windows)]
+    pub(crate) fn over_pipe(name: &str, request: &[u8]) -> std::io::Result<Vec<u8>> {
+        use std::io::{Read, Write};
+        let mut pipe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(format!(r"\\.\pipe\{name}"))?;
+        pipe.write_all(request)?;
+        let mut reply = vec![0u8; MAX_REPLY];
+        let n = pipe.read(&mut reply)?;
+        reply.truncate(n);
+        Ok(reply)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_pipe_answers_one_request_per_connection_until_dropped() {
+        let w = World::new();
+        let account = Arc::new(w.account("a"));
+        let c = Companion::start(Arc::clone(&account), "a").unwrap();
+        let name = c.name().to_owned();
+        let suffix = name.strip_prefix("pd2r-presentation-").unwrap();
+        assert!((16..=64).contains(&suffix.len()) && token(suffix));
+        // The same name again is refused: a pipe is never shared.
+        assert!(pipe::serve(&name, Arc::default(), |_| String::new()).is_err());
+        let now = revoke::now();
+        w.force(
+            "GET /v1/account/cosmetics",
+            Answer::new(200, snapshot_body(now - 1, now + 900)),
+        );
+        let got = over_pipe(&name, br#"{"op":"account","version":1}"#).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&got).unwrap(),
+            serde_json::from_str::<Value>(&snapshot_body(now - 1, now + 900)).unwrap()
+        );
+        // A second connection works too; an oversized request gets no reply.
+        assert_eq!(
+            over_pipe(&name, b"{").unwrap(),
+            br#"{"error":"bad_request"}"#
+        );
+        assert!(over_pipe(&name, &[b' '; MAX_REQUEST + 1]).map_or(true, |r| r.is_empty()));
+        account.sign_out().unwrap();
+        assert_eq!(
+            over_pipe(&name, br#"{"op":"account","version":1}"#).unwrap(),
+            b"null"
+        );
+        drop(c);
+        assert!(over_pipe(&name, br#"{"op":"account","version":1}"#).is_err());
+    }
+}

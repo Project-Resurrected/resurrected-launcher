@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter, Runtime, State};
 use super::game::Tracked;
 use super::operations::{locked, Launcher, PROGRESS_EVENT};
 use super::winapi::ProcessHandle;
+use crate::account::companion::Companion;
 use crate::account::{Account, AccountStatus, AlphaAccess};
 use crate::alpha::sync::wire::Track;
 use crate::alpha::sync::{random_hex, read_hint, AlphaSync, LeagueStatus};
@@ -172,7 +173,9 @@ impl Launcher {
         self.refuse_running_game(&root)?;
         let pulled = sync.pull(account, &account_id, &alpha_manifest.release_id, pin)?;
         let (rights, body) = account.launch_appearance(&account_id);
-        let appearance = launch::appearance_env(&rights, body);
+        // Stopped with this game's exit watch, or dropped if it never starts (#400).
+        let companion = Companion::start(Arc::clone(account), &account_id).ok();
+        let appearance = launch::companion_env(&rights, body, companion.as_ref());
         // Publication and spawn under the operation lock, like Play.
         let running = self.running();
         running.refuse_any()?;
@@ -256,6 +259,7 @@ impl Launcher {
             process: ProcessHandle::open(game.pid),
             read_ahead: None,
             after_exit: Some(after_exit),
+            companion,
         };
         locked(&self.startup)?.remove(&product);
         let launcher = Arc::clone(self);
