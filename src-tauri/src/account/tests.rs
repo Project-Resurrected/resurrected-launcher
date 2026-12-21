@@ -1483,7 +1483,7 @@ fn malformed_or_unsupported_appearance_falls_back_to_the_legacy_flag() {
     let raw = [
         // An extra envelope member.
         V1.replacen('{', r#"{"extra":1,"#, 1),
-        // Duplicate keys at every level.
+        // Duplicate keys inside the appearance block.
         V1.replacen(r#""revision":12"#, r#""revision":12,"revision":13"#, 1),
         V1.replacen(r#""looks":"#, r#""looks":[],"looks":"#, 1),
         V1.replacen(
@@ -1495,11 +1495,6 @@ fn malformed_or_unsupported_appearance_falls_back_to_the_legacy_flag() {
             r#""badge":{"id":"member_2""#,
             r#""badge":{"id":"member_1","id":"member_2""#,
             1,
-        ),
-        format!(
-            r#"{},"appearance":{}}}"#,
-            &V1[..V1.len() - 1],
-            &V1[V1.find(r#""appearance":"#).unwrap() + 13..V1.len() - 1]
         ),
     ];
     bodies.extend(raw.map(String::into_bytes));
@@ -1594,6 +1589,17 @@ fn launch_handoff_forwards_only_a_checked_appearance() {
     // Stale or future v1: nothing, not even the legacy flag.
     assert_eq!(handoff(V1.as_bytes(), UNTIL), "null");
     assert_eq!(handoff(V1.as_bytes(), ISSUED - 1), "null");
+
+    // A repeated envelope field invalidates even the legacy grant.
+    let repeated = format!(
+        r#"{},"appearance":{}}}"#,
+        &V1[..V1.len() - 1],
+        &V1[V1.find(r#""appearance":"#).unwrap() + 13..V1.len() - 1]
+    );
+    for now in [ISSUED, ISSUED - 1, UNTIL] {
+        assert_eq!(parse(repeated.as_bytes(), now), Appearance::default());
+        assert_eq!(handoff(repeated.as_bytes(), now), "null");
+    }
     // Unknown or private members drop the body to the legacy flag alone.
     let legacy_true = r#"{"genesis_footsteps":true}"#;
     for body in [
@@ -1628,6 +1634,9 @@ fn launch_handoff_forwards_only_a_checked_appearance() {
         b"{\"genesis_footsteps\":false,\"genesis_footsteps\":true}",
         b"{\"genesis\\u005ffootsteps\":true}",
         b"{\"genesis_footsteps\":true,\"n\":\"\\u0000\"}",
+        b"{\"genesis_footsteps\":true,\"appearance\":null,\"appearance\":{}}",
+        b"{\"genesis_footsteps\":true,\"appearance\":{},\"appearance\":null}",
+        b"{\"genesis_footsteps\":true,\"x\":\"\xff\"}",
         b"\xff",
     ] {
         assert_eq!(handoff(body, ISSUED), "null", "{body:?}");

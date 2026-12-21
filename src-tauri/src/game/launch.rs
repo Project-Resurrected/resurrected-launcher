@@ -19,7 +19,7 @@ const APPEARANCE: &str = "PD2R_ACCOUNT_APPEARANCE";
 /// The per-launch companion's pipe; never passed until a companion exists.
 const PRESENTATION_PIPE: &str = "PD2R_PRESENTATION_PIPE";
 
-/// The account appearance handoff for one PD2R game (#399): `body` verbatim as
+/// The account appearance handoff for one PD2R game (#399): the checked body as
 /// `PD2R_ACCOUNT_APPEARANCE` (`null` owns nothing), plus the older Genesis flag
 /// for game builds before it. Any `PD2R_ACCOUNT_APPEARANCE` value overrides that
 /// flag in builds that read both.

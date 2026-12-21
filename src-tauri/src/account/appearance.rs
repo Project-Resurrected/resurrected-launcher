@@ -59,7 +59,8 @@ fn legacy(body: &[u8]) -> Option<bool> {
     if !body.trim_ascii_start().starts_with(b"{") || body.contains(&b'\\') {
         return None;
     }
-    serde_json::from_slice::<Legacy>(body)
+    // Ignored fields can contain invalid UTF-8 when parsed directly from bytes.
+    serde_json::from_str::<Legacy>(std::str::from_utf8(body).ok()?)
         .ok()
         .map(|l| l.genesis_footsteps)
 }
@@ -67,6 +68,9 @@ fn legacy(body: &[u8]) -> Option<bool> {
 #[derive(Deserialize)]
 struct Legacy {
     genesis_footsteps: bool,
+    // Track presence, even for null, to reject a second top-level appearance.
+    #[serde(rename = "appearance")]
+    _appearance: Option<serde::de::IgnoredAny>,
 }
 
 /// The exact envelope of a version 1 snapshot. Duplicate keys and wrong
