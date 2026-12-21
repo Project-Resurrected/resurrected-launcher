@@ -851,10 +851,16 @@ impl Account {
     /// The account's known appearance rights now (#398); empty when signed out,
     /// for another account or on any failed request. Never cached.
     pub fn appearance(&self, account_id: &str) -> appearance::Appearance {
-        self.appearance_at(account_id, revoke::now())
+        self.appearance_with(account_id, revoke::now)
     }
 
-    pub(crate) fn appearance_at(&self, account_id: &str, now: u64) -> appearance::Appearance {
+    /// `clock` is read only once the reply is in, after any renewal and retry,
+    /// so a slow reply is judged at its arrival.
+    pub(crate) fn appearance_with(
+        &self,
+        account_id: &str,
+        clock: impl FnOnce() -> u64,
+    ) -> appearance::Appearance {
         match self.send_as(
             account_id,
             Method::Get,
@@ -862,7 +868,7 @@ impl Account {
             None,
             Limit::Json,
         ) {
-            Ok(reply) if reply.status == 200 => appearance::parse(&reply.body, now),
+            Ok(reply) if reply.status == 200 => appearance::parse(&reply.body, clock()),
             _ => appearance::Appearance::default(),
         }
     }

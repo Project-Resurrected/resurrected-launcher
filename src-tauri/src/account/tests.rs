@@ -304,6 +304,10 @@ fn identity(
             let (status, body) = *alpha.lock().unwrap();
             (status, body.to_owned())
         }
+        // The first access token is refused, so a renewal and retry come first.
+        "/v1/account/cosmetics" if hit.auth.as_deref() == Some("Bearer access-1") => {
+            (401, "{}".into())
+        }
         "/v1/account/cosmetics" => (200, V1.to_owned()),
         _ => (404, "{}".into()),
     })
@@ -744,7 +748,10 @@ fn without_a_service_standard_needs_no_account() {
     );
     assert_eq!(account.status(), AccountStatus::Unavailable);
     assert!(!account.genesis_footsteps("a"));
-    assert_eq!(account.appearance_at("a", ISSUED), Appearance::default());
+    assert_eq!(
+        account.appearance_with("a", || ISSUED),
+        Appearance::default()
+    );
     assert_eq!(account.alpha_access(), AlphaAccess::SignedOut);
     assert_eq!(
         account.sign_in().unwrap_err().code,
@@ -1430,9 +1437,36 @@ fn malformed_or_unsupported_appearance_falls_back_to_the_legacy_flag() {
         |a| a["revision"] = json!(-1),
         |a| a["revision"] = json!(12.5),
         |a| a["issued_at"] = json!("1797789600"),
+        |a| a["valid_until"] = a["issued_at"].clone(),
+        |a| a["valid_until"] = json!(ISSUED - 1),
+        // Every v1 member is required; title and badge may be null, never omitted.
+        |a| drop(a.as_object_mut().unwrap().remove("version")),
+        |a| drop(a.as_object_mut().unwrap().remove("revision")),
+        |a| drop(a.as_object_mut().unwrap().remove("issued_at")),
+        |a| drop(a.as_object_mut().unwrap().remove("valid_until")),
+        |a| drop(a.as_object_mut().unwrap().remove("looks")),
+        |a| drop(a.as_object_mut().unwrap().remove("title")),
+        |a| drop(a.as_object_mut().unwrap().remove("badge")),
+        |a| drop(a["looks"][1].as_object_mut().unwrap().remove("id")),
+        |a| drop(a["badge"].as_object_mut().unwrap().remove("until")),
+        // Positional arrays are not objects.
+        |a| *a = Value::Array(a.as_object().unwrap().values().cloned().collect()),
+        |a| a["looks"][2] = json!(["angelic_wings", null]),
         |a| {
-            a.as_object_mut().unwrap().remove("looks");
+            a["looks"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(["angelic_wings", null]))
         },
+        |a| a["title"] = json!(["genesis_founder", null]),
+        |a| a["badge"] = json!(["member_2", null]),
+        |a| a["looks"] = json!({ "id": "angelic_wings", "until": null }),
+        // No unknown members on the snapshot or its grants.
+        |a| a["extra"] = json!(1),
+        |a| a["looks"][2]["extra"] = json!(1),
+        |a| a["title"]["extra"] = json!(1),
+        |a| a["badge"]["extra"] = json!(1),
+        // Ids: unique and well formed.
         |a| a["looks"][1]["id"] = json!("angelic_wings"),
         |a| a["looks"][1]["id"] = json!("Angelic"),
         |a| a["looks"][1]["id"] = json!("9lives"),
@@ -1441,24 +1475,43 @@ fn malformed_or_unsupported_appearance_falls_back_to_the_legacy_flag() {
         |a| a["title"]["id"] = json!("bad-id"),
         |a| a["badge"]["until"] = json!(-1),
         |a| a["badge"]["until"] = json!(1.5),
-        |a| {
-            a["badge"].as_object_mut().unwrap().remove("until");
-        },
         // The legacy flag must agree with a permanent genesis look.
         |a| a["looks"][0]["until"] = json!(UNTIL),
-        |a| {
-            a["looks"].as_array_mut().unwrap().remove(0);
-        },
+        |a| drop(a["looks"].as_array_mut().unwrap().remove(0)),
     ];
-    for (i, edit) in edits.into_iter().enumerate() {
-        assert_eq!(parse(&v1(edit), ISSUED), genesis_only(), "edit {i}");
+    let mut bodies: Vec<Vec<u8>> = edits.into_iter().map(v1).collect();
+    let raw = [
+        // An extra envelope member.
+        V1.replacen('{', r#"{"extra":1,"#, 1),
+        // Duplicate keys at every level.
+        V1.replacen(r#""revision":12"#, r#""revision":12,"revision":13"#, 1),
+        V1.replacen(r#""looks":"#, r#""looks":[],"looks":"#, 1),
+        V1.replacen(
+            r#"{"id":"angelic_wings""#,
+            r#"{"id":"angelic_wings","id":"angelic_wings""#,
+            1,
+        ),
+        V1.replacen(
+            r#""badge":{"id":"member_2""#,
+            r#""badge":{"id":"member_1","id":"member_2""#,
+            1,
+        ),
+        format!(
+            r#"{},"appearance":{}}}"#,
+            &V1[..V1.len() - 1],
+            &V1[V1.find(r#""appearance":"#).unwrap() + 13..V1.len() - 1]
+        ),
+    ];
+    bodies.extend(raw.map(String::into_bytes));
+    for (i, body) in bodies.iter().enumerate() {
+        // Malformed falls back to the strict legacy flag even when stale or early.
+        for now in [ISSUED, ISSUED - 1, UNTIL] {
+            assert_eq!(parse(body, now), genesis_only(), "body {i} at {now}");
+        }
     }
     // A legacy-false body that claims a permanent genesis look gets nothing.
     let lying = V1.replacen("true", "false", 1);
     assert_eq!(parse(lying.as_bytes(), ISSUED), Appearance::default());
-    // Duplicate keys inside the snapshot are malformed too.
-    let dup = V1.replacen(r#""revision":12"#, r#""revision":12,"revision":13"#, 1);
-    assert_eq!(parse(dup.as_bytes(), ISSUED), genesis_only());
 }
 
 #[test]
@@ -1485,16 +1538,43 @@ fn appearance_needs_a_strict_legacy_flag() {
 #[test]
 fn appearance_is_bound_to_the_signed_in_account() {
     let w = signed_in();
-    assert_eq!(w.account.appearance_at("acct-1", ISSUED), full());
-    assert_eq!(w.mock.hits("/v1/account/cosmetics").len(), 1);
+    assert_eq!(w.account.appearance_with("acct-1", || ISSUED), full());
+    assert_eq!(w.mock.hits("/v1/account/cosmetics").len(), 2);
     assert_eq!(
-        w.account.appearance_at("acct-2", ISSUED),
+        w.account.appearance_with("acct-2", || ISSUED),
         Appearance::default()
     );
     w.account.sign_out().unwrap();
     assert_eq!(
-        w.account.appearance_at("acct-1", ISSUED),
+        w.account.appearance_with("acct-1", || ISSUED),
         Appearance::default()
     );
-    assert_eq!(w.mock.hits("/v1/account/cosmetics").len(), 1);
+    assert_eq!(w.mock.hits("/v1/account/cosmetics").len(), 2);
+}
+
+#[test]
+fn appearance_is_judged_when_the_reply_arrives() {
+    let w = signed_in();
+    let seen = || {
+        (
+            w.mock.hits("/v1/auth/refresh").len(),
+            w.mock.hits("/v1/account/cosmetics").len(),
+        )
+    };
+    // The clock is read after the refused token, its renewal and the retry.
+    let at = |want, now| {
+        move || {
+            assert_eq!(seen(), want);
+            now
+        }
+    };
+    assert_eq!(
+        w.account.appearance_with("acct-1", at((1, 2), UNTIL - 1)),
+        full()
+    );
+    // Asked inside the window, but the reply arrives at valid_until.
+    assert_eq!(
+        w.account.appearance_with("acct-1", at((1, 3), UNTIL)),
+        Appearance::default()
+    );
 }
