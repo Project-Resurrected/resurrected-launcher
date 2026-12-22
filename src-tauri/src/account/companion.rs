@@ -946,14 +946,25 @@ pub(crate) mod tests {
         assert!(shown.looks.is_empty());
     }
 
-    /// One request and its reply over the real local pipe, from outside.
+    /// One request and its reply over the real local pipe, from outside. As the
+    /// game does, it waits out a pipe that is busy between two connections.
     #[cfg(windows)]
     pub(crate) fn over_pipe(name: &str, request: &[u8]) -> std::io::Result<Vec<u8>> {
         use std::io::{Read, Write};
-        let mut pipe = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(format!(r"\\.\pipe\{name}"))?;
+        const BUSY: Option<i32> = Some(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY as i32);
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        let mut pipe = loop {
+            let opened = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!(r"\\.\pipe\{name}"));
+            match opened {
+                Err(e) if e.raw_os_error() == BUSY && std::time::Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                done => break done?,
+            }
+        };
         pipe.write_all(request)?;
         let mut reply = vec![0u8; 16 * 1024];
         let n = pipe.read(&mut reply)?;

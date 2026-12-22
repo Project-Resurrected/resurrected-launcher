@@ -40,7 +40,7 @@ const TICK: Duration = Duration::from_millis(250);
 
 const SIGNED_OUT: &str = r#"{"error":"signed_out"}"#;
 
-/// `[A-Za-z][A-Za-z0-9_-]{2,15}`: an account's public name.
+/// `[A-Za-z][A-Za-z0-9_-]{2,15}`: a PD2R username, one per account.
 fn username(s: &str) -> bool {
     (3..=16).contains(&s.len())
         && s.as_bytes()[0].is_ascii_alphabetic()
@@ -145,7 +145,7 @@ impl Queue {
 struct Shared {
     account: Arc<Account>,
     account_id: String,
-    /// [`Account::sign_outs`] at the start: any later sign-out ends this.
+    /// [`Account::ended_sessions`] at the start: any later end ends this too.
     signed_in_at: u64,
     queue: Mutex<Queue>,
     wake: Condvar,
@@ -157,9 +157,9 @@ impl Shared {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Never waits for the network: only the sign-out count, not the session.
+    /// Never waits for the network: only the count of ended sessions.
     fn signed_out(&self) -> bool {
-        self.account.sign_outs() != self.signed_in_at
+        self.account.ended_sessions() != self.signed_in_at
     }
 
     /// The pipe's answer: local memory only.
@@ -240,6 +240,10 @@ struct Cursor {
     last: u64,
 }
 
+/// Held while the cursor file is read and written: the last launch's worker can
+/// still be finishing when the next one starts.
+static CURSORS: Mutex<()> = Mutex::new(());
+
 fn cursors(file: &PathBuf) -> BTreeMap<String, Cursor> {
     std::fs::read(file)
         .ok()
@@ -258,8 +262,10 @@ fn error_code(body: &[u8]) -> String {
 /// Why a whisper to `to` was not sent, for the player.
 fn refusal(code: &str, to: &str, retry_after: Option<u64>) -> String {
     match code {
-        "username_required" => "Choose a username on the website before you whisper.".into(),
-        "unknown_recipient" => format!("No player is named {to}."),
+        "username_required" => "Choose a PD2R username on the website before you whisper.".into(),
+        "unknown_recipient" => format!(
+            "No player has the PD2R username {to}. Character and Discord names don't work here."
+        ),
         "not_enrolled" => {
             "Your account is not in this League season yet. Save and exit once, then try again."
                 .into()
@@ -402,7 +408,7 @@ impl Worker {
 
     /// Stores the newest message the game has shown, or passed over.
     fn save(&mut self) {
-        let shown = {
+        let mut shown = {
             let q = self.shared.queue();
             let Some(c) = self.cursor.as_ref().filter(|_| !q.ended) else {
                 return;
@@ -413,10 +419,23 @@ impl Worker {
                 last: waiting.map_or(c.last, |id| id - 1),
             }
         };
-        if self.saved.as_ref() == Some(&shown) {
+        // `saved` can be ahead only after a merge with another launch's cursor.
+        let done = |s: &Cursor| s.store == shown.store && s.last >= shown.last;
+        if self.saved.as_ref().is_some_and(done) {
             return;
         }
+        let _file = CURSORS.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = cursors(&self.file);
+        // A later launch may have stored more meanwhile: never move it back, nor
+        // return to a message store it has already left.
+        if let Some(c) = all.get(&self.shared.account_id) {
+            let ours = self.saved.as_ref().is_some_and(|s| s.store == c.store);
+            if c.store == shown.store {
+                shown.last = shown.last.max(c.last);
+            } else if !ours {
+                return;
+            }
+        }
         all.insert(self.shared.account_id.clone(), shown.clone());
         let bytes = serde_json::to_vec(&all).expect("serializable");
         // A failed write is tried again on the next tick; at worst lines repeat.
@@ -428,13 +447,17 @@ impl Worker {
     /// Sends the oldest queued whisper once; returns how long to wait before the
     /// next try. A retry carries the same id, so it can never arrive twice.
     fn send(&mut self) -> Duration {
-        let (body, to, until) = match self.shared.queue().sends.front() {
-            Some(o) => (
-                json!({ "request_id": o.id, "to": o.to, "text": o.text }),
-                o.to.clone(),
-                o.until,
-            ),
-            None => return Duration::ZERO,
+        let (body, to, until) = {
+            let q = self.shared.queue();
+            match q.sends.front() {
+                // Its answer is a line too: it waits until the game has room for it.
+                Some(o) if q.lines.len() < MAX_LINES => (
+                    json!({ "request_id": o.id, "to": o.to, "text": o.text }),
+                    o.to.clone(),
+                    o.until,
+                ),
+                _ => return Duration::ZERO,
+            }
         };
         let text = body["text"].as_str().unwrap_or_default();
         let line = match self.post("/v1/market/send", &body) {
@@ -454,7 +477,11 @@ impl Worker {
                     .filter(|n| username(n));
                 Ok(name.unwrap_or(to))
             }
-            Ok(r) if r.status < 500 => Err(refusal(&error_code(&r.body), &to, r.retry_after)),
+            // A first 429 is final. After an unanswered try the whisper may already
+            // be stored, so a 429 then says nothing about it: try again.
+            Ok(r) if r.status < 500 && !(r.status == 429 && self.send_fails > 0) => {
+                Err(refusal(&error_code(&r.body), &to, r.retry_after))
+            }
             unanswered => {
                 let after = unanswered.ok().and_then(|r| r.retry_after);
                 let wait = Duration::from_secs(backoff(self.send_fails, 2, after));
@@ -538,7 +565,7 @@ impl Whispers {
         file: PathBuf,
     ) -> Result<Self, LauncherError> {
         // Counted before the check, so a sign-out in between is never missed.
-        let signed_in_at = account.sign_outs();
+        let signed_in_at = account.ended_sessions();
         account.while_signed_in_as(account_id, || Ok(()))?;
         let name = format!("pd2r-chat-{}", crate::alpha::sync::random_hex()?);
         let shared = Arc::new(Shared {
@@ -615,7 +642,7 @@ pub(crate) mod tests {
         let shared = Arc::new(Shared {
             account: Arc::clone(account),
             account_id: "a".into(),
-            signed_in_at: account.sign_outs(),
+            signed_in_at: account.ended_sessions(),
             queue: Mutex::default(),
             wake: Condvar::new(),
             stop: Arc::default(),
@@ -836,11 +863,15 @@ pub(crate) mod tests {
     fn each_refusal_is_one_plain_line() {
         let mut r = rig();
         for (i, (status, code, want)) in [
-            (403, "username_required", "Choose a username on the website"),
+            (
+                403,
+                "username_required",
+                "Choose a PD2R username on the website before you whisper.",
+            ),
             (
                 404,
                 "unknown_recipient",
-                "No player is named exampleseller.",
+                "No player has the PD2R username exampleseller. Character and Discord names don't work here.",
             ),
             (
                 403,
@@ -926,21 +957,95 @@ pub(crate) mod tests {
         }
     }
 
+    /// The service ended A's session: B signing in on this PC must never let A's
+    /// still-running game read what is queued for A.
+    #[test]
+    fn a_session_the_service_ends_ends_it_too() {
+        let r = rig();
+        r.worker
+            .shared
+            .queue()
+            .push(Some(1), "from", Some("Bob"), "private");
+        r.w.force("POST /v1/auth/refresh", Answer::new(401, "{}"));
+        // Any part of the launcher can be the one to find out.
+        let e = r.account.send(Method::Get, "/v1/alpha/access", None);
+        assert_eq!(e.unwrap_err().code, ErrorCode::NotSignedIn);
+        r.account.sign_in().unwrap();
+        let poll = json!({"op": "poll", "version": 1, "ack": 0});
+        assert_eq!(r.ask(poll), json!({"error": "signed_out"}));
+        assert!(r.worker.shared.queue().lines.is_empty());
+    }
+
+    #[test]
+    fn a_limit_on_a_retry_is_not_a_refusal() {
+        let mut r = rig();
+        r.whisper(ID, "x");
+        r.force(SEND, 503, r#"{"error":"busy"}"#);
+        r.worker.send();
+        r.force(SEND, 429, r#"{"error":"rate_limited"}"#);
+        assert_eq!(r.worker.send(), Duration::from_secs(4));
+        assert!(r.poll(0).is_empty());
+        r.force(SEND, 200, SENT);
+        r.worker.send();
+        assert_eq!(r.poll(0)[0]["kind"], "to");
+    }
+
+    #[test]
+    fn confirmations_and_notes_count_as_lines() {
+        let mut r = rig();
+        for _ in 0..MAX_LINES {
+            r.worker.shared.queue().push(None, "note", None, "x");
+        }
+        r.whisper(ID, "x");
+        r.worker.send();
+        assert!(r.w.mock.hits(SEND).is_empty(), "waits for room");
+        r.poll(1);
+        r.force(SEND, 200, SENT);
+        r.worker.send();
+        let q = r.worker.shared.queue();
+        assert_eq!((q.lines.len(), q.sends.len()), (MAX_LINES, 0));
+    }
+
+    #[test]
+    fn a_leftover_worker_never_moves_the_cursor_back() {
+        let at = |store: &str, last| {
+            Some(Cursor {
+                store: store.into(),
+                last,
+            })
+        };
+        let mut old = rig();
+        let stored = |r: &Rig| cursors(&r.worker.file).remove("a");
+        old.worker.cursor = at(STORE, 5);
+        old.worker.save();
+        let mut next = worker(&old.w, &old.account);
+        next.cursor = at(STORE, 9);
+        next.save();
+        old.worker.cursor = at(STORE, 7);
+        old.worker.save();
+        assert_eq!(stored(&old), at(STORE, 9));
+        // It may still move it on, and the running game goes on from there.
+        old.worker.cursor = at(STORE, 11);
+        old.worker.save();
+        next.cursor = at(STORE, 10);
+        next.save();
+        assert_eq!(stored(&old), at(STORE, 11));
+        // The running game changed to another store: the old one stays gone.
+        let other = "f".repeat(32);
+        next.cursor = at(&other, 2);
+        next.save();
+        old.worker.cursor = at(STORE, 12);
+        old.worker.save();
+        assert_eq!(stored(&old), at(&other, 2));
+    }
+
     /// Over the real local pipe: a whisper goes out and is confirmed while the
     /// service holds a request, nothing syncs outside a game, and a sign-out is
     /// told once before the pipe closes.
     #[cfg(windows)]
     #[test]
     fn the_pipe_never_waits_and_syncs_only_in_game() {
-        // As the game does: a pipe between two connections is busy, not gone.
-        let over_pipe = |name: &str, body: &[u8]| loop {
-            match crate::account::companion::tests::over_pipe(name, body) {
-                Err(e) if e.raw_os_error() == Some(231) => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                done => return done,
-            }
-        };
+        use crate::account::companion::tests::over_pipe;
         let w = World::new();
         let account = Arc::new(w.account("a"));
         let playing = Arc::new(AtomicBool::new(false));
