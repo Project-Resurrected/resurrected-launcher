@@ -25,6 +25,7 @@ mod revoke;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod tests;
+pub mod whispers;
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -469,6 +470,12 @@ impl Account {
 
     fn epoch(&self) -> MutexGuard<'_, u64> {
         self.epoch.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many sign-outs so far; a switch needs one too. Never waits for the
+    /// network, unlike `session` (a renewal holds that).
+    pub(crate) fn sign_outs(&self) -> u64 {
+        *self.epoch()
     }
 
     fn service(&self) -> Result<&Service, LauncherError> {

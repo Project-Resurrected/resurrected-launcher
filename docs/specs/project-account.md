@@ -97,7 +97,7 @@ Both PD2R launch paths (Standard Play and League Play) hand the game exactly one
   - anything else (not an object, a missing or ill-typed flag, a repeated flag or top-level `appearance`, any backslash escape, not UTF-8), a failed request or a non-200 reply: `null`.
 - `PD2R_GENESIS_FOOTSTEPS=1` beside it only when that reply grants an active `genesis_footsteps` look, for game builds that predate the handoff. Builds that read both ignore it once `PD2R_ACCOUNT_APPEARANCE` is set.
 - Standard signed out gets `PD2R_ACCOUNT_APPEARANCE=null`. Standard spawns with the reply only while the same account is still signed in; a sign-out or switch during the read starts it with `null` instead. League keeps its usual signed-in, access and save checks.
-- Inherited `PD2R_ACCOUNT_APPEARANCE`, `PD2R_GENESIS_FOOTSTEPS` and `PD2R_PRESENTATION_PIPE` values are stripped from every game, so nothing stale reaches it. Other products get none of these.
+- Inherited `PD2R_ACCOUNT_APPEARANCE`, `PD2R_GENESIS_FOOTSTEPS`, `PD2R_PRESENTATION_PIPE` and `PD2R_CHAT_PIPE` values are stripped from every game, so nothing stale reaches it. Other products get none of these.
 - The reply carries no identity or token, and the launcher logs neither the body nor any credential. Nothing is cached between launches.
 - A signed-in launch also gets its appearance companion (below) as `PD2R_PRESENTATION_PIPE`. Signed out, or when the pipe cannot be created, there is none and the game keeps its launch handoff only.
 
@@ -115,3 +115,18 @@ Both PD2R launch paths (Standard Play and League Play) hand the game exactly one
   - `presentation`: `POST /v1/account/presentation` with `{game, character[, player]}`. Only a presentation with exactly the contract's members, bound to that game, character and (on renewal) join token, lasting at most 600 s, with at most 16 unique look ids and a well-formed proof passes, rebuilt from those members. The game verifies the proof itself.
   - On those three, signed out or another account is a failed call, never sent as anyone else.
 - A late answer is dropped; the game retries after 30 s. Fixture tests drive this through a mock service and a real local pipe; they are not a game check.
+
+### Account whispers (#405)
+
+`account::whispers::Whispers` is the launcher end of the game's whisper pipe (version 1), one per League launch. Its name goes to that game only, as `PD2R_CHAT_PIPE`. Standard gets none.
+
+- **Pipe**: `\\.\pipe\pd2r-chat-<32 random hex>`, with the same access rules and waits as the companion's pipe and one request and reply per connection. A request is at most 4 KB (a larger one gets no reply), a reply at most 16 KB. Ordinary JSON escapes, exactly the members below, no repeats; anything else gets `{"error":"bad_request"}`.
+- **Requests**:
+  - `{"op":"poll","version":1,"ack":<n>}`: every line up to `seq` n is on screen. The reply is `{"lines":[...]}` with the next lines, repeated until acknowledged: `{"seq","kind":"from"|"to","name","text"}` or `{"seq","kind":"note","text"}`. A `note` is one plain sentence for the player.
+  - `{"op":"send","version":1,"id","to","text"}`: `id` is `[A-Za-z0-9_-]{16,64}` and is the service's request id too, so a repeat of either call never sends twice. `{"ok":true}` means queued; `{"error":"busy"}` means eight are already waiting.
+- **Never waits**: the pipe only reads and writes the local queue (at most 64 lines and 8 sends). One worker does all network work through `Account::send_as`.
+- **Sync**: only while the game's session marker of this run says in-game, about every 5 s plus up to 1 s at random, and never sooner than the service's `next_in`. That sync is also the presence heartbeat. 429, 503 and no answer back off from 10 s to 2 minutes, or longer when `Retry-After` says so. Messages that do not fit the queue stay at the service for the next sync.
+- **Last message shown**: `whispers.json` in the League sync folder keeps the message store id and the last message the game acknowledged, per account. With none stored, or another store id, the game gets at most the 10 newest messages of the last 24 hours. Messages the player sent are not shown again.
+- **Sends**: an unanswered send is retried with its id for 30 s. Each refusal is one line: no username yet, unknown name, not in this season, suspended, too many whispers, sign in again, or not available right now.
+- **Account binding**: bound to the account that started the game. A sign-out or switch clears the queue at once, is answered `{"error":"signed_out"}`, and then the pipe closes. It never comes back for that game. No token, account id or message goes into the environment or the log.
+- **Lifetime**: as the companion's. A send still in flight when the game exits may finish; nothing new starts.

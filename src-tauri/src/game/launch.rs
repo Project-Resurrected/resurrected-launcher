@@ -19,6 +19,8 @@ const GENESIS: &str = "PD2R_GENESIS_FOOTSTEPS";
 const APPEARANCE: &str = "PD2R_ACCOUNT_APPEARANCE";
 /// The per-launch appearance companion's pipe (#400).
 const PRESENTATION_PIPE: &str = "PD2R_PRESENTATION_PIPE";
+/// The whisper pipe of one League game (#405).
+pub(crate) const CHAT_PIPE: &str = "PD2R_CHAT_PIPE";
 
 /// The account appearance handoff plus, when `companion` runs, its pipe name:
 /// the game asks it for running refreshes and presentations (#400).
@@ -57,6 +59,7 @@ fn inherited_appearance_never_grants_ownership() {
         "pd2r_genesis_footsteps",
         "PD2R_ACCOUNT_APPEARANCE",
         "pd2r_presentation_pipe",
+        "PD2R_CHAT_PIPE",
     ] {
         assert!(not_inherited(name), "{name}");
     }
@@ -179,13 +182,14 @@ const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 /// `__COMPAT_LAYER` (e.g. `DetectorsAppHealth`) applies Windows compatibility
 /// shims to every descendant, and under it D2R fails its offline licence check
 /// ("not been online in the last 30 days"); `MOZ_*` is Firefox's own state.
-/// Account appearance comes only from this launch's account (#399), never an
-/// inherited value.
+/// Account appearance and the whisper pipe come only from this launch's account
+/// (#399, #405), never an inherited value.
 fn not_inherited(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     name == GENESIS
         || name == APPEARANCE
         || name == PRESENTATION_PIPE
+        || name == CHAT_PIPE
         || name == "__COMPAT_LAYER"
         || name.starts_with("MOZ_")
 }
