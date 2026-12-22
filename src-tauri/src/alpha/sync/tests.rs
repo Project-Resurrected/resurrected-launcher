@@ -117,6 +117,10 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
         .and_then(|a| a.strip_prefix("Bearer at-"))
         .unwrap_or("")
         .to_owned();
+    // Whispers (#405) while a game runs: an outage here, answered as one.
+    if hit.path.starts_with("/v1/market/") {
+        return Answer::new(503, r#"{"error":"unavailable"}"#);
+    }
     if hit.path == "/v1/account/cosmetics" {
         return Answer::new(200, r#"{"genesis_footsteps":false}"#);
     }
@@ -291,6 +295,10 @@ impl World {
 
     pub(crate) fn sync(&self) -> AlphaSync {
         self.sync_for(S1)
+    }
+
+    pub(crate) fn dir_path(&self) -> &Path {
+        self.dir.path()
     }
 
     pub(crate) fn live(&self) -> PathBuf {

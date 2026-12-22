@@ -332,7 +332,8 @@ impl Companion {
         let stop = Arc::new(AtomicBool::new(false));
         let account_id = account_id.to_owned();
         let serve = move |body: Vec<u8>| answer_in_time(&account, &account_id, body);
-        let thread = pipe::serve(&name, Arc::clone(&stop), serve)
+        let limits = (MAX_REQUEST, MAX_REPLY);
+        let thread = pipe::serve(&name, limits, Arc::clone(&stop), serve)
             .map_err(|e| LauncherError::new(ErrorCode::Internal, format!("companion pipe: {e}")))?;
         Ok(Self {
             name,
@@ -357,9 +358,10 @@ impl Drop for Companion {
 }
 
 #[cfg(windows)]
-mod pipe {
+pub(super) mod pipe {
     //! One message-mode pipe instance for the current Windows user only, local
-    //! clients only, served one connection at a time with bounded waits.
+    //! clients only, served one connection at a time with bounded waits. The
+    //! whisper pipe ([`crate::account::whispers`]) uses it too.
 
     use std::io;
     use std::ptr::{null, null_mut};
@@ -392,8 +394,6 @@ mod pipe {
         CreateEventW, GetCurrentProcess, OpenProcessToken, ResetEvent, WaitForSingleObject,
     };
     use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-
-    use super::{MAX_REPLY, MAX_REQUEST};
 
     const IO_WAIT: Duration = Duration::from_secs(2);
 
@@ -442,8 +442,10 @@ mod pipe {
         }
     }
 
-    pub(super) fn serve(
+    /// `limits`: the largest request and reply in bytes.
+    pub(in crate::account) fn serve(
         name: &str,
+        limits: (usize, usize),
         stop: Arc<AtomicBool>,
         answer: impl Fn(Vec<u8>) -> String + Send + 'static,
     ) -> io::Result<JoinHandle<()>> {
@@ -471,8 +473,8 @@ mod pipe {
                 PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
-                MAX_REPLY as u32,
-                MAX_REQUEST as u32,
+                limits.1 as u32,
+                limits.0 as u32,
                 0,
                 &sa,
             );
@@ -491,7 +493,7 @@ mod pipe {
         Ok(std::thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
                 if connect(&pipe, &event, &stop) {
-                    one(&pipe, &event, &stop, &answer);
+                    one(&pipe, &event, limits, &stop, &answer);
                 }
                 unsafe { DisconnectNamedPipe(pipe.0) };
             }
@@ -547,8 +549,14 @@ mod pipe {
 
     /// One request and its reply. An oversized request (more than one message
     /// buffer) fails the read and gets no reply.
-    fn one(pipe: &Owned, event: &Owned, stop: &AtomicBool, answer: &impl Fn(Vec<u8>) -> String) {
-        let mut buf = vec![0u8; MAX_REQUEST];
+    fn one(
+        pipe: &Owned,
+        event: &Owned,
+        limits: (usize, usize),
+        stop: &AtomicBool,
+        answer: &impl Fn(Vec<u8>) -> String,
+    ) {
+        let mut buf = vec![0u8; limits.0];
         let mut io = overlapped(event);
         let started = unsafe {
             ReadFile(
@@ -564,7 +572,7 @@ mod pipe {
         };
         buf.truncate(n as usize);
         let reply = answer(buf);
-        if stop.load(Ordering::SeqCst) || reply.len() > MAX_REPLY {
+        if stop.load(Ordering::SeqCst) || reply.len() > limits.1 {
             return;
         }
         let mut io = overlapped(event);
@@ -589,15 +597,16 @@ mod pipe {
 }
 
 #[cfg(not(windows))]
-mod pipe {
+pub(super) mod pipe {
     use std::io;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     use std::thread::JoinHandle;
 
     /// No companion off Windows: the game keeps its launch handoff only.
-    pub(super) fn serve(
+    pub(in crate::account) fn serve(
         _: &str,
+        _: (usize, usize),
         _: Arc<AtomicBool>,
         _: impl Fn(Vec<u8>) -> String + Send + 'static,
     ) -> io::Result<JoinHandle<()>> {
@@ -937,16 +946,27 @@ pub(crate) mod tests {
         assert!(shown.looks.is_empty());
     }
 
-    /// One request and its reply over the real local pipe, from outside.
+    /// One request and its reply over the real local pipe, from outside. As the
+    /// game does, it waits out a pipe that is busy between two connections.
     #[cfg(windows)]
     pub(crate) fn over_pipe(name: &str, request: &[u8]) -> std::io::Result<Vec<u8>> {
         use std::io::{Read, Write};
-        let mut pipe = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(format!(r"\\.\pipe\{name}"))?;
+        const BUSY: Option<i32> = Some(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY as i32);
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        let mut pipe = loop {
+            let opened = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!(r"\\.\pipe\{name}"));
+            match opened {
+                Err(e) if e.raw_os_error() == BUSY && std::time::Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                done => break done?,
+            }
+        };
         pipe.write_all(request)?;
-        let mut reply = vec![0u8; MAX_REPLY];
+        let mut reply = vec![0u8; 16 * 1024];
         let n = pipe.read(&mut reply)?;
         reply.truncate(n);
         Ok(reply)
@@ -962,7 +982,7 @@ pub(crate) mod tests {
         let suffix = name.strip_prefix("pd2r-presentation-").unwrap();
         assert!((16..=64).contains(&suffix.len()) && token(suffix));
         // The same name again is refused: a pipe is never shared.
-        assert!(pipe::serve(&name, Arc::default(), |_| String::new()).is_err());
+        assert!(pipe::serve(&name, (1, 1), Arc::default(), |_| String::new()).is_err());
         let now = revoke::now();
         w.force(
             "GET /v1/account/cosmetics",

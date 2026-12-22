@@ -430,6 +430,11 @@ impl AlphaSync {
         parts.iter().fold(self.root.clone(), |p, s| p.join(s))
     }
 
+    /// Where the whisper pipe keeps the last message shown per account (#405).
+    pub(crate) fn whispers(&self) -> PathBuf {
+        self.path(&["whispers.json"])
+    }
+
     fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, LauncherError> {
         match fs::read(path) {
             Ok(b) => serde_json::from_slice(&b)

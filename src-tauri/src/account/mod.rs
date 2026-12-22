@@ -25,6 +25,7 @@ mod revoke;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod tests;
+pub mod whispers;
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -392,8 +393,9 @@ pub struct Account {
     pending: Mutex<Option<Arc<AtomicBool>>>,
     /// Sign-outs the service has not confirmed yet (#334).
     revocations: Arc<revoke::Revocations>,
-    /// Counts sign-outs. Held only briefly, never across a request, so a sign-out
-    /// lands at once even while a renewal holds `session` (#334).
+    /// Counts ended sessions: sign-outs, and ones the service ended (#405). Held
+    /// only briefly, never across a request, so a sign-out lands at once even
+    /// while a renewal holds `session` (#334).
     epoch: Mutex<u64>,
     sign_in_timeout: Duration,
 }
@@ -469,6 +471,13 @@ impl Account {
 
     fn epoch(&self) -> MutexGuard<'_, u64> {
         self.epoch.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many sessions have ended, by a sign-out or by the service; a switch
+    /// needs one too. Never waits for the network, unlike `session` (a renewal
+    /// holds that).
+    pub(crate) fn ended_sessions(&self) -> u64 {
+        *self.epoch()
     }
 
     fn service(&self) -> Result<&Service, LauncherError> {
@@ -742,9 +751,10 @@ impl Account {
             }
             Err(e) if e.code == ErrorCode::SignInRefused => {
                 // The service ended this session (revoked, signed out elsewhere, rotated away).
-                let epoch = self.epoch();
+                let mut epoch = self.epoch();
                 if *epoch == session.epoch {
                     let _ = self.store.clear();
+                    *epoch += 1;
                 }
                 drop(epoch);
                 *guard = None;

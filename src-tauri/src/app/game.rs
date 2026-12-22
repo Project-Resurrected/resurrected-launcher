@@ -16,6 +16,7 @@ use super::operations::{
 };
 use super::winapi::{self, ProcessHandle};
 use crate::account::companion::Companion;
+use crate::account::whispers::Whispers;
 use crate::account::{Account, AccountStatus};
 use crate::catalog::{self, Availability, Feed, FEED_IDENTITY};
 use crate::contract::{
@@ -664,6 +665,7 @@ impl Launcher {
             read_ahead: None,
             after_exit: None,
             companion,
+            whispers: None,
         };
         locked(&self.startup)?.remove(product);
         let launcher = Arc::clone(self);
@@ -734,6 +736,7 @@ impl Launcher {
                 // the game as exited.
                 drop(t.read_ahead.take());
                 drop(t.companion.take());
+                drop(t.whispers.take());
                 // Always run: a failed watch must still stop what the Play started.
                 if let Some(after) = t.after_exit.take() {
                     after(exited.is_some());
@@ -927,6 +930,8 @@ pub(super) struct Tracked {
     pub(super) after_exit: Option<Box<dyn FnOnce(bool) + Send>>,
     /// This game's appearance companion (#400), stopped when the watch ends.
     pub(super) companion: Option<Companion>,
+    /// This League game's whisper pipe (#405), stopped with it too.
+    pub(super) whispers: Option<Whispers>,
 }
 
 /// `get_product_state`: installed and recommended releases, the running operation,

@@ -13,6 +13,7 @@ use super::game::Tracked;
 use super::operations::{locked, Launcher, PROGRESS_EVENT};
 use super::winapi::ProcessHandle;
 use crate::account::companion::Companion;
+use crate::account::whispers::Whispers;
 use crate::account::{Account, AccountStatus, AlphaAccess};
 use crate::alpha::sync::wire::Track;
 use crate::alpha::sync::{random_hex, read_hint, AlphaSync, LeagueStatus};
@@ -175,7 +176,28 @@ impl Launcher {
         let (rights, body) = account.launch_appearance(&account_id);
         // Stopped with this game's exit watch, or dropped if it never starts (#400).
         let companion = Companion::start(Arc::clone(account), &account_id).ok();
-        let appearance = launch::companion_env(&rights, body, companion.as_ref());
+        let mut appearance = launch::companion_env(&rights, body, companion.as_ref());
+        let run = random_hex()?;
+        // The game's own marker says when it is in a game: only then does it
+        // count as present (#405).
+        let in_game = {
+            let (launcher, root, run) = (Arc::clone(self), root.clone(), run.clone());
+            let live = sync.save_folder().to_path_buf();
+            move || {
+                read_hint(&live, &run).is_some_and(|h| {
+                    !h.left()
+                        && launcher
+                            .games_under(&root)
+                            .is_ok_and(|g| g.iter().any(|p| p.pid == h.pid))
+                })
+            }
+        };
+        // Like the companion: without it the game says whispers are off.
+        let whispers =
+            Whispers::start(Arc::clone(account), &account_id, in_game, sync.whispers()).ok();
+        if let Some(w) = &whispers {
+            appearance.push((launch::CHAT_PIPE.to_owned(), w.name().to_owned()));
+        }
         // Publication and spawn under the operation lock, like Play.
         let running = self.running();
         running.refuse_any()?;
@@ -198,7 +220,6 @@ impl Launcher {
                 "the Alpha install changed; try again",
             ));
         }
-        let run = random_hex()?;
         // The sync lock before the account's (#337): an upload holds sync, then
         // takes session to send; the reverse order here could deadlock with it.
         let handoff = sync.handoff();
@@ -260,6 +281,7 @@ impl Launcher {
             read_ahead: None,
             after_exit: Some(after_exit),
             companion,
+            whispers,
         };
         locked(&self.startup)?.remove(&product);
         let launcher = Arc::clone(self);

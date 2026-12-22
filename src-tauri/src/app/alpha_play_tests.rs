@@ -270,9 +270,15 @@ fn first_game_registers_once_before_departure_and_reloads_progress() {
     let revisions = || r.world.server("a", "softcore").len();
     let fresh = session(1);
     r.world.play(&fresh[..1]);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(r.world.mock.hits("/v1/market/sync").is_empty());
     hint(1, "in-game");
     std::thread::sleep(Duration::from_millis(2300));
     assert_eq!(revisions(), 1, "no unpaired starter");
+    // The in-game marker, and only it, makes the launcher sync whispers (#405).
+    let syncs = r.world.mock.hits("/v1/market/sync");
+    assert_eq!(syncs[0].body["in_game"], true);
+    assert_eq!(syncs[0].auth.as_deref(), Some("Bearer at-a"));
     r.world.play(&fresh[1..]);
     wait_until("fresh registration while still in game", || {
         revisions() == 2
@@ -314,10 +320,11 @@ fn alpha_play_spawns_the_isolated_profile_and_syncs_on_departure_and_exit() {
     let (exe, args, env) = &spawned[0];
     assert_eq!(exe, &r.root.join("D2RLoader.exe"));
     assert_eq!(args, &["-mod", ALPHA_FOLDER_NAME]);
-    assert_eq!(env.len(), 3);
+    assert_eq!(env.len(), 4);
     assert_eq!(env[0].0, "PD2R_ALPHA_RUN");
     assert_eq!(env[1], (APPEARANCE.into(), NO_LOOKS.into()));
     assert_eq!(env[2].0, PIPE);
+    assert_eq!(env[3].0, CHAT);
     let run = env[0].1.clone();
     assert!(run.len() == 32 && run.bytes().all(|b| b.is_ascii_hexdigit()));
     // A second Alpha Play while this one runs is refused and spawns nothing.
@@ -1851,6 +1858,7 @@ const APPEARANCE: &str = "PD2R_ACCOUNT_APPEARANCE";
 const NO_LOOKS: &str = r#"{"genesis_footsteps":false}"#;
 
 const PIPE: &str = "PD2R_PRESENTATION_PIPE";
+const CHAT: &str = "PD2R_CHAT_PIPE";
 
 /// `env` without the companion's pipe, and that pipe's name.
 fn split_pipe(mut env: Vec<(String, String)>) -> (Vec<(String, String)>, Option<String>) {
@@ -1912,7 +1920,11 @@ fn appearance_is_account_wide_and_reaches_both_launch_paths() {
         );
         let (mut env, pipe) = split_pipe(r.host.spawned.lock().unwrap()[0].2.clone());
         assert!(pipe.is_some(), "a signed-in launch gets its companion");
+        // Whispers are League only (#405).
+        let chat = env.iter().position(|(k, _)| k == CHAT);
+        assert_eq!(chat.is_some(), league);
         if league {
+            assert!(env.remove(chat.unwrap()).1.starts_with("pd2r-chat-"));
             assert_eq!(env.remove(0).0, "PD2R_ALPHA_RUN");
         }
         let (name, value) = env.remove(0);
