@@ -371,7 +371,7 @@ describe("Alpha League Play", () => {
       ["access_lost", /didn't have Alpha League access\. It's kept on this PC/],
       ["rejected", /didn't accept your last Alpha save\. It's kept on this PC/],
       ["season_closed", /season had ended or was frozen\. It's kept on this PC/],
-      [null, /Some Alpha progress on this PC wasn't uploaded/],
+      [null, /Some Alpha progress on this PC may not have been uploaded/],
     ] as const) {
       const { api, user } = mount({ account: "signed_in", league: "kept_local" }, "ready", (a) => {
         const status = a.getAlphaLeagueStatus;

@@ -433,7 +433,7 @@ export function keptText(reason: AlphaKeptReason | null): string {
     case "season_closed":
       return "Your last Alpha progress wasn't uploaded because the season had ended or was frozen. It's kept on this PC.";
     default:
-      return "Some Alpha progress on this PC wasn't uploaded. Nothing on this PC is overwritten.";
+      return "Some Alpha progress on this PC may not have been uploaded. Nothing on this PC is overwritten.";
   }
 }
 

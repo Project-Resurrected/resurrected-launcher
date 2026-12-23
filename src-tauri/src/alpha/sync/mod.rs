@@ -131,7 +131,7 @@ struct Line {
     digest: String,
     content_digest: String,
     committed_at: Option<u64>,
-    /// Local progress kept aside: a conflict, a refusal or files that went missing.
+    /// Local progress kept aside: a conflict, a refusal or a set that cannot be sent.
     kept_local: bool,
     /// The last upload was refused for lack of the Alpha role; it stays pending.
     access_lost: bool,
@@ -1018,7 +1018,7 @@ impl AlphaSync {
         files: Files,
         starter: bool,
     ) -> Result<(), LauncherError> {
-        let Some(mut line) = self.line(id)? else {
+        let Some(line) = self.line(id)? else {
             return Ok(());
         };
         let digest = content_digest(&files);
@@ -1026,9 +1026,9 @@ impl AlphaSync {
             return Ok(());
         }
         if files.is_empty() {
-            // Committed files vanished: keep the server copy, report, never "delete".
-            line.kept_local = true;
-            return self.set_line(id, &line);
+            // Committed files vanished: never "delete" the server copy, which the
+            // next Play restores. Nothing failed to upload, so nothing to report.
+            return Ok(());
         }
         let main: Option<Upload> = Self::read_json(&self.outbox(id, false))?;
         let next = main.as_ref().is_some_and(|u| u.attempted);
@@ -1097,13 +1097,15 @@ impl AlphaSync {
             }
         };
         match scope {
-            Some((season, build)) => self.flush_in(account, &me, &season, &build, false),
+            Some((season, build)) => self.flush_in(account, &me, &season, &build, false).0,
             None => true,
         }
     }
 
     /// Only an explicit launch/update may drain compatible older uploads.
     /// Compatibility never grants permission to play an earlier build.
+    /// Returns whether something is still pending, and whether an answer in
+    /// this pass (never a stored one) said the season is closed.
     fn flush_in(
         &self,
         account: &Account,
@@ -1111,10 +1113,10 @@ impl AlphaSync {
         season: &str,
         build: &str,
         drain: bool,
-    ) -> bool {
+    ) -> (bool, bool) {
         let _g = self.guard();
         let scope = (season.to_owned(), build.to_owned());
-        let mut changed = false;
+        let (mut changed, mut closed) = (false, false);
         // A commit may promote a follow-up upload, which is then due at once.
         let pending = loop {
             let (mut pending, mut resolved) = (false, false);
@@ -1139,7 +1141,7 @@ impl AlphaSync {
                     pending = true;
                     continue;
                 }
-                match self.send(account, &mut upload, prior) {
+                match self.send(account, &mut upload, prior, &mut closed) {
                     Ok(done) => {
                         if done {
                             self.log_over(&upload.request_id);
@@ -1167,7 +1169,7 @@ impl AlphaSync {
         if changed {
             (self.notify)();
         }
-        pending
+        (pending, closed)
     }
 
     /// One upload. `Ok(true)`: resolved (committed or kept aside); `Ok(false)`:
@@ -1177,6 +1179,7 @@ impl AlphaSync {
         account: &Account,
         upload: &mut Upload,
         prior: bool,
+        closed: &mut bool,
     ) -> Result<bool, LauncherError> {
         let id = line_id(&upload.account_id, &upload.season, upload.mode);
         let path = self.outbox(&id, false);
@@ -1206,6 +1209,7 @@ impl AlphaSync {
             }
         };
         let refused = Refused::of(&reply.body);
+        *closed |= refused == Some(Refused::SeasonClosed);
         match reply.status {
             200 => match wire::receipt(
                 &reply.body,
@@ -1333,10 +1337,7 @@ impl AlphaSync {
         for mode in Mode::BOTH {
             let id = line_id(me, season, mode);
             for next in [false, true] {
-                if let Some(u) = Self::read_json::<Upload>(&self.outbox(&id, next))? {
-                    if u.refused == Some(Refused::SeasonClosed) {
-                        return Err(season_closed());
-                    }
+                if Self::read_json::<Upload>(&self.outbox(&id, next))?.is_some() {
                     return Err(err(
                         ErrorCode::AccountUnavailable,
                         "Alpha progress on this PC has not uploaded yet",
@@ -1357,9 +1358,15 @@ impl AlphaSync {
     ) -> Result<(), LauncherError> {
         let season = self.season()?;
         self.recover()?;
-        self.flush_in(account, me, season, build, true);
+        let (_, closed) = self.flush_in(account, me, season, build, true);
         let _g = self.guard();
-        self.require_drained(me, season)
+        self.require_drained(me, season).map_err(|e| {
+            if closed && e.code == ErrorCode::AccountUnavailable {
+                season_closed()
+            } else {
+                e
+            }
+        })
     }
 
     /// The network half of an Alpha launch, for `account_id` (signed in, role

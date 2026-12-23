@@ -1125,7 +1125,7 @@ fn loose_files_are_kept_aside_and_never_adopted() {
 }
 
 #[test]
-fn committed_files_that_vanish_are_a_problem_not_a_deletion() {
+fn committed_files_that_vanish_are_no_deletion_and_no_failed_upload() {
     let w = World::new();
     let (sync, a) = (w.sync(), w.account("a"));
     w.launch(&sync, &a, "a", BUILD).unwrap();
@@ -1138,9 +1138,11 @@ fn committed_files_that_vanish_are_a_problem_not_a_deletion() {
     sync.recover().unwrap();
     sync.flush(&a);
     assert_eq!(w.puts().len(), 1);
-    assert_eq!(sync_state(&sync, "a"), kept(None));
+    let committed = |s| matches!(s, SyncState::Committed { .. });
+    assert!(committed(sync_state(&sync, "a")), "nothing is reported");
     w.launch(&sync, &a, "a", BUILD).unwrap();
     assert_eq!(w.live_files().len(), 3, "the committed copy comes back");
+    assert!(committed(sync_state(&sync, "a")));
 }
 
 #[test]
@@ -1561,12 +1563,26 @@ fn uploads_are_bound_to_the_build_they_were_played_on() {
         assert_eq!(w.launch(&sync, &a, "a", NEXT).unwrap_err().code, code);
         assert_eq!(sync_state(&sync, "a"), kept(reason));
         assert_eq!(w.outbox_len(), 1);
+        // Not due, so nobody answers: the stored refusal says nothing about now.
+        assert_eq!(
+            w.launch(&sync, &a, "a", NEXT).unwrap_err().code,
+            ErrorCode::AccountUnavailable
+        );
         sync.due_now();
+    }
+    for status in [503, 404] {
+        w.force("PUT", Answer::new(status, "{}"));
+        assert_eq!(
+            w.launch(&sync, &a, "a", NEXT).unwrap_err().code,
+            ErrorCode::AccountUnavailable
+        );
+        sync.due_now();
+        sync.check_access(&a, "a", NEXT).unwrap();
     }
     w.launch(&sync, &a, "a", NEXT).unwrap();
     assert_eq!(w.outbox_len(), 0);
     let puts = w.puts();
-    assert_eq!(puts.len(), 4);
+    assert_eq!(puts.len(), 6);
     assert!(puts.iter().all(|p| p.body == puts[0].body));
     assert_eq!(w.server("a", "softcore").len(), 2);
 }

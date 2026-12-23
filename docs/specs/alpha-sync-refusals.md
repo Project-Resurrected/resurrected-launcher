@@ -16,6 +16,6 @@ The service's `error` code decides what the player reads, never what is kept or 
 | `rejected`, `invalid_snapshot`, `digest_mismatch`, `too_large` | `rejected` |
 | `season_frozen`, `season_ended` | `season_closed` |
 | `conflict` | `conflict` |
-| any other code, a local problem, or lines with different reasons | `null`: a neutral text |
+| any other code, a local problem, or lines with different reasons | `null`: a neutral text that holds for each of them |
 
-Play and Update answer `alpha_season_closed`, not `game_build_unsupported` or `account_unavailable`, when this build's season is frozen on access, when the launch or an earlier build's upload is refused with a season code, or when a tracked Play's track is frozen or past its `end`.
+Play and Update answer `alpha_season_closed`, not `game_build_unsupported` or `account_unavailable`, when this build's season is frozen on access, when the launch, or an earlier build's upload sent by this same Play or Update, is refused with a season code, or when a tracked Play's track is frozen or past its `end`. A refusal stored earlier never decides it: without a current answer it stays `account_unavailable`.
