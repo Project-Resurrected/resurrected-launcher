@@ -51,7 +51,7 @@ The signed build validates these public Actions variables before packaging. Use 
 | `PROJECT_ALPHA_SEASON` | Exact season ID, matching `[a-z0-9][a-z0-9-]{0,39}` as required by PD2R's `ValidSeason` in `plugin/core-rules/alpha/challenge_facts.h`. |
 | `PROJECT_REQUIRE_ALPHA` | Set to `true` for an intended Alpha release so that two missing inputs also fail. Unset or `false` permits Standard only when both are absent. |
 
-A release build provisions Alpha from the verified Standard install it finds on the player's machine (see `docs/specs/alpha-sync.md`). `PROJECT_ALPHA_MANIFEST_SHA256` is for local staging builds only; never set it in this workflow.
+A release build provisions Alpha from the verified Standard install it finds on the player's machine (see `docs/specs/alpha-sync-release-builds.md`). `PROJECT_ALPHA_MANIFEST_SHA256` is for local staging builds only; never set it in this workflow.
 
 ### Alpha readiness checklist
 
