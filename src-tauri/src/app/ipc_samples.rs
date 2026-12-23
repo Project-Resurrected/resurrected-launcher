@@ -185,7 +185,7 @@ fn samples() -> Value {
     json!({
         "Versioned": Versioned::new(PingResponse {
             app_version: s("0.2.4"),
-            display_name: s("Project Resurrected"),
+            display_name: s("Example Launcher"),
         }),
         "OperationKind": keyed("", each!(OperationKind:
             OperationKind::Install => OperationKind::Install,

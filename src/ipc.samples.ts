@@ -690,7 +690,7 @@ export default {
     "contract_version": 2,
     "data": {
       "app_version": "0.2.4",
-      "display_name": "Project Resurrected"
+      "display_name": "Example Launcher"
     }
   }
 } satisfies Samples;
