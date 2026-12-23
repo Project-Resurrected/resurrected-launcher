@@ -5,6 +5,10 @@ import re
 from pathlib import Path
 
 
+# Compiled into every installed launcher, so a release can never move off it.
+SERVICE_URL = "https://api.projectd2r.com"
+
+
 def validate(url, season, require_alpha):
     if require_alpha not in ("", "true", "false"):
         raise ValueError("PROJECT_REQUIRE_ALPHA must be true, false or unset")
@@ -12,17 +16,8 @@ def validate(url, season, require_alpha):
         return False
     if not url or not season:
         raise ValueError("Alpha requires both PROJECT_ACCOUNT_URL and PROJECT_ALPHA_SEASON")
-    # Service::production uses catalog::check::https_host. Only the local
-    # TLS fixture allows ports and address literals. Require a bare origin.
-    match = re.fullmatch(r"https://([a-zA-Z0-9.-]+)", url)
-    if not match:
-        raise ValueError("Expected https://hostname without port, path, credentials, query or fragment")
-    host = match[1]
-    if (len(host) > 253 or "." not in host or host.lower().endswith(".localhost")
-            or not host.split(".")[-1].isalpha()
-            or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part)
-                   for part in host.split("."))):
-        raise ValueError("Expected a fully qualified service hostname")
+    if url != SERVICE_URL:
+        raise ValueError(f"PROJECT_ACCOUNT_URL must be exactly {SERVICE_URL}")
     # PD2R plugin/core-rules/alpha/challenge_facts.h, ValidSeason.
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", season):
         raise ValueError("Invalid PROJECT_ALPHA_SEASON")
