@@ -63,6 +63,9 @@ const REPLY_LIMIT: u64 = 64 * 1024;
 pub const SNAPSHOT_LIMIT: u64 = 12 * 1024 * 1024;
 /// The pinned challenge catalog's raw bytes (#382), PD2R `CatalogCap`.
 pub const CATALOG_LIMIT: u64 = 256 * 1024;
+/// A chat sync (#430): 50 whispers, 50 global messages and the notices, every
+/// character escaped.
+const CHAT_LIMIT: u64 = 512 * 1024;
 const TOKEN_LIMIT: usize = 4096;
 
 /// What the frontend may know about sign-in: never a token.
@@ -112,6 +115,8 @@ pub enum Limit {
     Snapshot,
     /// [`CATALOG_LIMIT`], for the Alpha challenge catalog only.
     Catalog,
+    /// 512 KiB, for a chat sync only.
+    Chat,
 }
 
 /// HTTP methods [`Account::send`] allows.
@@ -832,6 +837,7 @@ impl Account {
                 return Err(err(ErrorCode::InvalidRequest, "not a League route"));
             }
             Limit::Snapshot => SNAPSHOT_LIMIT,
+            Limit::Chat => CHAT_LIMIT,
             // ureq refuses a body that reaches its limit; the cap itself is allowed.
             Limit::Catalog => CATALOG_LIMIT + 1,
         };
