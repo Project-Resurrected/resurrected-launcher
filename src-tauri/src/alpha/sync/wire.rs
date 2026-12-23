@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::alpha::LEAGUE;
+
 /// One save line's mode. Standard never has one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,7 +47,7 @@ impl Mode {
 
     /// The game's challenge facts file for this mode (PD2R season challenges).
     pub fn facts(self) -> String {
-        format!("pd2r-challenges-{}.txt", self.as_str())
+        format!("{}-{}.txt", LEAGUE.facts_prefix, self.as_str())
     }
 }
 
@@ -105,7 +107,7 @@ pub fn synced_name(name: &str, mode: Mode) -> bool {
 /// Whether a facts file says it is `mode`'s: header line 1, `mode` line 3.
 fn facts_mode(bytes: &[u8], mode: Mode) -> bool {
     let mut lines = bytes.split(|b| *b == b'\n');
-    lines.next() == Some(&b"pd2r-challenge-facts 1"[..])
+    lines.next() == Some(LEAGUE.facts_header.as_bytes())
         && lines.nth(1) == Some(format!("mode {}", mode.as_str()).as_bytes())
 }
 
@@ -285,7 +287,7 @@ fn catalog_pin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>,
     Ok(Some(pin))
 }
 
-/// `GET /v1/alpha/access` when eligible.
+/// `GET /v1/projects/{project}/access` when eligible.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Access {
     pub eligible: bool,
@@ -303,7 +305,7 @@ pub struct Access {
     pub compatible_upload_builds: Vec<String>,
 }
 
-/// `GET /v1/alpha/standings`: the account-free current boards.
+/// `GET /v1/projects/{project}/standings`: the account-free current boards.
 #[derive(Deserialize)]
 struct PublicBoard {
     season: String,
@@ -326,7 +328,7 @@ pub fn public_standings(
         .then(|| (cut(b.softcore), cut(b.hardcore)))
 }
 
-/// `GET /v1/alpha/challenges`: the account's one Season Challenges track,
+/// `GET /v1/projects/{project}/challenges`: the account's one Season Challenges track,
 /// merged from both modes by the service. Counts and sizes come from the
 /// season's pinned catalog, never from code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -477,8 +479,8 @@ impl Track {
     pub fn file(&self) -> String {
         let state = if self.frozen { "closed" } else { "open" };
         let mut out = format!(
-            "pd2r-challenge-track 1\nseason {}\nrevision {}\ncatalog-sha256 {}\nstate {state}\n",
-            self.season, self.catalog.revision, self.catalog.sha256
+            "{}\nseason {}\nrevision {}\ncatalog-sha256 {}\nstate {state}\n",
+            LEAGUE.track_header, self.season, self.catalog.revision, self.catalog.sha256
         );
         if let Some(end) = self.end.as_deref().and_then(unix_seconds) {
             out += &format!("end {end}\n");

@@ -1,3 +1,4 @@
+import LEAGUE from "../league.json";
 import { isLauncherError, type LauncherError, type ReleaseNotes } from "../api/types";
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
@@ -113,7 +114,7 @@ const ALPHA_LOADER_SETTING_COPY: Record<string, string> = {
   ask_before_mod_extensions:
     "Alpha League can't start because ask_before_mod_extensions is turned off. Set ask_before_mod_extensions = true (or remove that line) under [d2rloader.advanced] in d2rloader/config/d2rloader.toml, then try Play again.",
   trusted_mods:
-    "Alpha League can't start because trusted_mods includes a wildcard or an unexpected PD2RLeague entry. Remove wildcards (* or ?) and any PD2RLeague entry from it in d2rloader/config/d2rloader.toml, then try Play again.",
+    `Alpha League can't start because trusted_mods includes a wildcard or an unexpected ${LEAGUE.folder} entry. Remove wildcards (* or ?) and any ${LEAGUE.folder} entry from it in d2rloader/config/d2rloader.toml, then try Play again.`,
   mod_extensions_unchecked:
     "Alpha League can't start because a D2RLoader extension setting skips checks for Alpha League. Turn on Allow mod extensions in D2RLoader (General → Advanced), and review [d2rloader.advanced] in d2rloader/config/d2rloader.toml, then try Play again.",
   config_ambiguous:
@@ -139,7 +140,7 @@ const ALPHA_LOADER_SETTING_COPY: Record<string, string> = {
   config_invalid:
     "Alpha League can't start because d2rloader/config/d2rloader.toml is invalid or unreadable. Check it for errors, then try Play again.",
   mod_config_unsafe:
-    "Alpha League can't start because its release loader config (mods/PD2RLeague/d2rloader/config/d2rloader.toml) contains a disallowed setting. Wait for an updated release or use Export diagnostics in Settings → Troubleshooting.",
+    `Alpha League can't start because its release loader config (mods/${LEAGUE.folder}/d2rloader/config/d2rloader.toml) contains a disallowed setting. Wait for an updated release or use Export diagnostics in Settings → Troubleshooting.`,
 };
 
 function alphaLoaderSettingsText(message: string): string {
@@ -152,13 +153,13 @@ function alphaLoaderSettingsText(message: string): string {
 function heldExtensionsText(message: string): string {
   const restoring = message.startsWith('Alpha League refused: HeldExtensions("could not put back ');
   if (message.endsWith('; both files are kept")')) {
-    return "A global D2RLoader plugin or patch has the same name as one in d2rloader/pd2r-league-held. Both files were kept. Move the matching file from d2rloader/plugins or d2rloader/patches to a backup folder outside the game, then try Play again.";
+    return `A global D2RLoader plugin or patch has the same name as one in ${LEAGUE.held}. Both files were kept. Move the matching file from d2rloader/plugins or d2rloader/patches to a backup folder outside the game, then try Play again.`;
   }
   if (message.startsWith('Alpha League refused: HeldExtensions("could not set aside ') || restoring) {
     const action = restoring ? "restore" : "set aside";
     return `The launcher couldn't ${action} a global D2RLoader plugin or patch. The file may be locked. Close the game and any apps using the file, then try Play again.`;
   }
-  return "The launcher couldn't safely move a global D2RLoader plugin or patch. Check d2rloader/plugins, d2rloader/patches and d2rloader/pd2r-league-held for missing or changed files or links. Keep your backups and try Play again.";
+  return `The launcher couldn't safely move a global D2RLoader plugin or patch. Check d2rloader/plugins, d2rloader/patches and ${LEAGUE.held} for missing or changed files or links. Keep your backups and try Play again.`;
 }
 
 /** Player wording for any launcher error, by code. Rust's `message` is a diagnostic and is never

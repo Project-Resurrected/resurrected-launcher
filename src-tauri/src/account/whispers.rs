@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use super::companion::pipe;
 use super::{revoke, Account, Limit, Method, Reply};
+use crate::alpha::LEAGUE;
 use crate::contract::{ErrorCode, LauncherError};
 
 pub const MAX_REQUEST: usize = 4 * 1024;
@@ -341,7 +342,7 @@ impl Worker {
         loop {
             let c = self.cursor.as_ref();
             let body = json!({ "store": c.map(|c| &c.store), "after": c.map(|c| c.last), "in_game": true });
-            let reply = self.post("/v1/market/sync", &body);
+            let reply = self.post(&LEAGUE.route("market/sync"), &body);
             let (synced, retry_after) = match reply {
                 Err(e) if e.code == ErrorCode::NotSignedIn => {
                     self.shared.queue().end();
@@ -460,7 +461,7 @@ impl Worker {
             }
         };
         let text = body["text"].as_str().unwrap_or_default();
-        let line = match self.post("/v1/market/send", &body) {
+        let line = match self.post(&LEAGUE.route("market/send"), &body) {
             Err(e) if e.code == ErrorCode::NotSignedIn => {
                 self.shared.queue().end();
                 return Duration::ZERO;
@@ -619,8 +620,8 @@ pub(crate) mod tests {
     const STORE: &str = "0123456789abcdef0123456789abcdef";
     const NOW: u64 = 1_798_000_500;
     const ID: &str = "AAAAAAAAAAAAAAAA";
-    const SYNC: &str = "/v1/market/sync";
-    const SEND: &str = "/v1/market/send";
+    const SYNC: &str = "/v1/projects/pd2r/market/sync";
+    const SEND: &str = "/v1/projects/pd2r/market/send";
     /// The service contract's own examples for the launcher routes.
     const SYNCED: &str = r#"{"store":"0123456789abcdef0123456789abcdef","last":8,"messages":[{"id":8,"with":"ExampleSeller","from_me":false,"text":"Sure, join my game.","sent":1798000408,"listing":null}],"more":false,"next_in":5}"#;
     const SENT: &str = r#"{"store":"0123456789abcdef0123456789abcdef","message":{"id":9,"with":"ExampleSeller","from_me":true,"text":"On my way.","sent":1798000409,"listing":null}}"#;
@@ -968,7 +969,9 @@ pub(crate) mod tests {
             .push(Some(1), "from", Some("Bob"), "private");
         r.w.force("POST /v1/auth/refresh", Answer::new(401, "{}"));
         // Any part of the launcher can be the one to find out.
-        let e = r.account.send(Method::Get, "/v1/alpha/access", None);
+        let e = r
+            .account
+            .send(Method::Get, "/v1/projects/pd2r/access", None);
         assert_eq!(e.unwrap_err().code, ErrorCode::NotSignedIn);
         r.account.sign_in().unwrap();
         let poll = json!({"op": "poll", "version": 1, "ack": 0});

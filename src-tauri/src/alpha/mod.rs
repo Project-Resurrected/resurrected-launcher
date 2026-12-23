@@ -51,20 +51,15 @@ use crate::install::preserve::{at, Files, OnDisk};
 use crate::install::record;
 use crate::state::StateStore;
 
-/// The Alpha League mod folder and save folder.
-pub const ALPHA_FOLDER: &str = "PD2RLeague";
-/// The Standard mod folder, which Alpha never shares.
-pub const STANDARD_FOLDER: &str = "PD2Resurrected";
-/// Alpha's product, so its installed-release record never replaces Standard's.
-pub const ALPHA_PRODUCT: &str = "pd2r-alpha";
-pub const STANDARD_PRODUCT: &str = "pd2r";
-/// The exact `modinfo.json` PD2R's Alpha staging (`tools/alpha_stage.py`) writes both
-/// at the mod root and in `PD2RLeague.mpq`.
-pub const ALPHA_MODINFO: &[u8] =
-    b"{\n  \"name\": \"PD2RLeague\",\n  \"savepath\": \"PD2RLeague/\"\n}";
-/// SHA-256 of [`ALPHA_MODINFO`].
-const ALPHA_MODINFO_SHA256: &str =
-    "d757587159e1cefbb9683e6dd2fd24b032800a6a7aff1697445dc144d3f96fed";
+pub use league::LEAGUE;
+
+// The League product record's values under the names the profile checks use.
+pub const ALPHA_FOLDER: &str = LEAGUE.folder;
+pub const STANDARD_FOLDER: &str = LEAGUE.standard_folder;
+pub const ALPHA_PRODUCT: &str = LEAGUE.product;
+pub const STANDARD_PRODUCT: &str = LEAGUE.project;
+pub const ALPHA_MODINFO: &[u8] = LEAGUE.modinfo;
+const ALPHA_MODINFO_SHA256: &str = LEAGUE.modinfo_sha256;
 
 /// One file of a trusted D2RLoader build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -836,7 +831,9 @@ pub(crate) fn untrust_alpha(d2r: &Path) -> Result<bool, Refusal> {
         .ok_or_else(|| Refusal::ConfigInvalid("trusted_mods could not be located".into()))?;
     names.retain(|v| !trusts_alpha(v));
     if parse_config(&edited)? != expected {
-        return invalid("removing PD2RLeague from trusted_mods would change other settings".into());
+        return invalid(format!(
+            "removing {ALPHA_FOLDER} from trusted_mods would change other settings"
+        ));
     }
     check_global_config(&expected, false)?;
     replace_config(
@@ -1347,6 +1344,7 @@ pub fn check_game_build(d2r: &Path, alpha: &ReleaseManifest) -> Result<(), Refus
 }
 
 pub(crate) mod held;
+pub mod league;
 pub mod sync;
 #[cfg(test)]
 pub(crate) mod tests;

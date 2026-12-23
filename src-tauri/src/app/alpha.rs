@@ -241,7 +241,7 @@ impl Launcher {
                 alpha::check_global(&root).map_err(refused)?;
                 // Refuses if a capture or upload since the pull made it stale.
                 handoff.publish(&pulled)?;
-                let mut env = vec![("PD2R_ALPHA_RUN".to_owned(), run.clone())];
+                let mut env = vec![(alpha::LEAGUE.run_env.to_owned(), run.clone())];
                 env.extend(appearance.iter().cloned());
                 launch::play_env(
                     &location,

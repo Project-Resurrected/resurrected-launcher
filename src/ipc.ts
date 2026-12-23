@@ -588,7 +588,7 @@ export interface AlphaStanding {
 }
 
 /**
- * The public, account-free current board (#328), from the league service's `GET /v1/alpha/standings`;
+ * The public, account-free current board (#328), from the league service's `GET /v1/projects/{project}/standings`;
  * never computed locally. `season` is the board's own season; `fetched_at` is unix seconds.
  */
 export interface AlphaPublicStandings {

@@ -9,6 +9,7 @@ use super::journal::Paths;
 use super::plan::{Inspection, Request, Want};
 use super::preserve::Digest;
 use super::transaction::RecordChange;
+use crate::alpha::LEAGUE;
 use crate::catalog::{Ownership, ReleaseManifest};
 use crate::contract::{ErrorCode, LauncherError, OperationKind, RelativePath};
 use crate::state::{InstalledRelease, PackedArchive};
@@ -17,7 +18,10 @@ use crate::state::{InstalledRelease, PackedArchive};
 mod storm;
 
 /// The products that may pack, with their mod folders.
-const PRODUCTS: [(&str, &str); 2] = [("pd2r", "PD2Resurrected"), ("pd2r-alpha", "PD2RLeague")];
+const PRODUCTS: [(&str, &str); 2] = [
+    (LEAGUE.project, LEAGUE.standard_folder),
+    (LEAGUE.product, LEAGUE.folder),
+];
 const WORK: &str = ".resurrected-mpq-work";
 #[cfg(all(windows, feature = "packed-mpq"))]
 const V1_LIMIT: u64 = 1 << 32;
