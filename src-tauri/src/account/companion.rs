@@ -62,15 +62,16 @@ fn proof(s: &str) -> bool {
     s.len() <= 200 && s.split_once('.').is_some_and(|(k, sig)| b64(k) && b64(sig))
 }
 
-/// `body` is one JSON object with exactly the members `want`, no escapes and
-/// no repeats (`T` refuses those), typed as `T`.
+/// `body` is one JSON object with every member of `want`, no escapes and no
+/// repeats (`T` refuses those), typed as `T`. Other members are up to `T`: a
+/// service reply may gain some (#414), a request may not ([`Wire`]).
 fn strict<T: for<'de> Deserialize<'de>>(body: &[u8], want: &[&str]) -> Option<T> {
     if !body.trim_ascii_start().starts_with(b"{") || body.contains(&b'\\') {
         return None;
     }
     let tree: Value = serde_json::from_slice(body).ok()?;
     let o = tree.as_object()?;
-    if o.len() != want.len() || !want.iter().all(|k| o.contains_key(*k)) {
+    if !want.iter().all(|k| o.contains_key(*k)) {
         return None;
     }
     serde_json::from_slice(body).ok()
@@ -235,7 +236,6 @@ fn game_opened(body: &[u8]) -> Option<String> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Binding {
     game: String,
     player: String,
@@ -721,10 +721,6 @@ pub(crate) mod tests {
         for answer in [
             Answer::new(200, snapshot_body(T, T + 900)),
             Answer::new(200, r#"{"genesis_footsteps":true}"#),
-            Answer::new(
-                200,
-                snapshot_body(T, T + 900).replacen('{', r#"{"account_id":"a","#, 1),
-            ),
             Answer::new(503, snapshot_body(T, T + 900)),
         ] {
             w.force("GET /v1/account/cosmetics", answer);
@@ -762,17 +758,19 @@ pub(crate) mod tests {
         let w = World::new();
         let a = w.account("a");
         let open = json!({"op": "game_open", "version": 1});
-        w.force(
-            "POST /v1/account/games",
-            Answer::new(200, json!({"game": GAME, "expires_at": T}).to_string()),
-        );
-        assert_eq!(
-            ask(&a, "a", &open, T),
-            json!({"game": GAME, "expires_at": T}).to_string()
-        );
+        for good in [
+            json!({"game": GAME, "expires_at": T}),
+            // A member the service adds is dropped (#414).
+            json!({"game": GAME, "expires_at": T, "account": "a"}),
+        ] {
+            w.force("POST /v1/account/games", Answer::new(200, good.to_string()));
+            assert_eq!(
+                ask(&a, "a", &open, T),
+                json!({"game": GAME, "expires_at": T}).to_string()
+            );
+        }
         assert_eq!(w.mock.hits("/v1/account/games")[0].body, json!({}));
         for bad in [
-            json!({"game": GAME, "expires_at": T, "account": "a"}),
             json!({"game": "short", "expires_at": T}),
             json!({"game": GAME}),
         ] {
@@ -824,17 +822,26 @@ pub(crate) mod tests {
             w.mock.hits("/v1/account/presentation")[1].body,
             json!({"game": GAME, "character": "Example", "player": PLAYER})
         );
+        // Members the service adds are ignored and never reach the game (#414).
         let mut extra = good.clone();
         extra["account_id"] = json!("a");
-        let mut bound_extra = good.clone();
-        bound_extra["binding"]["account"] = json!("a");
+        extra["binding"]["account"] = json!("a");
+        w.force(
+            "POST /v1/account/presentation",
+            Answer::new(200, extra.to_string()),
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&ask(&a, "a", &first, T)).unwrap(),
+            good
+        );
+        let mut untitled = good.clone();
+        untitled.as_object_mut().unwrap().remove("title");
         let mut many = good.clone();
         many["looks"] = json!((0..17).map(|i| format!("look_{i}")).collect::<Vec<_>>());
         let mut bad_proof = good.clone();
         bad_proof["proof"] = json!("no-dot");
         for (req, bad) in [
-            (&first, extra),
-            (&first, bound_extra),
+            (&first, untitled),
             (&first, many),
             (&first, bad_proof),
             (

@@ -1,8 +1,8 @@
 //! The account appearance snapshot from `GET /v1/account/cosmetics` (#398):
 //! the legacy `genesis_footsteps` flag and its versioned successor.
 
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 /// Looks, titles and badges this launcher knows. Anything else is ignored.
 const LOOKS: [&str; 4] = [
@@ -34,8 +34,8 @@ pub const NONE: &str = "null";
 /// The game's `PD2R_ACCOUNT_APPEARANCE` value for a 200 `body` at `now` (#399):
 /// only what [`parse`] accepts, rebuilt from the checked members so nothing else
 /// in the body reaches the game. A fully valid version 1 reply in its window
-/// passes whole (compact; its exact shape leaves only known members, ids and
-/// integers, at most 256 looks, so it stays far below Windows' 32,767-character
+/// passes with all its grants (compact: known members, ids and integers only,
+/// at most 256 looks, so it stays far below Windows' 32,767-character
 /// variable limit). A valid one outside its window hands off [`NONE`]. Anything
 /// else hands off the legacy flag alone, or [`NONE`] when even that is invalid.
 pub fn handoff(body: &[u8], now: u64) -> String {
@@ -52,13 +52,10 @@ pub fn handoff(body: &[u8], now: u64) -> String {
 /// [`handoff`] passes it; `None` for anything else. The companion's running
 /// `account` answer (#400): only this may replace the game's snapshot.
 pub fn snapshot(body: &[u8], now: u64) -> Option<String> {
-    let s = v1(body, legacy(body)?)?;
-    if !(s.issued_at <= now && now < s.valid_until) {
-        return None;
-    }
-    serde_json::from_slice::<Value>(body)
-        .ok()
-        .map(|t| t.to_string())
+    let legacy = legacy(body)?;
+    let s = v1(body, legacy)?;
+    (s.issued_at <= now && now < s.valid_until)
+        .then(|| json!({ "genesis_footsteps": legacy, "appearance": s }).to_string())
 }
 
 /// The legacy flag of a body that is an object with a boolean
@@ -84,14 +81,14 @@ struct Legacy {
     _appearance: Option<serde::de::IgnoredAny>,
 }
 
-/// The exact envelope of a version 1 snapshot. Duplicate keys and wrong
-/// types fail here; [`shape`] has already required objects with exact keys.
+/// The envelope of a version 1 snapshot. Duplicate keys and wrong types fail
+/// here; [`shape`] has already required objects with every member.
 #[derive(Deserialize)]
 struct Envelope {
     appearance: V1,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct V1 {
     version: u64,
     #[serde(rename = "revision")]
@@ -103,25 +100,25 @@ struct V1 {
     badge: Option<Entry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Entry {
     id: String,
     until: Option<u64>,
 }
 
-/// `v` is an object with exactly the members `want`.
-fn exact(v: &Value, want: &[&str]) -> bool {
+/// `v` is an object with every member of `want`.
+fn has(v: &Value, want: &[&str]) -> bool {
     v.as_object()
-        .is_some_and(|o| o.len() == want.len() && want.iter().all(|k| o.contains_key(*k)))
+        .is_some_and(|o| want.iter().all(|k| o.contains_key(*k)))
 }
 
-/// Objects all the way down, every member present, none unknown. Serde alone
-/// would accept positional arrays for structs, extra members and omitted nulls.
+/// Objects all the way down, every member present; unknown ones are ignored
+/// (#414). Serde alone would accept positional arrays for structs and omitted nulls.
 fn shape(tree: &Value) -> bool {
-    let entry = |e: &Value| exact(e, &["id", "until"]);
+    let entry = |e: &Value| has(e, &["id", "until"]);
     let a = &tree["appearance"];
-    exact(tree, &["genesis_footsteps", "appearance"])
-        && exact(
+    has(tree, &["genesis_footsteps", "appearance"])
+        && has(
             a,
             &[
                 "version",
