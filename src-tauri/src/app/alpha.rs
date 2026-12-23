@@ -686,6 +686,7 @@ mod tests {
             dir.path().join("live"),
             Some("s1".into()),
             Box::new(|| {}),
+            Box::new(|_| {}),
         ));
         let account = Arc::new(Account::new(
             None,

@@ -30,9 +30,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::account::{Account, Limit, Method};
+use crate::account::{Account, Limit, Method, Reply};
 use crate::alpha::LEAGUE;
 use crate::contract::{ErrorCode, LauncherError};
+use crate::state::Redactor;
 use saves::Unsettled;
 use wire::{content_digest, sha256_hex, Files, Mode, Snapshot, EMPTY_DIGEST};
 
@@ -45,6 +46,11 @@ const ELIGIBLE_FOR: u64 = 300;
 /// Retry after an outage with no `Retry-After`, and the longest wait honoured.
 const RETRY_DEFAULT: u64 = 30;
 const RETRY_MAX: u64 = 300;
+/// [`AlphaSync::log_change`] problems that are not one upload, line or file.
+/// Lines that can alternate need a problem each, or both repeat on every retry.
+const CAPTURE: &str = "capture";
+const NOT_QUEUED: &str = "local progress was not recovered or queued";
+const ACCESS: &str = "access";
 /// Rows kept per standings tab.
 const TOP: usize = 5;
 /// How often the public board is fetched, signed in or not; a `Retry-After`
@@ -327,17 +333,22 @@ pub struct AlphaSync {
     public: Mutex<Option<PublicStandings>>,
     settle: Duration,
     notify: Box<dyn Fn() + Send + Sync>,
+    log: Box<dyn Fn(&str) + Send + Sync>,
+    /// The last line logged per problem, so a retry that changes nothing is silent.
+    logged: Mutex<BTreeMap<String, String>>,
 }
 
 impl AlphaSync {
     /// `root`: launcher-private data; `live`: the `PD2RLeague` save folder;
     /// `season`: the pinned season ([`SEASON`]); `notify`: emits
-    /// `product-state-changed`.
+    /// `product-state-changed`; `log`: appends a line to the launcher log, called
+    /// under the sync lock.
     pub fn new(
         root: PathBuf,
         live: PathBuf,
         season: Option<String>,
         notify: Box<dyn Fn() + Send + Sync>,
+        log: Box<dyn Fn(&str) + Send + Sync>,
     ) -> Self {
         Self {
             root,
@@ -349,6 +360,79 @@ impl AlphaSync {
             public: Mutex::new(None),
             settle: Duration::from_secs(2),
             notify,
+            log,
+            logged: Mutex::default(),
+        }
+    }
+
+    // ---- log ----
+
+    /// Logs `line` unless it is what `problem` logged last (#420). `line` never
+    /// holds an account id, a name, save content or a path.
+    fn log_change(&self, problem: &str, line: String) {
+        let mut logged = self.logged.lock().unwrap_or_else(|e| e.into_inner());
+        if logged.get(problem) != Some(&line) {
+            (self.log)(&format!("alpha sync: {line}"));
+            logged.insert(problem.to_owned(), line);
+        }
+    }
+
+    /// `problem` is over: the next one logs again.
+    fn log_over(&self, problem: &str) {
+        let mut logged = self.logged.lock().unwrap_or_else(|e| e.into_inner());
+        logged.remove(problem);
+    }
+
+    /// Passes `r` on, logging a failure as `what`.
+    fn noted<T>(
+        &self,
+        problem: &str,
+        what: &str,
+        r: Result<T, LauncherError>,
+    ) -> Result<T, LauncherError> {
+        match &r {
+            Ok(_) => self.log_over(problem),
+            Err(e) => self.log_change(problem, format!("{what}: {}", e.message)),
+        }
+        r
+    }
+
+    /// Logs what became of an upload that did not commit; no `reply`: an outage.
+    fn log_upload(&self, u: &Upload, reply: Option<&Reply>, action: &str) {
+        let answer = reply.map_or("no answer".to_owned(), |r| {
+            let (code, reason) = wire::refusal(&r.body);
+            // The service starts a reason with the character it is about.
+            let reason = match reason.split_once(": ") {
+                Some((name, rest)) if !name.contains(' ') => rest,
+                _ => &reason,
+            };
+            let names = u.files.keys().filter_map(|n| n.rsplit_once('.'));
+            let private = names.map(|(stem, _)| stem.to_owned());
+            let redactor = Redactor::new(private.chain([u.account_id.clone()]));
+            let shown = |text: &str| {
+                let line = text.chars().filter(|c| !c.is_control()).take(200);
+                redactor.redact(&line.collect::<String>())
+            };
+            let (code, reason) = (shown(&code), shown(reason));
+            format!("status={} code={code:?} reason={reason:?}", r.status)
+        });
+        let mode = u.mode.as_str();
+        self.log_change(
+            &u.request_id,
+            format!("{mode} upload: {answer} action={action:?}"),
+        );
+    }
+
+    /// Reports outbox entries nothing can send. Under the sync lock, so a file
+    /// being replaced never counts as unreadable.
+    fn log_unreadable(&self) {
+        let entries = fs::read_dir(self.path(&["outbox"])).into_iter().flatten();
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".json") {
+                let entry = Self::read_json::<Upload>(&e.path());
+                let _ = self.noted(&name, "an outbox entry cannot be read", entry);
+            }
         }
     }
 
@@ -758,9 +842,12 @@ impl AlphaSync {
     }
 
     fn recover_and_capture(&self) -> Result<(), LauncherError> {
-        self.recover_locked()?;
-        // No game runs, so nothing is moving: one read is settled.
-        self.capture_locked(None, Duration::ZERO).map(|_| ())
+        self.log_unreadable();
+        let done = self
+            .recover_locked()
+            // No game runs, so nothing is moving: one read is settled.
+            .and_then(|()| self.capture_locked(None, Duration::ZERO).map(|_| ()));
+        self.noted(CAPTURE, NOT_QUEUED, done)
     }
 
     fn recover_locked(&self) -> Result<(), LauncherError> {
@@ -849,7 +936,8 @@ impl AlphaSync {
     /// Returns true only after a complete pass, including unchanged bytes.
     pub fn capture(&self, still_left: Option<StillLeft<'_>>) -> Result<bool, LauncherError> {
         let _g = self.guard();
-        self.capture_locked(still_left, self.settle)
+        let done = self.capture_locked(still_left, self.settle);
+        self.noted(CAPTURE, NOT_QUEUED, done)
     }
 
     fn capture_locked(
@@ -864,7 +952,10 @@ impl AlphaSync {
         for mode in Mode::BOTH {
             let id = line_id(&profile.account_id, &profile.season, mode);
             match saves::settled(&self.live, mode, pause) {
-                Ok(files) => settled.push((mode, id, files)),
+                Ok(files) => {
+                    self.log_over(&id);
+                    settled.push((mode, id, files));
+                }
                 Err(Unsettled::Moving) => return Ok(false),
                 Err(Unsettled::Io(e)) => return Err(io_err("reading saves", e)),
                 // Mid-session the game may still be writing a pair; exit decides.
@@ -873,7 +964,11 @@ impl AlphaSync {
                 }
                 // Incomplete at exit or unsendable: the files stay in place and are
                 // kept before any pull replaces them; never uploaded.
-                Err(Unsettled::Set(_)) => self.mark_kept(&id)?,
+                Err(Unsettled::Set(p)) => {
+                    let (mode, rule) = (mode.as_str(), p.rule());
+                    self.log_change(&id, format!("{mode} saves kept here, not queued: {rule}"));
+                    self.mark_kept(&id)?;
+                }
             }
         }
         if still_left.is_some_and(|f| !f()) {
@@ -957,12 +1052,18 @@ impl AlphaSync {
                 .filter(|_| c.current(&me))
         };
         let scope = match cached {
-            Some(s) => Some(s),
-            None => self
-                .fetch_access(account, &me)
-                .ok()
-                .flatten()
-                .and_then(|a| a.season.zip(a.build)),
+            Some(s) => {
+                self.log_over(ACCESS);
+                Some(s)
+            }
+            None => {
+                let access = self.fetch_access(account, &me).and_then(|a| {
+                    a.ok_or_else(|| err(ErrorCode::SignInRefused, "no Alpha League access"))
+                });
+                self.noted(ACCESS, "uploads wait", access)
+                    .ok()
+                    .and_then(|a| a.season.zip(a.build))
+            }
         };
         match scope {
             Some((season, build)) => self.flush_in(account, &me, &season, &build, false),
@@ -1009,11 +1110,20 @@ impl AlphaSync {
                 }
                 match self.send(account, &mut upload, prior) {
                     Ok(done) => {
+                        if done {
+                            self.log_over(&upload.request_id);
+                            self.log_over(&stopped(&upload));
+                        }
                         changed = true;
                         resolved |= done;
                         pending |= !done;
                     }
-                    Err(_) => {
+                    Err(e) => {
+                        let mode = upload.mode.as_str();
+                        self.log_change(
+                            &stopped(&upload),
+                            format!("{mode} upload stopped: {}", e.message),
+                        );
                         pending = true;
                         break;
                     }
@@ -1059,7 +1169,10 @@ impl AlphaSync {
         ) {
             Ok(r) => r,
             Err(e) if e.code == ErrorCode::NotSignedIn => return Err(e),
-            Err(_) => return self.later(&path, upload, None).map(|()| false),
+            Err(_) => {
+                self.log_upload(upload, None, "retry");
+                return self.later(&path, upload, None).map(|()| false);
+            }
         };
         match reply.status {
             200 => match wire::receipt(
@@ -1074,13 +1187,17 @@ impl AlphaSync {
                     Ok(true)
                 }
                 // Not our receipt: never counted; the identical request goes again.
-                None => self.later(&path, upload, None).map(|()| false),
+                None => {
+                    self.log_upload(upload, Some(&reply), "not our receipt, retry");
+                    self.later(&path, upload, None).map(|()| false)
+                }
             },
             403 => {
                 if let Some(mut line) = self.line(&id)? {
                     line.access_lost = true;
                     self.set_line(&id, &line)?;
                 }
+                self.log_upload(upload, Some(&reply), "retry");
                 self.later(&path, upload, Some(RETRY_MAX)).map(|()| false)
             }
             401 => Err(err(ErrorCode::NotSignedIn, "the session ended")),
@@ -1088,18 +1205,30 @@ impl AlphaSync {
             // so nothing goes there again until a fresh answer brings it back.
             404 => {
                 self.forget();
+                self.log_upload(upload, Some(&reply), "retry");
                 self.later(&path, upload, Some(RETRY_MAX)).map(|()| false)
             }
             // A rejected cutover must not turn a blocked update into a
             // successful one. Keep both requests intact for reconciliation.
             400 | 409 | 413 | 422 if prior => {
+                self.log_upload(upload, Some(&reply), "kept, blocks the update");
                 self.later(&path, upload, Some(RETRY_MAX)).map(|()| false)
             }
             400 | 409 | 413 | 422 => {
-                self.set_aside(&id)?;
+                let aside = self.set_aside(&id);
+                let action = if aside.is_ok() {
+                    "set aside"
+                } else {
+                    "not set aside, retry"
+                };
+                self.log_upload(upload, Some(&reply), action);
+                aside?;
                 Ok(true)
             }
-            _ => self.later(&path, upload, reply.retry_after).map(|()| false),
+            _ => {
+                self.log_upload(upload, Some(&reply), "retry");
+                self.later(&path, upload, reply.retry_after).map(|()| false)
+            }
         }
     }
 
@@ -1561,6 +1690,12 @@ fn decode_all(files: &BTreeMap<String, String>) -> Result<Files, LauncherError> 
                 .map_err(|_| err(ErrorCode::Internal, "outbox entry unreadable"))
         })
         .collect()
+}
+
+/// The [`AlphaSync::log_change`] problem of a local failure on `u`, apart from the
+/// service's answer to it (`request_id`): one pass can log both.
+fn stopped(u: &Upload) -> String {
+    format!("{} stopped", u.request_id)
 }
 
 /// `m` if it is free now; never waits.
