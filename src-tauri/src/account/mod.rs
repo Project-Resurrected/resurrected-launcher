@@ -21,6 +21,7 @@
 pub mod appearance;
 pub mod companion;
 pub mod loopback;
+mod notices;
 mod revoke;
 pub mod store;
 #[cfg(test)]
