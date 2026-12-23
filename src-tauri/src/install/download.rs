@@ -886,6 +886,7 @@ pub(crate) mod tests {
     fn every_download_hop_must_be_a_public_https_host() {
         for ok in [
             "https://github.com/synpoox/pd2-resurrected/releases/download/v1/a.7z",
+            "https://github.com/Project-Resurrected/pd2-resurrected/releases/download/v1/a.7z",
             "https://release-assets.githubusercontent.com/github-production-release-asset/1/x?sig=a%2Fb",
         ] {
             require_public(ok, true).unwrap();

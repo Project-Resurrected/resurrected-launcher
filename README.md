@@ -2,7 +2,7 @@
 
 Resurrected Launcher installs, updates and starts Diablo II: Resurrected mods. It runs on top of your own Diablo II: Resurrected installation.
 
-[![CI](https://github.com/synpoox/resurrected-launcher/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/synpoox/resurrected-launcher/actions/workflows/ci.yml)
+[![CI](https://github.com/Project-Resurrected/resurrected-launcher/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Project-Resurrected/resurrected-launcher/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 ## Products
@@ -20,7 +20,7 @@ Resurrected Launcher installs, updates and starts Diablo II: Resurrected mods. I
 
 ## Download
 
-Download `Project-Resurrected_<version>_x64-setup.exe` from the [Releases page](https://github.com/synpoox/resurrected-launcher/releases/latest) and run it.
+Download `Project-Resurrected_<version>_x64-setup.exe` from the [Releases page](https://github.com/Project-Resurrected/resurrected-launcher/releases/latest) and run it.
 
 - The installer installs for your user only. It needs no administrator rights.
 - The installer needs an internet connection only if Microsoft WebView2 is missing from your PC.

@@ -1,6 +1,6 @@
 # Alpha League save sync (native)
 
-Issue [#329](https://github.com/synpoox/resurrected-launcher/issues/329), part of [#325](https://github.com/synpoox/resurrected-launcher/issues/325). Code: `src-tauri/src/alpha/sync/`, `src-tauri/src/app/alpha.rs`. Profile checks: [alpha-profile.md](alpha-profile.md). Account: [project-account.md](project-account.md). UI contract: `docs/specs/alpha-play-ui.md` in #333 (held for owner approval).
+Issue [#329](https://github.com/Project-Resurrected/resurrected-launcher/issues/329), part of [#325](https://github.com/Project-Resurrected/resurrected-launcher/issues/325). Code: `src-tauri/src/alpha/sync/`, `src-tauri/src/app/alpha.rs`. Profile checks: [alpha-profile.md](alpha-profile.md). Account: [project-account.md](project-account.md). UI contract: `docs/specs/alpha-play-ui.md` in #333 (held for owner approval).
 
 Status: connected to the Play UI (#330): `get_alpha_league_status`, `get_alpha_access` and `play_alpha` are registered and allowed (build.rs, `capabilities/default.json`), and `src/api/live.ts` calls them. Shipped builds pin no season and no service, so Alpha stays `unavailable` and Play refuses before any account, network or disk step. Standard play, its saves and its readiness are unchanged.
 

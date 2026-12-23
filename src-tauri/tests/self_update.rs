@@ -448,7 +448,7 @@ fn tauri_conf_trusts_only_the_key_and_endpoint_from_86() {
     assert_eq!(
         updater["endpoints"],
         json!([
-            "https://github.com/synpoox/resurrected-launcher/releases/latest/download/latest.json"
+            "https://github.com/Project-Resurrected/resurrected-launcher/releases/latest/download/latest.json"
         ])
     );
     let keys: Vec<&str> = updater

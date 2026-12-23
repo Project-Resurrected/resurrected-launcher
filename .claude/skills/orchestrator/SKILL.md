@@ -22,10 +22,10 @@ Repo rules (PR body, gate, changelog fragments, branch deletion) live in `AGENTS
    order, open PRs and hazards. The skill holds no priority list. Done when you know what is in flight and what is next.
 2. **Ticket.** Open or pick a GitHub issue (`docs/agents/issue-tracker.md`, labels in `docs/agents/triage-labels.md`).
    Links are real GitHub links, never comment lists:
-   - sub-issue: `gh api -X POST repos/synpoox/resurrected-launcher/issues/<parent>/sub_issues -F sub_issue_id=<id>`
-   - blocker: `gh api -X POST repos/synpoox/resurrected-launcher/issues/<n>/dependencies/blocked_by -F issue_id=<id>`
+   - sub-issue: `gh api -X POST repos/Project-Resurrected/resurrected-launcher/issues/<parent>/sub_issues -F sub_issue_id=<id>`
+   - blocker: `gh api -X POST repos/Project-Resurrected/resurrected-launcher/issues/<n>/dependencies/blocked_by -F issue_id=<id>`
 
-   `<id>` is the issue's database id (`gh api repos/synpoox/resurrected-launcher/issues/<n> --jq .id`), not its number.
+   `<id>` is the issue's database id (`gh api repos/Project-Resurrected/resurrected-launcher/issues/<n> --jq .id`), not its number.
    Keep the links current. Done when the issue states the goal and its done-condition, and its links exist.
 
 3. **Brief.** Write a short brief: the issue number, the goal, files to read, what is out of scope.

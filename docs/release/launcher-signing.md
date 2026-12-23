@@ -2,7 +2,7 @@
 
 Status: the workflow exists and skips its build until the owner adds the secrets (#86). The updater is wired (#88; install on Quit #113). The #89 gate passed, so every signed build sets `VITE_SELF_UPDATE=1` and has Check for updates (#157). Nothing here has been run with a real key.
 
-Policy comes from the [#8 resolution](https://github.com/synpoox/resurrected-launcher/issues/8) (slice 5, launcher self-updates) and [ADR 0003](../adr/0003-tauri-with-signed-launcher-updates.md). Launcher updates use Tauri's key-based updater signatures. These signatures are not Authenticode, so the launcher must not claim a verified Windows publisher. Product releases stay unsigned (HTTPS and hashes, `docs/specs/release-manifest.md`), and their feed never supplies a launcher key.
+Policy comes from the [#8 resolution](https://github.com/Project-Resurrected/resurrected-launcher/issues/8) (slice 5, launcher self-updates) and [ADR 0003](../adr/0003-tauri-with-signed-launcher-updates.md). Launcher updates use Tauri's key-based updater signatures. These signatures are not Authenticode, so the launcher must not claim a verified Windows publisher. Product releases stay unsigned (HTTPS and hashes, `docs/specs/release-manifest.md`), and their feed never supplies a launcher key.
 
 ## What the workflow does
 
@@ -17,7 +17,7 @@ Policy comes from the [#8 resolution](https://github.com/synpoox/resurrected-lau
 
 The workflow creates a draft release (#238) but never publishes one, never marks one latest, and never writes a tag. The owner's one remaining step: open the draft under Releases, check the title, notes and assets, then click **Publish**. Publishing is what makes it the latest release, which the updater endpoint below follows. Promotion and the public test channel belong to slice 6.
 
-`latest.json` points at `https://github.com/<repo>/releases/download/launcher-v<version>/<installer>`. That URL only works once the draft is published. The updater endpoint the app trusts is `plugins.updater.endpoints` in `tauri.conf.json` (`https://github.com/synpoox/resurrected-launcher/releases/latest/download/latest.json`, decided on #86, set by #88), so it only answers once the owner publishes the draft.
+`latest.json` points at `https://github.com/<repo>/releases/download/launcher-v<version>/<installer>`. That URL only works once the draft is published. The updater endpoint the app trusts is `plugins.updater.endpoints` in `tauri.conf.json` (`https://github.com/Project-Resurrected/resurrected-launcher/releases/latest/download/latest.json`, decided on #86, set by #88), so it only answers once the owner publishes the draft.
 
 The bundle is named after `productName` (`Project Resurrected`, #151), so Tauri writes `Project Resurrected_<version>_x64-setup.exe`. The workflow renames it and its `.sig` to `Project-Resurrected_<version>_x64-setup.exe` before writing `latest.json` (the release and gate URLs both use the renamed file), because GitHub would otherwise rename a spaced asset on upload and the URL would break. The draft uses the renamed files as they are.
 
