@@ -8,7 +8,7 @@ Status: connected to the Play UI (#330): `get_alpha_league_status`, `get_alpha_a
 
 - `PROJECT_ALPHA_SEASON` (build time) is the one season this build joins. Without it, or without `PROJECT_ACCOUNT_URL`, Alpha is `unavailable` and nothing runs.
 - `alpha::ALPHA_GAME_BUILDS`: D2R `3.4.95032` with on-disk `D2R.exe` PE TimeDateStamp `0x6ad81202`. Released manifests omit `pe_timestamp`, so Alpha requires this stamp itself, and the Alpha release must list that build. An unknown build refuses Alpha. Whole-file hashes are not compared (Steam and Battle.net differ). Standard keeps #285 (no stamp, no build check).
-- The service's `GET /v1/projects/{project}/access` must answer `eligible: true` with this `season`, `build` equal to the installed Alpha release id, `frozen: false` and both modes.
+- The service's `GET /v1/projects/{project}/access` must answer `eligible: true` with this `season`, `build` equal to the installed Alpha release id, `frozen: false` and both modes. `frozen: true` for this season answers `alpha_season_closed` (#425).
 - `pd2r-alpha` is never listed as a product (`known_products`), so it stays out of the catalog and tray.
 
 ## Play (`Launcher::play_alpha`)
@@ -60,8 +60,22 @@ Local only: it reads the in-memory cache and the launcher's sync files, never th
 | `season` | this build's pinned season (`PROJECT_ALPHA_SEASON`), in every `available` answer. The service's confirmed season stays internal: it scopes uploads, and Play refuses (`game_build_unsupported`) when it differs. |
 | `account_id` | the signed-in account, or `null`. Never the account whose files the save folder holds. |
 | `eligible_until` | unix s until the last `eligible` answer for the signed-in account counts (300 s), or `null` |
-| `sync` | the signed-in account's own progress: `kept_local` (conflict, refusal, lost role, a local problem, or an upload of another season or build kept here) over `pending` (`retry_after`) over `committed` (time of the last matching receipt) over `none` |
+| `sync` | the signed-in account's own progress: `kept_local` (conflict, refusal, lost role, a local problem, or an upload of another season or build kept here) over `pending` (`retry_after`) over `committed` (time of the last matching receipt) over `none`. `kept_local` carries the refusal's `reason` ([below](#refusal-messages-425)). |
 | `public_standings` | `{season, fetched_at, softcore, hardcore}`: the public board (top five each; rank, character, class, level, fallen), the same for every viewer, or `null` |
+
+### Refusal messages (#425)
+
+The service's `error` code decides what the player reads, never what is kept or retried. The page's texts are in `keptText` (`src/product/AlphaPlay.tsx`).
+
+| Code of a refused upload | `reason` of `kept_local` |
+|---|---|
+| `not_eligible` | `access_lost` |
+| `rejected`, `invalid_snapshot`, `digest_mismatch`, `too_large` | `rejected` |
+| `season_frozen`, `season_ended` | `season_closed` |
+| `conflict` | `conflict` |
+| any other code, a local problem, or lines with different reasons | `null`: a neutral text |
+
+Play and Update answer `alpha_season_closed`, not `game_build_unsupported` or `account_unavailable`, when this build's season is frozen on access, when the launch or an earlier build's upload is refused with a season code, or when a tracked Play's track is frozen or past its `end`.
 
 **Public standings** are account-free: `Account::public_standings` sends `GET /v1/projects/{project}/standings` to the same build-time service and trust roots with no bearer, cookie, renewal or session state, so they show signed out, denied, before any play and whatever Play mode is selected. Selecting a mode makes no account call. The answer is kept only when it names this build's season, `frozen: false` and `provisional`; rows carry no ownership (a character name never implies an account) and no `mine`. The board is separate from the eligibility cache: sign-out, a switch, expiry or a refusal never touch it, and it never reveals anyone's progress.
 
@@ -89,7 +103,7 @@ Local only: it reads the in-memory cache and the launcher's sync files, never th
 `pd2r-challenges-catalog.json` beside it: the season's pinned catalog, the exact bytes of `GET /v1/projects/{project}/challenges/catalog` (bearer as the track, renewed once on 401, at most 256 KiB as PD2R's `CatalogCap`; 404 when the season has none), accepted only when their SHA-256 is the track's `catalog.sha256`.
 
 - **Written** from the track above, the catalog first and then the track, each as the account that played, for this season and the profile's Alpha release id: after each Play pull, into the staged folder so it arrives with the profile's swap; after each matching receipt, only while the save folder holds that upload's own profile, replacing the files atomically (`<name>.tmp` flushed, then renamed over it) even while the game runs. The track is written only with its catalog: freshly fetched and verified, or already in the folder with the track's SHA-256.
-- **Tracked Play (#387).** A fresh access response containing `challenge_catalog_sha256` requires a matching open track and exact catalog before save publication and spawn. A null or malformed pin, a closed or elapsed track, an unavailable pair or a catalog mismatch refuses Play. The previous files cannot authorize another session. Only omission permits the legacy fallback.
+- **Tracked Play (#387).** A fresh access response containing `challenge_catalog_sha256` requires a matching open track and exact catalog before save publication and spawn. A null or malformed pin, a closed or elapsed track (`alpha_season_closed`), an unavailable pair or a catalog mismatch refuses Play. The previous files cannot authorize another session. Only omission permits the legacy fallback.
 - **Kept** on unpinned Play or after an upload on any failure (unreachable, non-200, malformed, another season or build; for the catalog also 404, over 256 KiB or a SHA-256 mismatch): Play and sync go on as before and the profile keeps its last confirmed pair; the track never moves to a catalog revision whose bytes are not in the folder. Neither file is ever uploaded (not synced names) and a snapshot carrying either is refused.
 - **Profile-scoped**: both travel with their profile when the folder is parked and come back with it; a profile swapped in without a fetched track keeps only its own earlier files, or none. With no game running, the background pass removes both once another account than the folder's owner is signed in.
 

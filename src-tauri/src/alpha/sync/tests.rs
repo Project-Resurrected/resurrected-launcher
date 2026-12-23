@@ -440,6 +440,10 @@ fn first_paired_autosave_can_follow_level_one_and_waits_for_its_stash() {
     assert_eq!(w.server("a", "softcore").len(), 2);
 }
 
+fn kept(reason: Option<Refused>) -> SyncState {
+    SyncState::KeptLocal { reason }
+}
+
 fn sync_state(sync: &AlphaSync, me: &str) -> SyncState {
     match sync.status(Some(me)) {
         LeagueStatus::Available { sync, .. } => sync,
@@ -790,7 +794,7 @@ fn a_conflict_keeps_both_copies_and_never_resends() {
     w.play(&session(1));
     sync.capture(None).unwrap();
     assert!(!sync.flush(&a));
-    assert_eq!(sync_state(&sync, "a"), SyncState::KeptLocal);
+    assert_eq!(sync_state(&sync, "a"), kept(Some(Refused::Conflict)));
     let kept: Vec<_> = fs::read_dir(w.dir.path().join("data/kept"))
         .unwrap()
         .flatten()
@@ -838,7 +842,7 @@ fn a_kept_conflict_copy_never_blocks_the_same_bytes_played_on_a_newer_base() {
     sync.flush(&a);
     let stale = w.puts()[0].body.clone();
     assert_eq!(stale["base_revision"], 1);
-    assert_eq!(sync_state(&sync, "a"), SyncState::KeptLocal);
+    assert_eq!(sync_state(&sync, "a"), kept(Some(Refused::Conflict)));
     // Restore the newer head, then a genuinely new session ends on identical bytes.
     w.launch(&sync, &a, "a", BUILD).unwrap();
     assert_eq!(
@@ -885,6 +889,29 @@ fn a_kept_conflict_copy_never_blocks_the_same_bytes_played_on_a_newer_base() {
 }
 
 #[test]
+fn an_unknown_refusal_or_two_different_ones_give_no_reason() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    w.play(&session(1));
+    w.force("PUT", Answer::new(409, r#"{"error":"a_later_code"}"#));
+    sync.capture(None).unwrap();
+    assert!(!sync.flush(&a));
+    assert_eq!(sync_state(&sync, "a"), kept(None));
+
+    let rejected = Some(Refused::Rejected);
+    for (softcore, want) in [(Some(Refused::Conflict), None), (rejected, rejected)] {
+        for (mode, refused) in Mode::BOTH.into_iter().zip([softcore, rejected]) {
+            let id = line_id("a", S1, mode);
+            let mut line = sync.line(&id).unwrap().unwrap();
+            (line.kept_local, line.refused) = (true, refused);
+            sync.set_line(&id, &line).unwrap();
+        }
+        assert_eq!(sync_state(&sync, "a"), kept(want));
+    }
+}
+
+#[test]
 fn role_loss_keeps_pending_progress_and_refuses_alpha() {
     let w = World::new();
     let (sync, a) = (w.sync(), w.account("a"));
@@ -894,7 +921,7 @@ fn role_loss_keeps_pending_progress_and_refuses_alpha() {
     sync.capture(None).unwrap();
     w.league.lock().unwrap().eligible.remove("a");
     assert!(sync.flush(&a));
-    assert_eq!(sync_state(&sync, "a"), SyncState::KeptLocal);
+    assert_eq!(sync_state(&sync, "a"), kept(Some(Refused::AccessLost)));
     assert_eq!(
         sync.check_access(&a, "a", BUILD).unwrap_err().code,
         ErrorCode::SignInRefused
@@ -1111,7 +1138,7 @@ fn committed_files_that_vanish_are_a_problem_not_a_deletion() {
     sync.recover().unwrap();
     sync.flush(&a);
     assert_eq!(w.puts().len(), 1);
-    assert_eq!(sync_state(&sync, "a"), SyncState::KeptLocal);
+    assert_eq!(sync_state(&sync, "a"), kept(None));
     w.launch(&sync, &a, "a", BUILD).unwrap();
     assert_eq!(w.live_files().len(), 3, "the committed copy comes back");
 }
@@ -1133,7 +1160,7 @@ fn an_unsettled_or_rejoined_departure_uploads_nothing() {
     sync.capture(None).unwrap();
     sync.flush(&a);
     assert!(w.puts().is_empty());
-    assert_eq!(sync_state(&sync, "a"), SyncState::KeptLocal);
+    assert_eq!(sync_state(&sync, "a"), kept(None));
 }
 
 #[test]
@@ -1459,7 +1486,7 @@ fn old_season_uploads_never_block_a_rollover_on_a_single_season_server() {
     assert!(!s1.flush(&a), "nothing of s1's pending");
     assert_eq!(old_puts(), 1, "s0's upload is never sent to the s1 service");
     assert_eq!(w.outbox_len(), 1, "and kept");
-    assert_eq!(sync_state(&s1, "a"), SyncState::KeptLocal);
+    assert_eq!(sync_state(&s1, "a"), kept(None));
     // s1 progress, then the service rolls to s2 while the confirmation is cached.
     w.play(&session(2));
     s1.capture(None).unwrap();
@@ -1480,7 +1507,7 @@ fn old_season_uploads_never_block_a_rollover_on_a_single_season_server() {
     assert!(!s1.flush(&a), "out of scope once s2 is confirmed");
     assert_eq!(s1_puts(), 2, "no retry loop against the old season");
     assert_eq!(w.outbox_len(), 2, "both seasons' progress kept");
-    assert_eq!(sync_state(&s1, "a"), SyncState::KeptLocal);
+    assert_eq!(sync_state(&s1, "a"), kept(None));
     // The s1 build stays pinned; an s2 build launches past both old uploads.
     assert_eq!(
         s1.check_access(&a, "a", BUILD).unwrap_err().code,
@@ -1507,7 +1534,7 @@ fn uploads_are_bound_to_the_build_they_were_played_on() {
     sync.due_now();
     assert!(!sync.flush(&a), "another build's upload is not sent");
     assert_eq!(w.puts().len(), 1);
-    assert_eq!(sync_state(&sync, "a"), SyncState::KeptLocal);
+    assert_eq!(sync_state(&sync, "a"), kept(None));
     assert_eq!(
         w.launch(&sync, &a, "a", NEXT).unwrap_err().code,
         ErrorCode::AccountUnavailable
@@ -1522,16 +1549,25 @@ fn uploads_are_bound_to_the_build_they_were_played_on() {
     sync.check_access(&a, "a", NEXT).unwrap();
     assert!(!sync.flush(&a));
     assert_eq!(w.puts().len(), 1);
-    w.force("PUT", Answer::new(409, "{}"));
-    assert!(w.launch(&sync, &a, "a", NEXT).is_err());
-    assert_eq!(w.outbox_len(), 1);
-    sync.due_now();
+    for (answer, reason, code) in [
+        ("{}", None, ErrorCode::AccountUnavailable),
+        (
+            r#"{"error":"season_frozen"}"#,
+            Some(Refused::SeasonClosed),
+            ErrorCode::AlphaSeasonClosed,
+        ),
+    ] {
+        w.force("PUT", Answer::new(409, answer));
+        assert_eq!(w.launch(&sync, &a, "a", NEXT).unwrap_err().code, code);
+        assert_eq!(sync_state(&sync, "a"), kept(reason));
+        assert_eq!(w.outbox_len(), 1);
+        sync.due_now();
+    }
     w.launch(&sync, &a, "a", NEXT).unwrap();
     assert_eq!(w.outbox_len(), 0);
     let puts = w.puts();
-    assert_eq!(puts.len(), 3);
-    assert_eq!(puts[0].body, puts[1].body);
-    assert_eq!(puts[0].body, puts[2].body);
+    assert_eq!(puts.len(), 4);
+    assert!(puts.iter().all(|p| p.body == puts[0].body));
     assert_eq!(w.server("a", "softcore").len(), 2);
 }
 
@@ -1707,7 +1743,7 @@ fn a_refused_upload_keeps_the_facts_with_the_saves_they_came_from() {
     w.force("PUT", Answer::new(422, r#"{"error":"invalid_snapshot"}"#));
     sync.capture(None).unwrap();
     assert!(!sync.flush(&a));
-    assert_eq!(sync_state(&sync, "a"), SyncState::KeptLocal);
+    assert_eq!(sync_state(&sync, "a"), kept(Some(Refused::Rejected)));
     let kept: Vec<_> = fs::read_dir(w.dir.path().join("data/kept"))
         .unwrap()
         .flatten()
@@ -1892,7 +1928,12 @@ fn pinned_play_requires_a_fresh_open_matching_pair_before_publication() {
     ] {
         let mut bad = track.clone();
         bad[field] = value;
-        assert!(launch(Some(bad), Some(catalog.clone())).is_err());
+        let code = match field {
+            "frozen" | "end" => ErrorCode::AlphaSeasonClosed,
+            _ => ErrorCode::AccountUnavailable,
+        };
+        let refused = launch(Some(bad), Some(catalog.clone())).unwrap_err();
+        assert_eq!(refused.code, code, "{field}");
     }
     assert_eq!(track_file(&w), None);
     assert_eq!(catalog_file(&w), None);
@@ -2178,6 +2219,7 @@ fn sample_upload(s: &Sample, sent: &Value) -> (SyncState, u64) {
         files: serde_json::from_value(sent["files"].clone()).unwrap(),
         attempted: false,
         retry_at: None,
+        refused: None,
     };
     AlphaSync::write_json(&sync.outbox(&id, false), &upload).unwrap();
     w.sample(s);
@@ -2229,8 +2271,7 @@ fn the_save_service_samples_are_read() {
             .pull(&a, SAMPLE_ACCOUNT, SAMPLE_BUILD, None)
             .unwrap_err();
         w.all_sent();
-        assert_eq!(e.code, ErrorCode::AccountUnavailable);
-        assert_eq!(e.message, "the Alpha League season is closed");
+        assert_eq!(e.code, ErrorCode::AlphaSeasonClosed);
 
         // The facts file's `level` is above every character's: accepted as any other.
         let accepted = s.take("upload-level-above-every-character");
@@ -2243,15 +2284,15 @@ fn the_save_service_samples_are_read() {
         assert!(matches!(state, SyncState::Committed { .. }), "{state:?}");
         assert_eq!(base, 2);
 
-        for name in [
-            "upload-conflict",
-            "upload-request-reused",
-            "upload-rejected",
-            "upload-invalid-snapshot",
-            "upload-digest-mismatch",
-            "upload-too-large",
-            "upload-not-eligible",
-            "upload-frozen",
+        for (name, reason) in [
+            ("upload-conflict", Refused::Conflict),
+            ("upload-request-reused", Refused::Conflict),
+            ("upload-rejected", Refused::Rejected),
+            ("upload-invalid-snapshot", Refused::Rejected),
+            ("upload-digest-mismatch", Refused::Rejected),
+            ("upload-too-large", Refused::Rejected),
+            ("upload-not-eligible", Refused::AccessLost),
+            ("upload-frozen", Refused::SeasonClosed),
         ] {
             let s = s.take(name);
             // The one answer whose request was too large to keep.
@@ -2260,10 +2301,7 @@ fn the_save_service_samples_are_read() {
             } else {
                 &s.sent
             };
-            let want = (
-                SyncState::KeptLocal,
-                sent["base_revision"].as_u64().unwrap(),
-            );
+            let want = (kept(Some(reason)), sent["base_revision"].as_u64().unwrap());
             assert_eq!(sample_upload(&s, sent), want, "{name}");
         }
         let refused = s.take("upload-unauthenticated");
@@ -2311,7 +2349,7 @@ fn the_season_service_samples_are_read() {
             ),
             (
                 "access-frozen",
-                Err(ErrorCode::GameBuildUnsupported),
+                Err(ErrorCode::AlphaSeasonClosed),
                 AlphaAccess::Eligible,
                 previous,
             ),
@@ -2408,7 +2446,7 @@ fn the_season_service_samples_are_read() {
         let ended = s.take("upload-ended");
         assert_eq!(
             sample_upload(&ended, &ended.sent),
-            (SyncState::KeptLocal, 2)
+            (kept(Some(Refused::SeasonClosed)), 2)
         );
     });
 }

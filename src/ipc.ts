@@ -68,7 +68,8 @@ export type ErrorCode =
   | "account_unavailable"
   | "not_signed_in"
   | "sign_in_refused"
-  | "alpha_loader_settings";
+  | "alpha_loader_settings"
+  | "alpha_season_closed";
 
 /**
  * Mirrors `contract::LauncherError`. Every command rejects with one, except a
@@ -571,12 +572,16 @@ export async function getAlphaAccess(): Promise<AlphaAccess> {
 
 // ---- Alpha League play (#329, connected in #330). Spec: docs/specs/alpha-play-ui.md. ----
 
-/** Alpha progress on this device against the league service. "committed" only after a matching server receipt. */
+/** Mirrors `alpha::sync::wire::Refused` (#425): why the league service refused the upload. */
+export type AlphaKeptReason = "access_lost" | "rejected" | "season_closed" | "conflict";
+
+/** Alpha progress on this device against the league service. "committed" only after a matching server receipt.
+ *  "kept_local": `reason` is null when no upload was refused, the service's code is unknown or several reasons apply. */
 export type AlphaSync =
   | { state: "none" }
   | { state: "pending"; retry_after: number | null }
   | { state: "committed"; at: number }
-  | { state: "kept_local" };
+  | { state: "kept_local"; reason: AlphaKeptReason | null };
 
 /** One provisional standings row. `fallen`: a Hardcore character that died; it stays listed. No ownership: the board is public. */
 export interface AlphaStanding {
@@ -636,7 +641,7 @@ export async function getAlphaLeagueStatus(): Promise<AlphaLeagueStatus> {
 
 /**
  * Starts D2R with the isolated Alpha League profile; never falls back to Standard. Rejects with `not_signed_in`
- * (also when the account changed during the pull), `account_unavailable`, or a readiness or preflight code.
+ * (also when the account changed during the pull), `account_unavailable`, `alpha_season_closed`, or a readiness or preflight code.
  */
 export async function playAlpha(): Promise<RunningGame> {
   return current(await invoke<Versioned<RunningGame>>("play_alpha"));

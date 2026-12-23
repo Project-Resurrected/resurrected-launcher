@@ -69,6 +69,8 @@ pub enum ErrorCode {
     SignInRefused,
     /// A D2RLoader setting or configuration file prevents Alpha League from starting (#361).
     AlphaLoaderSettings,
+    /// The Alpha League season has ended or is frozen (#425).
+    AlphaSeasonClosed,
 }
 
 /// Error with a stable [`ErrorCode`] and a diagnostic message.

@@ -33,7 +33,7 @@ import { progressStats } from "./stats";
 import { PLAY_CHECK_MS, refreshCatalogWithin, type ProductData } from "./store";
 import LEAGUE from "../league.json";
 import { useAccount } from "../account/account";
-import { alphaLine, alphaProgressView, keepsLocal, LeaguePanel, MODE_NAME, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
+import { alphaLine, alphaProgressView, keepsLocal, keptText, LeaguePanel, MODE_NAME, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
 
 export type Tab = "overview" | "notes";
 
@@ -951,6 +951,13 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
               {kept}
             </>
           );
+        case "season_closed":
+          return (
+            <>
+              <b>The Alpha League season has ended or is frozen.</b> You can't play Alpha League right now.
+              {keepsLocal(league) && " Your Alpha progress on this PC is kept."}
+            </>
+          );
         default:
           if (alpha.setup.outcome?.kind === "ready") {
             return (
@@ -983,7 +990,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
             );
           }
           if (league.sync.state === "kept_local")
-            return <>Your Alpha progress differs from the league's copy. Both are kept, and nothing on this PC is overwritten.</>;
+            return <>{keptText(league.sync.reason)}</>;
           return null;
       }
     })();
