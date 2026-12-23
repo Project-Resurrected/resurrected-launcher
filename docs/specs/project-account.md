@@ -62,7 +62,7 @@ New error codes: `account_unavailable` (no service in this build, or it did not 
 
 ## Service setup
 
-- **Shipped builds** take the service base URL at compile time from `PROJECT_ACCOUNT_URL` (a public `https://` host, checked like other catalog URLs). A build without it shows `unavailable` and has no sign-in. No production host is chosen yet.
+- **Shipped builds** take the service base URL at compile time from `PROJECT_ACCOUNT_URL` (a public `https://` host, checked like other catalog URLs). A build without it shows `unavailable` and has no sign-in. Public releases accept only `https://api.projectd2r.com` (#407, `scripts/check_alpha_release.py`).
 - **HTTP**: native `ureq` with rustls and WebPKI roots, HTTPS only, no redirects followed, 15 s connect and 30 s whole-request timeouts.
 - **Local TLS fixture (#330)**: `Service::with_tls("https://127.0.0.1:<port>", tls)` adds the fixture's own root certificate. Certificate verification stays on; the shipped launcher never builds it.
 

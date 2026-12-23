@@ -9,7 +9,7 @@ import unittest
 from check_alpha_release import validate
 
 
-URL = "https://league.example.org"
+URL = "https://api.projectd2r.com"
 SEASON = "fixture-1"
 
 
@@ -26,17 +26,11 @@ class ReleaseInputs(unittest.TestCase):
             with self.subTest(inputs=inputs), self.assertRaises(ValueError):
                 validate(*inputs)
 
-    def test_production_rejects_ports_and_address_literals(self):
-        for url in [URL + ":443", URL + ":8443", "https://127.0.0.1",
-                    "https://[2606:4700:4700::1111]", "https://service.LOCALHOST"]:
-            with self.subTest(url=url), self.assertRaises(ValueError):
-                validate(url, SEASON, "true")
-
-    def test_invalid_origin(self):
-        for url in ["http://league.example.org", URL + "/", URL + "?x", URL + "#x",
-                    "https://user@league.example.org", "https://league.example.org:65536",
-                    "https://localhost", "https://[::1]",
-                    "https://a..org", "https://a.org:0", URL + "\n"]:
+    def test_only_the_permanent_service_address(self):
+        for url in ["https://league.example.org", "https://192-0-2-1.example.org", "https://127.0.0.1",
+                    "https://projectd2r.com", "https://staging.api.projectd2r.com", URL + ".example.org",
+                    "https://user@api.projectd2r.com", "http://api.projectd2r.com", URL.upper(),
+                    URL + ":443", URL + ".", URL + "/", URL + "?x", URL + "#x", URL + "\n", " " + URL]:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 validate(url, SEASON, "")
 

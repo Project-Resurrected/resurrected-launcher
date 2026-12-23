@@ -47,7 +47,7 @@ The signed build validates these public Actions variables before packaging. Use 
 
 | Variable | Value |
 | --- | --- |
-| `PROJECT_ACCOUNT_URL` | Public HTTPS origin with a fully qualified DNS name. Omit explicit ports, IP literals, paths and trailing slashes. |
+| `PROJECT_ACCOUNT_URL` | Exactly `https://api.projectd2r.com`, the permanent service address (#407). It is compiled in, so an installed launcher can never be moved to another host. The check refuses anything else. |
 | `PROJECT_ALPHA_SEASON` | Exact season ID, matching `[a-z0-9][a-z0-9-]{0,39}` as required by PD2R's `ValidSeason` in `plugin/core-rules/alpha/challenge_facts.h`. |
 | `PROJECT_REQUIRE_ALPHA` | Set to `true` for an intended Alpha release so that two missing inputs also fail. Unset or `false` permits Standard only when both are absent. |
 
