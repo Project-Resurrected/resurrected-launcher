@@ -370,6 +370,10 @@ impl Session {
         }
     }
 
+    fn identity(&self) -> Identity {
+        (self.account_id.clone(), self.display_name.clone())
+    }
+
     fn stored(&self) -> Vec<u8> {
         serde_json::to_vec(&Stored {
             account_id: self.account_id.clone(),
@@ -379,6 +383,9 @@ impl Session {
         .expect("plain strings serialize")
     }
 }
+
+/// The account id and display name of a session.
+type Identity = (String, Option<String>);
 
 /// Opens a URL in the system browser.
 pub type Browser = Box<dyn Fn(&str) -> io::Result<()> + Send + Sync>;
@@ -398,6 +405,9 @@ pub struct Account {
     /// only briefly, never across a request, so a sign-out lands at once even
     /// while a renewal holds `session` (#334).
     epoch: Mutex<u64>,
+    /// Who [`Account::status`] shows. Set under `epoch` with every change of who is
+    /// signed in, and held only to copy it, so status never waits for a renewal (#413).
+    identity: Mutex<Option<Identity>>,
     sign_in_timeout: Duration,
 }
 
@@ -438,6 +448,7 @@ impl Account {
             service,
             store,
             browser,
+            identity: Mutex::new(session.as_ref().map(Session::identity)),
             session: Mutex::new(session),
             pending: Mutex::new(None),
             revocations,
@@ -474,6 +485,10 @@ impl Account {
         self.epoch.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn identity(&self) -> MutexGuard<'_, Option<Identity>> {
+        self.identity.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// How many sessions have ended, by a sign-out or by the service; a switch
     /// needs one too. Never waits for the network, unlike `session` (a renewal
     /// holds that).
@@ -490,15 +505,13 @@ impl Account {
         })
     }
 
+    /// Never waits for the network: a renewal in flight still shows its session.
     pub fn status(&self) -> AccountStatus {
-        let signed_in = self
-            .session()
-            .as_ref()
-            .map(|s| (s.account_id.clone(), s.display_name.clone()));
+        let signed_in = self.identity().clone();
         self.status_of(signed_in)
     }
 
-    fn status_of(&self, signed_in: Option<(String, Option<String>)>) -> AccountStatus {
+    fn status_of(&self, signed_in: Option<Identity>) -> AccountStatus {
         if self.service.is_none() {
             return AccountStatus::Unavailable;
         }
@@ -565,8 +578,13 @@ impl Account {
                 ));
             }
             let mut session = session;
-            session.epoch = *self.epoch();
-            *self.session() = Some(session);
+            let mut current = self.session();
+            let epoch = self.epoch();
+            session.epoch = *epoch;
+            *self.identity() = Some(session.identity());
+            drop(epoch);
+            *current = Some(session);
+            drop(current);
             drop(pending);
             Ok(())
         });
@@ -641,6 +659,7 @@ impl Account {
         self.cancel_sign_in();
         let mut epoch = self.epoch();
         *epoch += 1;
+        *self.identity() = None;
         // Never waits for a renewal in flight: that one sees the new epoch and
         // queues the token it ends with. The sealed one is queued here meanwhile.
         let token = match self.session.try_lock() {
@@ -741,6 +760,7 @@ impl Account {
                     return Err(err(ErrorCode::NotSignedIn, "signed out"));
                 }
                 let saved = self.store.save(&next.stored());
+                *self.identity() = Some(next.identity());
                 drop(epoch);
                 *session = Session {
                     epoch: session.epoch,
@@ -756,6 +776,7 @@ impl Account {
                 if *epoch == session.epoch {
                     let _ = self.store.clear();
                     *epoch += 1;
+                    *self.identity() = None;
                 }
                 drop(epoch);
                 *guard = None;
