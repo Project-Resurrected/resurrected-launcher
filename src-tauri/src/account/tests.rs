@@ -1461,6 +1461,25 @@ fn appearance_ignores_unknown_identifiers() {
     assert_eq!((seen.title, seen.badge), (None, None));
 }
 
+/// #414: members the service adds are ignored and never reach the game.
+#[test]
+fn appearance_ignores_unknown_members() {
+    let mut v: Value = serde_json::from_str(V1).unwrap();
+    v["extra"] = json!(1);
+    let a = &mut v["appearance"];
+    a["extra"] = json!({ "id": 1 });
+    a["looks"][2]["extra"] = json!(1);
+    a["title"]["extra"] = json!(1);
+    a["badge"]["extra"] = json!(1);
+    let body = v.to_string();
+    assert_eq!(parse(body.as_bytes(), ISSUED), full());
+    let handed = super::appearance::handoff(body.as_bytes(), ISSUED);
+    assert_eq!(
+        serde_json::from_str::<Value>(&handed).unwrap(),
+        serde_json::from_str::<Value>(V1).unwrap()
+    );
+}
+
 #[test]
 fn malformed_or_unsupported_appearance_falls_back_to_the_legacy_flag() {
     let edits: Vec<fn(&mut Value)> = vec![
@@ -1495,11 +1514,6 @@ fn malformed_or_unsupported_appearance_falls_back_to_the_legacy_flag() {
         |a| a["title"] = json!(["genesis_founder", null]),
         |a| a["badge"] = json!(["member_2", null]),
         |a| a["looks"] = json!({ "id": "angelic_wings", "until": null }),
-        // No unknown members on the snapshot or its grants.
-        |a| a["extra"] = json!(1),
-        |a| a["looks"][2]["extra"] = json!(1),
-        |a| a["title"]["extra"] = json!(1),
-        |a| a["badge"]["extra"] = json!(1),
         // Ids: unique and well formed.
         |a| a["looks"][1]["id"] = json!("angelic_wings"),
         |a| a["looks"][1]["id"] = json!("Angelic"),
@@ -1515,8 +1529,6 @@ fn malformed_or_unsupported_appearance_falls_back_to_the_legacy_flag() {
     ];
     let mut bodies: Vec<Vec<u8>> = edits.into_iter().map(v1).collect();
     let raw = [
-        // An extra envelope member.
-        V1.replacen('{', r#"{"extra":1,"#, 1),
         // Duplicate keys inside the appearance block.
         V1.replacen(r#""revision":12"#, r#""revision":12,"revision":13"#, 1),
         V1.replacen(r#""looks":"#, r#""looks":[],"looks":"#, 1),
@@ -1634,12 +1646,21 @@ fn launch_handoff_forwards_only_a_checked_appearance() {
         assert_eq!(parse(repeated.as_bytes(), now), Appearance::default());
         assert_eq!(handoff(repeated.as_bytes(), now), "null");
     }
-    // Unknown or private members drop the body to the legacy flag alone.
+    // Unknown or private members never reach the game; the known ones still do (#414).
+    for body in [
+        V1.replacen('{', r#"{"account_id":"acct-1","#, 1),
+        V1.replace(r#""revision":12"#, r#""revision":12,"account_id":"acct-1""#),
+    ] {
+        assert_eq!(
+            handoff(body.as_bytes(), ISSUED),
+            handoff(V1.as_bytes(), ISSUED),
+            "{body}"
+        );
+    }
+    // Anything invalid drops the body to the legacy flag alone.
     let legacy_true = r#"{"genesis_footsteps":true}"#;
     for body in [
         r#"{"genesis_footsteps":true,"account_id":"acct-1"}"#.to_owned(),
-        V1.replacen('{', r#"{"account_id":"acct-1","#, 1),
-        V1.replace(r#""revision":12"#, r#""revision":12,"account_id":"acct-1""#),
         V1.replace(r#""revision":12"#, r#""revision":12,"revision":13"#),
         V1.replace(r#""version":1"#, r#""version":2"#),
     ] {

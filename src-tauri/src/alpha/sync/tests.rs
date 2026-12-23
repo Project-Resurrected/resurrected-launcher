@@ -516,6 +516,12 @@ fn a_pull_is_refused_whole_on_any_bad_byte() {
         with_facts,
         "the mode's facts file rides with its saves, up to 16 KiB"
     );
+    let mut v = body.clone();
+    v["extra"] = json!({ "new": 1 });
+    assert!(
+        snapshot(v.to_string().as_bytes(), S1, Mode::Softcore).is_ok(),
+        "a field the service adds later is ignored (#414)"
+    );
     let mut cases = vec![
         good(&ok, EMPTY_DIGEST), // digest mismatch
         json!({"season": "s2"}), // malformed
@@ -534,9 +540,6 @@ fn a_pull_is_refused_whole_on_any_bad_byte() {
     cases.push(v);
     let mut v = body.clone();
     v["revision"] = json!(0);
-    cases.push(v);
-    let mut v = body.clone();
-    v["extra"] = json!(1);
     cases.push(v);
     // Incomplete pair, mixed mode, too large: each with its own correct digest.
     for files in [
@@ -569,6 +572,24 @@ fn a_pull_is_refused_whole_on_any_bad_byte() {
             snapshot(c.to_string().as_bytes(), S1, Mode::Softcore).is_err(),
             "case {i}"
         );
+    }
+}
+
+/// #414: a new field is ignored; the known ones are still required and checked.
+#[test]
+fn a_receipt_ignores_unknown_fields_only() {
+    let (d, c) = ("a".repeat(64), "b".repeat(64));
+    let good = json!({"revision": 3, "request_id": "r", "digest": d, "content_digest": c});
+    let ok = |v: &Value| wire::receipt(v.to_string().as_bytes(), "r", 2, &c).is_some();
+    let mut extra = good.clone();
+    extra["extra"] = json!({ "new": 1 });
+    assert!(ok(&good) && ok(&extra));
+    for key in ["revision", "request_id", "digest", "content_digest"] {
+        let mut v = extra.clone();
+        v.as_object_mut().unwrap().remove(key);
+        assert!(!ok(&v), "{key} is required");
+        v[key] = json!("other");
+        assert!(!ok(&v), "{key} is checked");
     }
 }
 

@@ -1905,8 +1905,8 @@ fn env_of(env: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// Both launch paths hand the game only the checked appearance of the current
 /// account's reply (#399), with the older Genesis flag beside it: a valid
-/// snapshot whole, else the legacy flag alone, never an extra member; a stale
-/// snapshot hands off nothing.
+/// snapshot with all its grants, else the legacy flag alone, never an extra
+/// member (#414); a stale snapshot hands off nothing.
 #[test]
 fn appearance_is_account_wide_and_reaches_both_launch_paths() {
     use crate::account::tests::Answer;
@@ -1924,8 +1924,8 @@ fn appearance_is_account_wide_and_reaches_both_launch_paths() {
             Some(legacy),
         ),
         (
-            current.replacen('{', r#"{"account_id":"a","#, 1),
-            Some(legacy),
+            current.replacen('{', r#"{"account_id":"a","token":"at-a","#, 1),
+            Some(current.as_str()),
         ),
         (v1(2), None),
     ];
@@ -1959,6 +1959,9 @@ fn appearance_is_account_wide_and_reaches_both_launch_paths() {
         }
         let (name, value) = env.remove(0);
         assert_eq!(name, APPEARANCE);
+        for private in ["account_id", "token", "at-a"] {
+            assert!(!value.contains(private), "{private} reached the game");
+        }
         let parsed = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
         assert_eq!(parsed(&value), parsed(handed.unwrap_or("null")), "{body}");
         let genesis = env_of(&[("PD2R_GENESIS_FOOTSTEPS", "1")]);

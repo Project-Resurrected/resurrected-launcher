@@ -193,8 +193,8 @@ pub struct Snapshot {
     pub files: Files,
 }
 
+// Unknown fields are ignored, so the service can add one (#414).
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawSnapshot {
     season: String,
     mode: String,
@@ -248,9 +248,8 @@ pub fn snapshot(body: &[u8], season: &str, mode: Mode) -> Result<Snapshot, Strin
     })
 }
 
-/// A commit receipt from `PUT .../snapshot`.
+/// A commit receipt from `PUT .../snapshot`; unknown fields are ignored (#414).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Receipt {
     pub revision: u64,
     pub request_id: String,
