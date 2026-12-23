@@ -1742,6 +1742,51 @@ fn a_retried_upload_logs_only_on_change() {
     }
 }
 
+/// #420: an answer whose local write then fails (disk full, access denied) stays
+/// due and comes back every pass; its two lines never set each other off.
+#[test]
+fn an_answer_that_cannot_be_stored_logs_each_line_once() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    w.play(&session(1));
+    sync.capture(None).unwrap();
+    let passes = |status, body: &str| {
+        for _ in 0..3 {
+            w.force("PUT", Answer::new(status, body));
+            assert!(sync.flush(&a), "still pending");
+        }
+        logged(&w)
+    };
+    w.force("PUT", Answer::new(503, r#"{"error":"busy"}"#));
+    assert!(sync.flush(&a));
+    sync.due_now();
+    assert_eq!(logged(&w).len(), 1);
+
+    // A folder in the way of the outbox entry's temp file: it cannot be replaced.
+    let entry = sync.outbox(&line_id("a", S1, Mode::Softcore), false);
+    let mut blocked = entry.clone().into_os_string();
+    blocked.push(".tmp");
+    fs::create_dir(&blocked).unwrap();
+    let lines = passes(429, r#"{"error":"busy"}"#);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("status=429") && lines[1].contains("softcore upload stopped: "));
+    fs::remove_dir(&blocked).unwrap();
+
+    // The same for a refusal whose copy cannot be kept: it is not set aside yet.
+    let kept = w.dir.path().join("data/kept");
+    fs::write(&kept, "").unwrap();
+    let lines = passes(422, r#"{"error":"rejected"}"#);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains(r#"action="not set aside, retry""#));
+    assert!(lines[1].contains("softcore upload stopped: "));
+    fs::remove_file(&kept).unwrap();
+    w.force("PUT", Answer::new(422, r#"{"error":"rejected"}"#));
+    assert!(!sync.flush(&a));
+    let lines = logged(&w);
+    assert!(lines.len() == 1 && lines[0].contains(r#"action="set aside""#));
+}
+
 /// #420: a damaged outbox entry and a failed recovery each log once.
 #[test]
 fn unreadable_sync_state_is_logged_once() {
@@ -1754,6 +1799,7 @@ fn unreadable_sync_state_is_logged_once() {
     fs::write(w.dir.path().join("data/owner.json"), "{").unwrap();
     for _ in 0..2 {
         assert!(sync.recover().is_err());
+        assert!(sync.capture(None).is_err());
     }
     assert_eq!(
         logged(&w),

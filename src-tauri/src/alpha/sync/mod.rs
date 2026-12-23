@@ -47,7 +47,9 @@ const ELIGIBLE_FOR: u64 = 300;
 const RETRY_DEFAULT: u64 = 30;
 const RETRY_MAX: u64 = 300;
 /// [`AlphaSync::log_change`] problems that are not one upload, line or file.
+/// Lines that can alternate need a problem each, or both repeat on every retry.
 const CAPTURE: &str = "capture";
+const NOT_QUEUED: &str = "local progress was not recovered or queued";
 const ACCESS: &str = "access";
 /// Rows kept per standings tab.
 const TOP: usize = 5;
@@ -845,7 +847,7 @@ impl AlphaSync {
             .recover_locked()
             // No game runs, so nothing is moving: one read is settled.
             .and_then(|()| self.capture_locked(None, Duration::ZERO).map(|_| ()));
-        self.noted(CAPTURE, "local progress was not recovered or queued", done)
+        self.noted(CAPTURE, NOT_QUEUED, done)
     }
 
     fn recover_locked(&self) -> Result<(), LauncherError> {
@@ -935,7 +937,7 @@ impl AlphaSync {
     pub fn capture(&self, still_left: Option<StillLeft<'_>>) -> Result<bool, LauncherError> {
         let _g = self.guard();
         let done = self.capture_locked(still_left, self.settle);
-        self.noted(CAPTURE, "local progress was not queued", done)
+        self.noted(CAPTURE, NOT_QUEUED, done)
     }
 
     fn capture_locked(
@@ -1110,6 +1112,7 @@ impl AlphaSync {
                     Ok(done) => {
                         if done {
                             self.log_over(&upload.request_id);
+                            self.log_over(&stopped(&upload));
                         }
                         changed = true;
                         resolved |= done;
@@ -1118,7 +1121,7 @@ impl AlphaSync {
                     Err(e) => {
                         let mode = upload.mode.as_str();
                         self.log_change(
-                            &upload.request_id,
+                            &stopped(&upload),
                             format!("{mode} upload stopped: {}", e.message),
                         );
                         pending = true;
@@ -1212,8 +1215,14 @@ impl AlphaSync {
                 self.later(&path, upload, Some(RETRY_MAX)).map(|()| false)
             }
             400 | 409 | 413 | 422 => {
-                self.log_upload(upload, Some(&reply), "set aside");
-                self.set_aside(&id)?;
+                let aside = self.set_aside(&id);
+                let action = if aside.is_ok() {
+                    "set aside"
+                } else {
+                    "not set aside, retry"
+                };
+                self.log_upload(upload, Some(&reply), action);
+                aside?;
                 Ok(true)
             }
             _ => {
@@ -1681,6 +1690,12 @@ fn decode_all(files: &BTreeMap<String, String>) -> Result<Files, LauncherError> 
                 .map_err(|_| err(ErrorCode::Internal, "outbox entry unreadable"))
         })
         .collect()
+}
+
+/// The [`AlphaSync::log_change`] problem of a local failure on `u`, apart from the
+/// service's answer to it (`request_id`): one pass can log both.
+fn stopped(u: &Upload) -> String {
+    format!("{} stopped", u.request_id)
 }
 
 /// `m` if it is free now; never waits.
