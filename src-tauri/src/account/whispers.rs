@@ -614,7 +614,7 @@ impl Drop for Whispers {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::account::tests::Answer;
+    use crate::account::tests::{samples, Answer, SAMPLE_TIME};
     use crate::alpha::sync::tests::World;
 
     const STORE: &str = "0123456789abcdef0123456789abcdef";
@@ -1094,5 +1094,111 @@ pub(crate) mod tests {
         assert_eq!(poll(), json!({"error": "signed_out"}));
         until("the pipe to close", &|| over_pipe(&name, b"{}").is_err());
         drop(chat);
+    }
+
+    /// The League service's own answers (#423), through the real sync and send.
+    #[test]
+    fn the_whisper_service_samples_are_read() {
+        samples("market.json", |s| {
+            let first = s.take("sync-first");
+            let store = first.body["store"].as_str().unwrap().to_owned();
+            let at = |last| {
+                let store = store.clone();
+                Some(Cursor { store, last })
+            };
+            let take_it =
+                |seq| json!({"seq": seq, "kind": "from", "name": "Bob", "text": "I'll take it"});
+
+            let mut r = rig();
+            let empty = s.take("sync-empty");
+            r.w.sample(&empty);
+            assert!(r.worker.sync() < Duration::from_secs(7));
+            assert_eq!(r.w.mock.hits(SYNC)[0].body, empty.sent);
+            assert_eq!((r.worker.cursor.clone(), r.poll(0)), (at(0), vec![]));
+            // Only what came after the cursor, and never the player's own line.
+            r.worker.cursor = at(1);
+            r.w.sample(&s.take("sync-after"));
+            r.worker.sync();
+            assert_eq!(
+                (r.worker.cursor.clone(), r.poll(0)),
+                (at(2), vec![take_it(1)])
+            );
+            r.w.all_sent();
+            // Without a cursor the messages must be recent, so on the samples' clock.
+            let mut r = rig();
+            let page = serde_json::from_str(&first.answer().body).unwrap();
+            assert!(r.worker.take(page, SAMPLE_TIME));
+            assert_eq!(
+                (r.worker.cursor.clone(), r.poll(0)),
+                (at(2), vec![take_it(1)])
+            );
+            for name in ["sync-unauthenticated", "sync-busy", "sync-unavailable"] {
+                let mut r = rig();
+                r.w.sample(&s.take(name));
+                assert!(r.worker.sync() >= Duration::from_secs(10), "{name}");
+                r.w.all_sent();
+                assert!(r.poll(0).is_empty(), "{name}");
+            }
+
+            const RETRIED: &str = "Whispers are not available right now.";
+            for (name, want) in [
+                ("sent", ""),
+                (
+                    "send-not-enrolled",
+                    "Your account is not in this League season yet.",
+                ),
+                (
+                    "send-username-required",
+                    "Choose a PD2R username on the website",
+                ),
+                ("send-request-reused", "Your whisper to Bob was not sent."),
+                (
+                    "send-unknown-recipient",
+                    "No player has the PD2R username Nobody.",
+                ),
+                ("send-invalid-text", "That whisper cannot be sent."),
+                ("send-invalid-request", "Your whisper to Bob was not sent."),
+                (
+                    "send-unauthenticated",
+                    "Sign in to the launcher again to whisper.",
+                ),
+                ("send-suspended", "Your account is suspended from whispers."),
+                (
+                    "send-rate-limited",
+                    "You have sent too many whispers. Not sent to Bob. Try again in 10 seconds.",
+                ),
+                ("send-too-large", "That whisper cannot be sent."),
+                ("send-busy", RETRIED),
+                ("send-unavailable", RETRIED),
+            ] {
+                let s = s.take(name);
+                let mut r = rig();
+                // Two samples answer a request the launcher never sends.
+                let sent = |key: &str, or: &str| s.sent[key].as_str().unwrap_or(or).to_owned();
+                let ask = json!({"request_id": sent("request_id", ID), "to": sent("to", "Bob"),
+                    "text": sent("text", "hi")});
+                r.ask(
+                    json!({"op": "send", "version": 1, "id": ask["request_id"], "to": ask["to"],
+                    "text": ask["text"]}),
+                );
+                r.w.sample(&s);
+                if want == RETRIED {
+                    assert_eq!(r.worker.send(), Duration::from_secs(2), "{name}");
+                    assert!(r.poll(0).is_empty(), "{name}");
+                    r.worker.shared.queue().sends[0].until = Instant::now();
+                    r.w.sample(&s);
+                }
+                assert_eq!(r.worker.send(), Duration::ZERO, "{name}");
+                r.w.all_sent();
+                assert_eq!(r.w.mock.hits(SEND)[0].body, ask, "{name}");
+                if want.is_empty() {
+                    // Sent to "bob"; the owner writes it "Bob".
+                    let line = json!({"seq": 1, "kind": "to", "name": "Bob", "text": ask["text"]});
+                    assert_eq!(r.poll(0), [line]);
+                } else {
+                    assert!(r.note().starts_with(want), "{name}: {}", r.note());
+                }
+            }
+        });
     }
 }
