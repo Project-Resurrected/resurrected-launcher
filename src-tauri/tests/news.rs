@@ -233,7 +233,7 @@ fn links_open_by_index_from_the_last_reply_only() {
     assert_eq!(
         rig.opened(),
         [
-            "https://github.com/Project-Resurrected/pd2-resurrected/wiki/Backups",
+            "https://github.com/synpoox/pd2-resurrected/wiki/Backups",
             "https://discord.gg/mGpHT26Xak",
         ]
     );
