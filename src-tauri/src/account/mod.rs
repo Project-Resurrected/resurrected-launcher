@@ -9,7 +9,7 @@
 //! only in memory. No token, code, state or verifier ever reaches the webview,
 //! a URL the webview sees, an error message or a log.
 //!
-//! Alpha League eligibility (`GET /v1/alpha/access`) is a separate question:
+//! Alpha League eligibility (`GET /v1/projects/{project}/access`) is a separate question:
 //! not being eligible, or the service being down, never signs the player out.
 //! Only the service refusing the session itself (revoked, rotated away) does.
 //!
@@ -39,6 +39,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use ureq::tls::TlsConfig;
 
+use crate::alpha::LEAGUE;
 use crate::contract::{ErrorCode, LauncherError};
 pub use loopback::Callback;
 pub use store::{DpapiFile, SecretStore};
@@ -793,7 +794,7 @@ impl Account {
     /// signed in, also after a renewal, nothing is sent and it is
     /// [`ErrorCode::NotSignedIn`]. So a pending Alpha upload is never sent as
     /// someone else. [`Limit::Snapshot`] reads up to [`SNAPSHOT_LIMIT`] and
-    /// [`Limit::Catalog`] up to [`CATALOG_LIMIT`], only on `/v1/alpha/` routes;
+    /// [`Limit::Catalog`] up to [`CATALOG_LIMIT`], only on the League project's routes;
     /// sign-in routes keep their own limit.
     pub fn send_as(
         &self,
@@ -805,8 +806,8 @@ impl Account {
     ) -> Result<Reply, LauncherError> {
         let limit = match limit {
             Limit::Json => REPLY_LIMIT,
-            _ if !path.starts_with("/v1/alpha/") => {
-                return Err(err(ErrorCode::InvalidRequest, "not an Alpha route"));
+            _ if !path.starts_with(&LEAGUE.route("")) => {
+                return Err(err(ErrorCode::InvalidRequest, "not a League route"));
             }
             Limit::Snapshot => SNAPSHOT_LIMIT,
             // ureq refuses a body that reaches its limit; the cap itself is allowed.
@@ -846,12 +847,17 @@ impl Account {
         service.call(method, path, Some(&token), body, limit)
     }
 
-    /// `GET /v1/alpha/standings`, the one credential-free call (#329): the same
+    /// `GET /v1/projects/{project}/standings`, the one credential-free call (#329): the same
     /// build-time service and trust roots, but no bearer, cookie, renewal or
     /// sign-in state, so it works signed out and never touches the session.
     pub fn public_standings(&self) -> Result<Reply, LauncherError> {
-        self.service()?
-            .call(Method::Get, "/v1/alpha/standings", None, None, REPLY_LIMIT)
+        self.service()?.call(
+            Method::Get,
+            &LEAGUE.route("standings"),
+            None,
+            None,
+            REPLY_LIMIT,
+        )
     }
 
     /// A fresh, account-bound decision for one launch. Independent of Alpha access.
@@ -908,7 +914,7 @@ impl Account {
     /// The Alpha Tester role check. Never changes the global sign-in except when the
     /// service refuses the session itself.
     pub fn alpha_access(&self) -> AlphaAccess {
-        let reply = match self.send(Method::Get, "/v1/alpha/access", None) {
+        let reply = match self.send(Method::Get, &LEAGUE.route("access"), None) {
             Ok(reply) => reply,
             Err(e) if e.code == ErrorCode::NotSignedIn || self.service.is_none() => {
                 return AlphaAccess::SignedOut

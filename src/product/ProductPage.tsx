@@ -31,6 +31,7 @@ import { PatchNotes } from "./PatchNotes";
 import { Progress } from "./Progress";
 import { progressStats } from "./stats";
 import { PLAY_CHECK_MS, refreshCatalogWithin, type ProductData } from "./store";
+import LEAGUE from "../league.json";
 import { useAccount } from "../account/account";
 import { alphaLine, alphaProgressView, keepsLocal, LeaguePanel, MODE_NAME, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
 
@@ -266,7 +267,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   // #328: PD2R's Play offers Standard (the default, account-free) or Alpha League once this build
   // has the account service; without one the page is exactly as before. The mode is local state.
   const account = useAccount();
-  const alphaOffered = product.id === "pd2r" && !!account.status && account.status.state !== "unavailable";
+  const alphaOffered = product.id === LEAGUE.project && !!account.status && account.status.state !== "unavailable";
   const [mode, setMode] = useState<PlayMode>("standard");
   const [nativeLeague, refreshLeague] = useAlphaLeague(alphaOffered);
   const alpha = useAlphaPlay(nativeLeague, refresh, fail, account.refresh, refreshLeague);

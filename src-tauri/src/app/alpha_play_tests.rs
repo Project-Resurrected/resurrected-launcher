@@ -241,7 +241,7 @@ impl Rig {
             .map(|m| {
                 self.world
                     .mock
-                    .hits(&format!("/v1/alpha/s1/{m}/launch"))
+                    .hits(&format!("/v1/projects/pd2r/seasons/s1/{m}/launch"))
                     .len()
             })
             .sum()
@@ -271,12 +271,16 @@ fn first_game_registers_once_before_departure_and_reloads_progress() {
     let fresh = session(1);
     r.world.play(&fresh[..1]);
     std::thread::sleep(Duration::from_millis(1500));
-    assert!(r.world.mock.hits("/v1/market/sync").is_empty());
+    assert!(r
+        .world
+        .mock
+        .hits("/v1/projects/pd2r/market/sync")
+        .is_empty());
     hint(1, "in-game");
     std::thread::sleep(Duration::from_millis(2300));
     assert_eq!(revisions(), 1, "no unpaired starter");
     // The in-game marker, and only it, makes the launcher sync whispers (#405).
-    let syncs = r.world.mock.hits("/v1/market/sync");
+    let syncs = r.world.mock.hits("/v1/projects/pd2r/market/sync");
     assert_eq!(syncs[0].body["in_game"], true);
     assert_eq!(syncs[0].auth.as_deref(), Some("Bearer at-a"));
     r.world.play(&fresh[1..]);
@@ -468,7 +472,7 @@ fn an_account_change_during_the_pull_publishes_and_launches_nothing() {
 
         let original = "[d2rloader.advanced]\ntrusted_mods = ['PD2RLeague']\n";
         r.set_global(original);
-        let (entered, release) = r.world.hold("/v1/alpha/s1/hardcore/launch");
+        let (entered, release) = r.world.hold("/v1/projects/pd2r/seasons/s1/hardcore/launch");
         let play = {
             let (launcher, account, sync) = (r.launcher.clone(), r.account.clone(), r.sync.clone());
             let app = r.app.handle().clone();
@@ -535,13 +539,15 @@ fn an_upload_overlapping_the_handoff_neither_deadlocks_nor_publishes_stale_bytes
     for sign_out in [true, false] {
         let r = rig();
         r.first_session();
-        let (pulled, release_pull) = r.world.hold("/v1/alpha/s1/hardcore/launch");
+        let (pulled, release_pull) = r.world.hold("/v1/projects/pd2r/seasons/s1/hardcore/launch");
         let play = r.play_in_background();
         pulled.recv_timeout(Duration::from_secs(30)).unwrap();
         // After the pull: the game's late save is captured and starts uploading.
         r.world.play(&session(2));
         r.sync.capture(None).unwrap();
-        let (sending, release_put) = r.world.hold("/v1/alpha/s1/softcore/snapshot");
+        let (sending, release_put) = r
+            .world
+            .hold("/v1/projects/pd2r/seasons/s1/softcore/snapshot");
         let flush = {
             let (sync, account) = (r.sync.clone(), r.account.clone());
             std::thread::spawn(move || sync.flush(&account))
@@ -590,7 +596,7 @@ fn an_upload_overlapping_the_handoff_neither_deadlocks_nor_publishes_stale_bytes
 fn a_late_local_save_after_the_pull_is_never_overwritten() {
     let r = rig();
     r.first_session();
-    let (pulled, release) = r.world.hold("/v1/alpha/s1/hardcore/launch");
+    let (pulled, release) = r.world.hold("/v1/projects/pd2r/seasons/s1/hardcore/launch");
     let play = r.play_in_background();
     pulled.recv_timeout(Duration::from_secs(30)).unwrap();
     r.world.play(&session(2));
@@ -1132,7 +1138,7 @@ fn delayed_auth_with_changed_target_leaves_roots_untouched() {
         fs::remove_dir_all(other.root.join("mods").join(ALPHA_FOLDER_NAME)).unwrap();
         let root_a_before = snapshot(&r.root);
         let root_b_before = snapshot(&other.root);
-        let (entered, release) = r.world.hold("/v1/alpha/access");
+        let (entered, release) = r.world.hold("/v1/projects/pd2r/access");
         let play = r.play_in_background();
         entered.recv_timeout(Duration::from_secs(30)).unwrap();
         {
@@ -1176,7 +1182,7 @@ fn delayed_auth_with_changed_target_leaves_roots_untouched() {
         let r = rig();
         stage(&r);
         let root_before = snapshot(&r.root);
-        let (entered, release) = r.world.hold("/v1/alpha/access");
+        let (entered, release) = r.world.hold("/v1/projects/pd2r/access");
         let play = r.play_in_background();
         entered.recv_timeout(Duration::from_secs(30)).unwrap();
         {
@@ -1218,7 +1224,7 @@ fn delayed_auth_with_changed_target_leaves_roots_untouched() {
         let r = rig();
         stage(&r);
         let root_before = snapshot(&r.root);
-        let (entered, release) = r.world.hold("/v1/alpha/access");
+        let (entered, release) = r.world.hold("/v1/projects/pd2r/access");
         let play = r.play_in_background();
         entered.recv_timeout(Duration::from_secs(30)).unwrap();
         r.account.sign_out().unwrap();
@@ -1786,7 +1792,7 @@ fn the_same_departure_survives_old_bytes_and_an_incomplete_pair() {
         );
         fs::write(live.join("pd2r-session.json"), text).unwrap();
     };
-    let accesses = || r.world.mock.hits("/v1/alpha/access").len();
+    let accesses = || r.world.mock.hits("/v1/projects/pd2r/access").len();
     let before = accesses();
     marker(1, "left");
     // An access refresh follows a completed pass over the old, empty profile.
@@ -1910,7 +1916,7 @@ fn appearance_is_account_wide_and_reaches_both_launch_paths() {
             r.play().unwrap();
         } else {
             r.play_standard().unwrap();
-            assert!(r.world.mock.hits("/v1/alpha/access").is_empty());
+            assert!(r.world.mock.hits("/v1/projects/pd2r/access").is_empty());
         }
         assert_eq!(
             r.world.mock.hits("/v1/account/cosmetics")[0]
@@ -2191,8 +2197,10 @@ fn alpha_challenges_are_only_this_seasons_and_installed_builds() {
     let r = rig();
     let build = r.alpha_record().unwrap().release_id;
     let ok = challenges("s1", &build, 12, 4);
-    r.world
-        .force("GET /v1/alpha/challenges", Answer::new(200, ok.clone()));
+    r.world.force(
+        "GET /v1/projects/pd2r/challenges",
+        Answer::new(200, ok.clone()),
+    );
     let report = r.launcher.alpha_challenges(&r.account, &r.sync).unwrap();
     assert_eq!(
         (report.season.as_str(), report.build.as_str()),
@@ -2203,19 +2211,23 @@ fn alpha_challenges_are_only_this_seasons_and_installed_builds() {
     assert_eq!(report.catalog.revision, 2);
     // Sizes come from the season's catalog, not from code.
     r.world.force(
-        "GET /v1/alpha/challenges",
+        "GET /v1/projects/pd2r/challenges",
         Answer::new(200, challenges("s1", &build, 3, 1)),
     );
     let small = r.launcher.alpha_challenges(&r.account, &r.sync).unwrap();
     assert_eq!((small.objectives.len(), small.rewards.len()), (3, 1));
     assert_eq!(
-        r.world.mock.hits("/v1/alpha/challenges")[0].auth.as_deref(),
+        r.world.mock.hits("/v1/projects/pd2r/challenges")[0]
+            .auth
+            .as_deref(),
         Some("Bearer at-a")
     );
 
     // Through the registered handler and the capability ACL.
-    r.world
-        .force("GET /v1/alpha/challenges", Answer::new(200, ok.clone()));
+    r.world.force(
+        "GET /v1/projects/pd2r/challenges",
+        Answer::new(200, ok.clone()),
+    );
     let v = invoke(&r.launcher, &r.account, &r.sync, "get_alpha_challenges").unwrap();
     assert_eq!(v["rewards"].as_array().unwrap().len(), 4);
 
@@ -2245,7 +2257,7 @@ fn alpha_challenges_are_only_this_seasons_and_installed_builds() {
         ),
     ] {
         r.world.force(
-            "GET /v1/alpha/challenges",
+            "GET /v1/projects/pd2r/challenges",
             Answer::new(status, body.clone()),
         );
         let e = r
@@ -2256,14 +2268,14 @@ fn alpha_challenges_are_only_this_seasons_and_installed_builds() {
     }
 
     r.account.sign_out().unwrap();
-    let hits = r.world.mock.hits("/v1/alpha/challenges").len();
+    let hits = r.world.mock.hits("/v1/projects/pd2r/challenges").len();
     let e = r
         .launcher
         .alpha_challenges(&r.account, &r.sync)
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::NotSignedIn);
     assert_eq!(
-        r.world.mock.hits("/v1/alpha/challenges").len(),
+        r.world.mock.hits("/v1/projects/pd2r/challenges").len(),
         hits,
         "nothing sent"
     );
@@ -2278,10 +2290,10 @@ fn an_account_change_during_the_challenges_request_returns_nothing() {
         let r = rig();
         let build = r.alpha_record().unwrap().release_id;
         r.world.force(
-            "GET /v1/alpha/challenges",
+            "GET /v1/projects/pd2r/challenges",
             Answer::new(200, challenges("s1", &build, 12, 4)),
         );
-        let (entered, release) = r.world.hold("/v1/alpha/challenges");
+        let (entered, release) = r.world.hold("/v1/projects/pd2r/challenges");
         let fetch = {
             let (launcher, account, sync) = (r.launcher.clone(), r.account.clone(), r.sync.clone());
             std::thread::spawn(move || launcher.alpha_challenges(&account, &sync))

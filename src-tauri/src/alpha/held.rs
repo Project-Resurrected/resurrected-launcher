@@ -22,7 +22,7 @@ use crate::install::journal::{durable_rename, real_dir};
 use crate::install::preserve::at;
 
 /// The parking folder, relative to the game root.
-pub(crate) const HELD: &str = "d2rloader/pd2r-league-held";
+pub(crate) const HELD: &str = super::LEAGUE.held;
 const JOURNAL: &str = "held.json";
 /// Kind (the folder name under [`HELD`]), global folder, the extension it loads.
 const KINDS: [(&str, &str, &str); 2] = [("plugins", PLUGINS, "dll"), ("patches", PATCHES, "json")];

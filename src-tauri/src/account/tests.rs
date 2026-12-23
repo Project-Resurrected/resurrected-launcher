@@ -300,7 +300,7 @@ fn identity(
             }
             status => (status, String::new()),
         },
-        "/v1/alpha/access" => {
+        "/v1/projects/pd2r/access" => {
             let (status, body) = *alpha.lock().unwrap();
             (status, body.to_owned())
         }
@@ -619,7 +619,7 @@ fn concurrent_renewals_share_one_rotation() {
     }
     assert_eq!(w.mock.hits("/v1/auth/refresh").len(), 1);
     assert_eq!(w.store.stored().unwrap().refresh_token, "refresh-2");
-    for hit in w.mock.hits("/v1/alpha/access") {
+    for hit in w.mock.hits("/v1/projects/pd2r/access") {
         assert_eq!(hit.auth.as_deref(), Some("Bearer access-2"));
     }
 }
@@ -634,7 +634,7 @@ fn a_rejected_access_token_is_renewed_once() {
         AlphaAccess::Unavailable { .. }
     ));
     assert_eq!(w.mock.hits("/v1/auth/refresh").len(), 1);
-    assert_eq!(w.mock.hits("/v1/alpha/access").len(), 2);
+    assert_eq!(w.mock.hits("/v1/projects/pd2r/access").len(), 2);
     assert!(matches!(w.account.status(), AccountStatus::SignedIn { .. }));
 }
 
@@ -733,7 +733,7 @@ fn send_is_limited_to_account_service_paths() {
     }
     let reply = w
         .account
-        .send(Method::Get, "/v1/alpha/access", None)
+        .send(Method::Get, "/v1/projects/pd2r/access", None)
         .unwrap();
     assert_eq!(reply.status, 200);
 }
@@ -786,7 +786,7 @@ fn errors_never_carry_tokens() {
     w.refresh_ok.store(false, Ordering::SeqCst);
     let e = w
         .account
-        .send(Method::Get, "/v1/alpha/access", None)
+        .send(Method::Get, "/v1/projects/pd2r/access", None)
         .unwrap_err();
     let text = format!("{e} {e:?}");
     assert!(
@@ -800,16 +800,28 @@ fn send_as_is_bound_to_one_account_and_snapshot_limits_to_alpha_routes() {
     let w = signed_in();
     let e = w
         .account
-        .send_as("acct-2", Method::Get, "/v1/alpha/access", None, Limit::Json)
+        .send_as(
+            "acct-2",
+            Method::Get,
+            "/v1/projects/pd2r/access",
+            None,
+            Limit::Json,
+        )
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::NotSignedIn);
     assert!(
-        w.mock.hits("/v1/alpha/access").is_empty(),
+        w.mock.hits("/v1/projects/pd2r/access").is_empty(),
         "nothing sent as acct-1"
     );
     let ok = w
         .account
-        .send_as("acct-1", Method::Get, "/v1/alpha/access", None, Limit::Json)
+        .send_as(
+            "acct-1",
+            Method::Get,
+            "/v1/projects/pd2r/access",
+            None,
+            Limit::Json,
+        )
         .unwrap();
     assert_eq!(ok.status, 200);
     let e = w
@@ -959,7 +971,7 @@ fn sign_out_retries_logout_through_outages_429_and_lost_answers() {
     assert!(w.mock.hits("/v1/auth/refresh").is_empty());
     assert_eq!(
         w.account
-            .send(Method::Get, "/v1/alpha/access", None)
+            .send(Method::Get, "/v1/projects/pd2r/access", None)
             .unwrap_err()
             .code,
         ErrorCode::NotSignedIn

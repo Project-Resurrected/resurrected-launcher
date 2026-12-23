@@ -6,7 +6,7 @@ Sign-in is optional. Standard play never asks for it and works with no network. 
 
 ## Flow
 
-The launcher follows the project identity service's HTTPS contract (`POST /v1/auth/start`, `/exchange`, `/refresh`, `/logout`, `GET /v1/alpha/access`):
+The launcher follows the project identity service's HTTPS contract (`POST /v1/auth/start`, `/exchange`, `/refresh`, `/logout`, `GET /v1/projects/{project}/access`):
 
 1. Make a PKCE verifier (64 unreserved characters from 48 random bytes) and its S256 challenge ([RFC 7636](https://www.rfc-editor.org/rfc/rfc7636)).
 2. Listen on `127.0.0.1:<ephemeral port>` only; `start` with `redirect_uri` exactly `http://127.0.0.1:<port>/callback` ([RFC 8252 §7.3](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)).
@@ -38,7 +38,7 @@ Sign-out, a cancelled late exchange and a session that could not be sealed all q
 
 ## Alpha access
 
-`get_alpha_access` asks `GET /v1/alpha/access` and answers `eligible`, `not_eligible`, `signed_out` or `unavailable` (with `retry_after` from a 503). Callers deny Alpha on anything but `eligible`. Not being eligible, or an outage, never signs out. The command is `app::alpha::get_alpha_access` (#330): only an `eligible` answer for the signed-in account sets the Alpha eligibility cache, and any other answer clears it.
+`get_alpha_access` asks `GET /v1/projects/{project}/access` and answers `eligible`, `not_eligible`, `signed_out` or `unavailable` (with `retry_after` from a 503). Callers deny Alpha on anything but `eligible`. Not being eligible, or an outage, never signs out. The command is `app::alpha::get_alpha_access` (#330): only an `eligible` answer for the signed-in account sets the Alpha eligibility cache, and any other answer clears it.
 
 ## Commands (UI: [alpha-play-ui.md](alpha-play-ui.md), #328)
 
@@ -56,9 +56,9 @@ New error codes: `account_unavailable` (no service in this build, or it did not 
 
 `Account::send(method, path, body)` sends JSON to `/v1/...` on the build-time service with the session's bearer token, renewing once on 401, and returns any other status with its body (64 KiB limit). Paths under `/v1/auth/`, dot segments, `//` and other characters are refused, so callers cannot reach the token endpoints or another host.
 
-`Account::send_as(account_id, ..)` (#329) is the same, but only while `account_id` is the signed-in account, checked under the lock that hands out the token (also after a renewal); otherwise nothing is sent and it is `not_signed_in`. With `Limit::Snapshot` it reads up to 12 MiB, only on `/v1/alpha/` routes; sign-in routes keep 64 KiB. See [alpha-sync.md](alpha-sync.md).
+`Account::send_as(account_id, ..)` (#329) is the same, but only while `account_id` is the signed-in account, checked under the lock that hands out the token (also after a renewal); otherwise nothing is sent and it is `not_signed_in`. With `Limit::Snapshot` it reads up to 12 MiB, only on `/v1/projects/{project}/` routes; sign-in routes keep 64 KiB. See [alpha-sync.md](alpha-sync.md).
 
-`Account::public_standings()` (#329) is the one credential-free call: `GET /v1/alpha/standings` on the same build-time service and trust roots, with no bearer, cookie, renewal or session state (64 KiB limit). It works signed out and never changes the sign-in.
+`Account::public_standings()` (#329) is the one credential-free call: `GET /v1/projects/{project}/standings` on the same build-time service and trust roots, with no bearer, cookie, renewal or session state (64 KiB limit). It works signed out and never changes the sign-in.
 
 ## Service setup
 

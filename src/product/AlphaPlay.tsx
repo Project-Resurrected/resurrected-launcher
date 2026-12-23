@@ -13,13 +13,13 @@ import {
   type LauncherApi,
   type ProgressEvent,
 } from "../api/types";
+import LEAGUE from "../league.json";
 import { arrowKeys } from "../ui/focus";
 import { formatBytes, formatCount, formatTimeLeft, operationFailureText, startedAgo } from "./format";
 import { progressStats, type Sample } from "./stats";
 
 export type PlayMode = "standard" | "alpha";
 export const MODE_NAME: Record<PlayMode, string> = { standard: "Standard", alpha: "Alpha League" };
-export const ALPHA_PRODUCT_ID = "pd2r-alpha";
 
 /** Why the last Alpha Play stopped before launching. */
 export type AlphaBlock =
@@ -276,10 +276,10 @@ export function useAlphaPlay(
   useEffect(() => {
     const sub = subscribe(
       api.onProgress((event) => {
-        if (event.product_id === ALPHA_PRODUCT_ID) store.progress(event);
+        if (event.product_id === LEAGUE.product) store.progress(event);
       }),
       api.onOutcome((outcome) => {
-        if (outcome.product_id !== ALPHA_PRODUCT_ID) return;
+        if (outcome.product_id !== LEAGUE.product) return;
         store.markSetupOutcome(outcome.status === "succeeded");
       }),
     );
@@ -372,7 +372,7 @@ export function useAlphaPlay(
           store.finish(null);
           setBlock({ kind: "outage", secs: retryAfter(null) });
         } else {
-          const fresh = await api.getProductState("pd2r").catch(() => null);
+          const fresh = await api.getProductState(LEAGUE.project).catch(() => null);
           const detail = operationFailureText(e, "Alpha League");
           let text = detail;
           if (fresh?.readiness.status === "ready") {

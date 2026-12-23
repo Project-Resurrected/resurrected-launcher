@@ -45,9 +45,9 @@ pub(crate) struct League {
     frozen: bool,
     /// The public board answers this season instead of the active one.
     board_season: Option<String>,
-    /// `GET /v1/alpha/challenges` for every eligible account (`None`: 404).
+    /// `GET /v1/projects/pd2r/challenges` for every eligible account (`None`: 404).
     pub(crate) track: Option<Value>,
-    /// `GET /v1/alpha/challenges/catalog`'s bytes (`None`: 404).
+    /// `GET /v1/projects/pd2r/challenges/catalog`'s bytes (`None`: 404).
     catalog: Option<String>,
 }
 
@@ -76,7 +76,7 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
     {
         return l.forced.remove(i).1;
     }
-    if hit.path == "/v1/alpha/standings" {
+    if hit.path == "/v1/projects/pd2r/standings" {
         // Like the service: no credential read, the same answer for every viewer.
         let season = l
             .board_season
@@ -118,13 +118,13 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
         .unwrap_or("")
         .to_owned();
     // Whispers (#405) while a game runs: an outage here, answered as one.
-    if hit.path.starts_with("/v1/market/") {
+    if hit.path.starts_with("/v1/projects/pd2r/market/") {
         return Answer::new(503, r#"{"error":"unavailable"}"#);
     }
     if hit.path == "/v1/account/cosmetics" {
         return Answer::new(200, r#"{"genesis_footsteps":false}"#);
     }
-    if hit.path == "/v1/alpha/access" {
+    if hit.path == "/v1/projects/pd2r/access" {
         let body = if l.eligible.contains(&acct) {
             json!({"eligible": true, "season": l.active.as_deref().unwrap_or(S1),
                 "build": l.build.as_deref().unwrap_or(BUILD), "tables": "t",
@@ -138,20 +138,20 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
     if !l.eligible.contains(&acct) {
         return Answer::new(403, r#"{"error":"not_eligible"}"#);
     }
-    if hit.path == "/v1/alpha/challenges/catalog" {
+    if hit.path == "/v1/projects/pd2r/challenges/catalog" {
         return match &l.catalog {
             Some(c) => Answer::new(200, c.clone()),
             None => Answer::new(404, r#"{"error":"not_found"}"#),
         };
     }
-    if hit.path == "/v1/alpha/challenges" {
+    if hit.path == "/v1/projects/pd2r/challenges" {
         return match &l.track {
             Some(t) => Answer::new(200, t.to_string()),
             None => Answer::new(404, r#"{"error":"not_found"}"#),
         };
     }
     let parts: Vec<&str> = hit.path.split('/').collect();
-    let (season, mode, what) = (parts[3].to_owned(), parts[4].to_owned(), parts[5]);
+    let (season, mode, what) = (parts[5].to_owned(), parts[6].to_owned(), parts[7]);
     if l.active.as_ref().is_some_and(|a| *a != season) {
         return Answer::new(404, r#"{"error":"not_found"}"#);
     }
@@ -432,8 +432,8 @@ fn sync_state(sync: &AlphaSync, me: &str) -> SyncState {
 impl Mock {
     fn hits_all(&self) -> Vec<Hit> {
         [
-            "/v1/alpha/s1/softcore/snapshot",
-            "/v1/alpha/s1/hardcore/snapshot",
+            "/v1/projects/pd2r/seasons/s1/softcore/snapshot",
+            "/v1/projects/pd2r/seasons/s1/hardcore/snapshot",
         ]
         .iter()
         .flat_map(|p| self.hits(p))
@@ -642,7 +642,7 @@ fn retry_lost_receipt(cutover: bool) {
     // The server commits, but the receipt is cut off on the way back.
     let league = w.league.clone();
     w.force(
-        "PUT /v1/alpha/s1/softcore/snapshot",
+        "PUT /v1/projects/pd2r/seasons/s1/softcore/snapshot",
         Answer {
             declared_len: Some(500),
             ..Answer::new(200, "{\"revision\":")
@@ -656,7 +656,7 @@ fn retry_lost_receipt(cutover: bool) {
         &league,
         &Hit {
             method: "PUT".into(),
-            path: "/v1/alpha/s1/softcore/snapshot".into(),
+            path: "/v1/projects/pd2r/seasons/s1/softcore/snapshot".into(),
             auth: Some("Bearer at-a".into()),
             cookie: None,
             body: first.clone(),
@@ -992,7 +992,7 @@ fn a_snapshot_over_64_kib_pulls_and_a_truncated_one_changes_nothing() {
         });
     let before = w.live_files();
     w.force(
-        "POST /v1/alpha/s1/softcore/launch",
+        "POST /v1/projects/pd2r/seasons/s1/softcore/launch",
         Answer {
             declared_len: Some(2_000_000),
             ..Answer::new(200, "{\"season\":\"s1\"")
@@ -1206,11 +1206,11 @@ fn the_public_board_needs_no_account_and_is_the_same_for_everyone() {
     assert_eq!((b.softcore.len(), b.hardcore.len()), (2, 2));
     assert!(b.softcore[1].fallen && b.hardcore[1].fallen);
     // No credential of any kind, no renewal, no role check, no save folder.
-    let hits = w.mock.hits("/v1/alpha/standings");
+    let hits = w.mock.hits("/v1/projects/pd2r/standings");
     assert_eq!(hits.len(), 1);
     assert!(hits[0].auth.is_none() && hits[0].cookie.is_none());
     assert!(w.mock.hits("/v1/auth/refresh").is_empty());
-    assert!(w.mock.hits("/v1/alpha/access").is_empty());
+    assert!(w.mock.hits("/v1/projects/pd2r/access").is_empty());
     assert!(!w.live().exists());
     // Signed in but denied, before any play: the same board, still sent without a bearer.
     w.set(|l| {
@@ -1222,7 +1222,7 @@ fn the_public_board_needs_no_account_and_is_the_same_for_everyone() {
     assert!(!eligible(&sync, "a"));
     assert!(w
         .mock
-        .hits("/v1/alpha/standings")
+        .hits("/v1/projects/pd2r/standings")
         .iter()
         .all(|h| h.auth.is_none() && h.cookie.is_none()));
     let denied = board(&sync, Some("a")).expect("denied still sees the board");
@@ -1278,7 +1278,7 @@ fn the_public_board_drops_on_any_doubt_and_honours_retry_after() {
     ] {
         fresh(&sync);
         w.force(
-            "GET /v1/alpha/standings",
+            "GET /v1/projects/pd2r/standings",
             Answer {
                 retry_after: hint,
                 ..Answer::new(429, "{}")
@@ -1300,7 +1300,7 @@ fn the_public_board_drops_on_any_doubt_and_honours_retry_after() {
         ),
     ] {
         fresh(&sync);
-        w.force("GET /v1/alpha/standings", answer);
+        w.force("GET /v1/projects/pd2r/standings", answer);
         dropped(&sync, why);
     }
     fresh(&sync);
@@ -1335,11 +1335,11 @@ fn the_public_board_drops_on_any_doubt_and_honours_retry_after() {
     assert!(!eligible(&sync, "a"));
     assert!(board(&sync, Some("a")).is_some() && board(&sync, None).is_some());
     // The getter never calls the service.
-    let hits = w.mock.hits("/v1/alpha/standings").len();
+    let hits = w.mock.hits("/v1/projects/pd2r/standings").len();
     for me in [None, Some("a"), Some("b")] {
         sync.status(me);
     }
-    assert_eq!(w.mock.hits("/v1/alpha/standings").len(), hits);
+    assert_eq!(w.mock.hits("/v1/projects/pd2r/standings").len(), hits);
 }
 
 #[test]
@@ -1382,15 +1382,15 @@ fn every_loss_of_access_clears_eligibility_and_emits() {
     });
     fresh(&sync);
     let n = w.notes();
-    w.force("GET /v1/alpha/access", Answer::new(503, "{}"));
+    w.force("GET /v1/projects/pd2r/access", Answer::new(503, "{}"));
     sync.refresh_access(&a);
     cleared(&sync, n, "outage");
     // The getter never calls the service.
-    let hits = w.mock.hits("/v1/alpha/access").len();
+    let hits = w.mock.hits("/v1/projects/pd2r/access").len();
     for _ in 0..3 {
         sync.status(Some("a"));
     }
-    assert_eq!(w.mock.hits("/v1/alpha/access").len(), hits);
+    assert_eq!(w.mock.hits("/v1/projects/pd2r/access").len(), hits);
 }
 
 #[test]
@@ -1404,7 +1404,11 @@ fn old_season_uploads_never_block_a_rollover_on_a_single_season_server() {
     s0.capture(None).unwrap();
     w.force("PUT", Answer::new(503, "{}"));
     assert!(s0.flush(&a), "s0 progress pending");
-    let old_puts = || w.mock.hits("/v1/alpha/s0/softcore/snapshot").len();
+    let old_puts = || {
+        w.mock
+            .hits("/v1/projects/pd2r/seasons/s0/softcore/snapshot")
+            .len()
+    };
     assert_eq!(old_puts(), 1);
     // A launcher pinned to s1 against a service that only serves s1.
     w.set(|l| l.active = Some(S1.into()));
@@ -1420,14 +1424,18 @@ fn old_season_uploads_never_block_a_rollover_on_a_single_season_server() {
     // s1 progress, then the service rolls to s2 while the confirmation is cached.
     w.play(&session(2));
     s1.capture(None).unwrap();
-    w.force("PUT /v1/alpha/s1", Answer::new(503, "{}"));
+    w.force("PUT /v1/projects/pd2r/seasons/s1", Answer::new(503, "{}"));
     assert!(s1.flush(&a));
     w.set(|l| l.active = Some("s2".into()));
     s1.due_now();
     let n = w.notes();
     assert!(s1.flush(&a), "404: kept pending");
     assert!(w.notes() > n, "the stale confirmation is dropped");
-    let s1_puts = || w.mock.hits("/v1/alpha/s1/softcore/snapshot").len();
+    let s1_puts = || {
+        w.mock
+            .hits("/v1/projects/pd2r/seasons/s1/softcore/snapshot")
+            .len()
+    };
     assert_eq!(s1_puts(), 2);
     s1.due_now();
     assert!(!s1.flush(&a), "out of scope once s2 is confirmed");
@@ -1683,7 +1691,10 @@ fn pinned_play_requires_a_fresh_open_matching_pair_before_publication() {
     let access = |hash: Value| {
         let body = json!({"eligible":true,"season":S1,"build":BUILD,"frozen":false,
             "modes":["softcore","hardcore"],"challenge_catalog_sha256":hash});
-        w.force("GET /v1/alpha/access", Answer::new(200, body.to_string()));
+        w.force(
+            "GET /v1/projects/pd2r/access",
+            Answer::new(200, body.to_string()),
+        );
         sync.check_access(&a, "a", BUILD)
     };
     for bad in [Value::Null, json!(""), json!("A".repeat(64))] {
@@ -1875,7 +1886,7 @@ fn the_track_never_advances_past_a_catalog_that_could_not_be_written() {
     let (first, cat) = (track_file(&w).unwrap(), catalog_file(&w).unwrap());
     assert!(w
         .mock
-        .hits("/v1/alpha/challenges/catalog")
+        .hits("/v1/projects/pd2r/challenges/catalog")
         .iter()
         .all(|h| h.auth.as_deref() == Some("Bearer at-a")));
 

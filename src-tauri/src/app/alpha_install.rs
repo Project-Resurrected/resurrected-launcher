@@ -202,7 +202,7 @@ impl Launcher {
             return false;
         };
         alpha_rec.display_version != std_rec.display_version
-            || alpha_rec.release_id != format!("pd2r-alpha-{}", std_rec.display_version)
+            || alpha_rec.release_id != format!("{ALPHA_PRODUCT}-{}", std_rec.display_version)
     }
 
     /// Reads cached raw manifest bytes verified against `sha256`.

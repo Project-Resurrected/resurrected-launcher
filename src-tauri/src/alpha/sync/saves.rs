@@ -9,14 +9,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::alpha::LEAGUE;
+
 use super::wire::{self, check_set, save_mode, synced_name, Files, Mode, SetProblem};
 
 /// The departure marker core-rules writes; never synced.
-pub const HINT: &str = "pd2r-session.json";
+pub const HINT: &str = LEAGUE.session_file;
 /// The service's confirmed challenge track for the game; never synced.
-pub const TRACK: &str = "pd2r-challenges-track.txt";
+pub const TRACK: &str = LEAGUE.track_file;
 /// The season's pinned challenge catalog for the game (#382); never synced.
-pub const CATALOG: &str = "pd2r-challenges-catalog.json";
+pub const CATALOG: &str = LEAGUE.catalog_file;
 
 /// Regular files directly in `dir` (links, folders and the hint skipped). A
 /// missing folder is empty.

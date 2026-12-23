@@ -2,7 +2,7 @@
 //!
 //! Before an Alpha launch [`AlphaSync::prepare`] recovers anything left by a
 //! crash or tray quit, uploads pending progress, then pulls both modes with
-//! `POST /v1/alpha/{season}/{mode}/launch` (idempotent enrollment), verifies
+//! `POST /v1/projects/{project}/seasons/{season}/{mode}/launch` (idempotent enrollment), verifies
 //! every byte and publishes the profile into the one `PD2RLeague` save folder
 //! with an atomic folder swap. Entry queues a new starter before its first departure.
 //! After a verified departure (`pd2r-session.json`)
@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::account::{Account, Limit, Method};
+use crate::alpha::LEAGUE;
 use crate::contract::{ErrorCode, LauncherError};
 use saves::Unsettled;
 use wire::{content_digest, sha256_hex, Files, Mode, Snapshot, EMPTY_DIGEST};
@@ -182,7 +183,7 @@ pub enum SyncState {
     KeptLocal,
 }
 
-/// `GET /v1/alpha/standings` as last fetched, for the build's season only.
+/// `GET /v1/projects/{project}/standings` as last fetched, for the build's season only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PublicStandings {
     pub season: String,
@@ -668,7 +669,7 @@ impl AlphaSync {
 
     // ---- access ----
 
-    /// `GET /v1/alpha/access` as `me`, noted in the cache: `Some` when eligible
+    /// `GET /v1/projects/{project}/access` as `me`, noted in the cache: `Some` when eligible
     /// (with the service's season, build and freeze), `None` when refused. An
     /// outage or a lost session clears the cache and is an error.
     fn fetch_access(
@@ -677,7 +678,7 @@ impl AlphaSync {
         me: &str,
     ) -> Result<Option<wire::Access>, LauncherError> {
         let reply = account
-            .send_as(me, Method::Get, "/v1/alpha/access", None, Limit::Json)
+            .send_as(me, Method::Get, &LEAGUE.route("access"), None, Limit::Json)
             .inspect_err(|_| self.forget())?;
         let access = match reply.status {
             200 => serde_json::from_slice::<wire::Access>(&reply.body).ok(),
@@ -1030,11 +1031,7 @@ impl AlphaSync {
             upload.attempted = true;
             Self::write_json(&path, upload)?;
         }
-        let route = format!(
-            "/v1/alpha/{}/{}/snapshot",
-            upload.season,
-            upload.mode.as_str()
-        );
+        let route = LEAGUE.season_route(&upload.season, upload.mode.as_str(), "snapshot");
         let body = json!({
             "base_revision": upload.base_revision,
             "request_id": upload.request_id,
@@ -1203,7 +1200,7 @@ impl AlphaSync {
         self.drain_progress(account, account_id, build)?;
         let mut heads = Vec::new();
         for mode in Mode::BOTH {
-            let route = format!("/v1/alpha/{season}/{}/launch", mode.as_str());
+            let route = LEAGUE.season_route(&season, mode.as_str(), "launch");
             let reply = account.send_as(
                 account_id,
                 Method::Post,
@@ -1258,7 +1255,7 @@ impl AlphaSync {
         Ok(pulled)
     }
 
-    /// `GET /v1/alpha/challenges` as `me`, only for this build's season and the
+    /// `GET /v1/projects/{project}/challenges` as `me`, only for this build's season and the
     /// Alpha release `build`; anything else is refused and nothing is kept.
     pub fn challenges(
         &self,
@@ -1267,7 +1264,13 @@ impl AlphaSync {
         build: &str,
     ) -> Result<wire::Track, LauncherError> {
         let season = self.season()?;
-        let reply = account.send_as(me, Method::Get, "/v1/alpha/challenges", None, Limit::Json)?;
+        let reply = account.send_as(
+            me,
+            Method::Get,
+            &LEAGUE.route("challenges"),
+            None,
+            Limit::Json,
+        )?;
         let still_me = matches!(account.status(),
             crate::account::AccountStatus::SignedIn { account_id, .. } if account_id == me);
         if !still_me {
@@ -1294,12 +1297,12 @@ impl AlphaSync {
         Ok(track)
     }
 
-    /// `GET /v1/alpha/challenges/catalog` as `me`, at most 256 KiB: the pinned
+    /// `GET /v1/projects/{project}/challenges/catalog` as `me`, at most 256 KiB: the pinned
     /// catalog's raw bytes, only when their SHA-256 is `track`'s.
     fn catalog(account: &Account, me: &str, track: &wire::Track) -> Option<Vec<u8>> {
-        let path = "/v1/alpha/challenges/catalog";
+        let path = LEAGUE.route("challenges/catalog");
         let reply = account
-            .send_as(me, Method::Get, path, None, Limit::Catalog)
+            .send_as(me, Method::Get, &path, None, Limit::Catalog)
             .ok()?;
         (reply.status == 200 && sha256_hex(&reply.body) == track.catalog.sha256)
             .then_some(reply.body)
