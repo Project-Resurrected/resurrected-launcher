@@ -218,6 +218,7 @@ pub(crate) struct World {
     pub(crate) league: Arc<Mutex<League>>,
     pub(crate) dir: tempfile::TempDir,
     notified: Arc<AtomicUsize>,
+    logged: Arc<Mutex<Vec<String>>>,
     redirect: Arc<Mutex<String>>,
     gate: Arc<Mutex<Option<Gate>>>,
 }
@@ -251,6 +252,7 @@ impl World {
             league,
             dir: tempfile::tempdir().unwrap(),
             notified: Arc::new(AtomicUsize::new(0)),
+            logged: Arc::default(),
             redirect,
             gate,
         }
@@ -281,7 +283,7 @@ impl World {
     }
 
     pub(crate) fn sync_for(&self, season: &str) -> AlphaSync {
-        let n = self.notified.clone();
+        let (n, l) = (self.notified.clone(), self.logged.clone());
         AlphaSync::new(
             self.dir.path().join("data"),
             self.live(),
@@ -289,6 +291,7 @@ impl World {
             Box::new(move || {
                 n.fetch_add(1, Ordering::SeqCst);
             }),
+            Box::new(move |line| l.lock().unwrap().push(line.to_owned())),
         )
         .with_settle(Duration::from_millis(5))
     }
@@ -1517,7 +1520,13 @@ fn late_old_build_progress_blocks_profile_swap_even_after_pull() {
 #[test]
 fn without_a_pinned_season_alpha_is_unavailable_and_standard_untouched() {
     let w = World::new();
-    let sync = AlphaSync::new(w.dir.path().join("data"), w.live(), None, Box::new(|| {}));
+    let sync = AlphaSync::new(
+        w.dir.path().join("data"),
+        w.live(),
+        None,
+        Box::new(|| {}),
+        Box::new(|_| {}),
+    );
     assert_eq!(sync.status(Some("a")), LeagueStatus::Unavailable);
     assert_eq!(
         sync.pull(&w.account("a"), "a", BUILD, None)
@@ -1678,6 +1687,81 @@ fn a_refused_upload_keeps_the_facts_with_the_saves_they_came_from() {
         want
     );
     assert_eq!(w.server("a", "softcore").len(), 1, "nothing merged or sent");
+}
+
+/// The lines logged since the last call.
+fn logged(w: &World) -> Vec<String> {
+    std::mem::take(&mut w.logged.lock().unwrap())
+}
+
+/// #420: a refused upload is one log line with the service's code and reason, and
+/// never says whose it was or names a character.
+#[test]
+fn a_refused_upload_logs_its_reason_once_and_nothing_private() {
+    let w = World::new();
+    w.set(|l| {
+        l.eligible.insert("acct-77".into());
+    });
+    let (sync, a) = (w.sync(), w.account("acct-77"));
+    w.launch(&sync, &a, "acct-77", BUILD).unwrap();
+    w.play(&session(1));
+    sync.capture(None).unwrap();
+    assert!(logged(&w).is_empty(), "nothing failed yet");
+    let reason = "Amazona: level is above the cap, amazona of acct-77\n token=at-acct-77";
+    let body = json!({"error": "rejected", "reason": reason});
+    w.force("PUT", Answer::new(422, body.to_string()));
+    assert!(!sync.flush(&a));
+    assert!(!sync.flush(&a));
+    sync.recover().unwrap();
+    assert_eq!(
+        logged(&w),
+        [
+            r#"alpha sync: softcore upload: status=422 code="rejected" reason="level is above the cap, <you> of <you> token=<redacted>" action="set aside""#
+        ]
+    );
+}
+
+/// #420: retries log only when the answer changes; new progress logs afresh.
+#[test]
+fn a_retried_upload_logs_only_on_change() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    for tag in [1, 2] {
+        w.play(&session(tag));
+        sync.capture(None).unwrap();
+        for status in [503, 503, 429] {
+            w.force("PUT", Answer::new(status, r#"{"error":"busy"}"#));
+            assert!(sync.flush(&a));
+            sync.due_now();
+        }
+        assert!(!sync.flush(&a), "committed");
+        let lines = logged(&w);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains(r#"status=503 code="busy""#) && lines[1].contains("status=429"));
+    }
+}
+
+/// #420: a damaged outbox entry and a failed recovery each log once.
+#[test]
+fn unreadable_sync_state_is_logged_once() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    let outbox = w.dir.path().join("data/outbox");
+    fs::create_dir_all(&outbox).unwrap();
+    fs::write(outbox.join("damaged.json"), "{").unwrap();
+    fs::write(w.dir.path().join("data/owner.json"), "{").unwrap();
+    for _ in 0..2 {
+        assert!(sync.recover().is_err());
+    }
+    assert_eq!(
+        logged(&w),
+        [
+            "alpha sync: an outbox entry cannot be read: Alpha sync state is unreadable",
+            "alpha sync: local progress was not recovered or queued: Alpha sync state is unreadable",
+        ]
+    );
 }
 
 #[test]

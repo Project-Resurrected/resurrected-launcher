@@ -133,6 +133,18 @@ pub enum SetProblem {
     TooLarge,
 }
 
+impl SetProblem {
+    /// For the log: which rule it broke, never the file's name.
+    pub fn rule(&self) -> &'static str {
+        match self {
+            SetProblem::Name(_) => "a file name the service refuses",
+            SetProblem::Incomplete(_) => "a character without both of its files",
+            SetProblem::Mixed(_) => "files of both modes",
+            SetProblem::TooLarge => "too large",
+        }
+    }
+}
+
 /// Checks `files` is one complete profile of `mode` within the service's limits.
 pub fn check_set(files: &Files, mode: Mode) -> Result<(), SetProblem> {
     let mut seen = std::collections::HashSet::new();
@@ -269,12 +281,12 @@ pub fn receipt(body: &[u8], request_id: &str, base: u64, content_digest: &str) -
     .then_some(r)
 }
 
-/// `{"error": code}` of a refusal, `""` when absent.
-pub fn error_code(body: &[u8]) -> String {
-    serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
-        .unwrap_or_default()
+/// `{"error": code, "reason": text}` of a refusal, `""` for each when absent. The
+/// text is the service's own and may name a character.
+pub fn refusal(body: &[u8]) -> (String, String) {
+    let v = serde_json::from_slice::<Value>(body).unwrap_or_default();
+    let text = |key| v[key].as_str().unwrap_or_default().to_owned();
+    (text("error"), text("reason"))
 }
 
 // Only omission selects the legacy pilot. A present null or malformed pin

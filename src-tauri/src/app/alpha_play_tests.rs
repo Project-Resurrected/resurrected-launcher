@@ -709,6 +709,7 @@ fn the_alpha_commands_are_registered_and_allowed() {
         r.world.dir.path().join("inert-live"),
         None,
         Box::new(|| {}),
+        Box::new(|_| {}),
     ));
     let call = |cmd| invoke(&r.launcher, &r.account, &inert, cmd);
     assert_eq!(

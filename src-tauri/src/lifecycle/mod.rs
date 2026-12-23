@@ -114,7 +114,7 @@ pub fn run() {
         app.manage(Arc::clone(&account));
         // Alpha League sync (#329) and Play (#330): inert unless this build pins a
         // season and has the account service.
-        let events = app.handle().clone();
+        let (events, log_dir) = (app.handle().clone(), data.clone());
         let sync = Arc::new(crate::alpha::sync::AlphaSync::new(
             data.join("alpha"),
             saved_games
@@ -129,6 +129,9 @@ pub fn run() {
             Box::new(move || {
                 let _ = events.emit(crate::app::STATE_EVENT, Versioned::new(()));
             }),
+            // Not `Launcher::log`: that takes the state lock, and this runs under
+            // the sync lock.
+            Box::new(move |line| crate::state::log::append(&log_dir, line)),
         ));
         app.manage(Arc::clone(&sync));
         launcher.run_alpha_sync(Arc::clone(&account), sync);
