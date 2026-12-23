@@ -131,6 +131,8 @@ pub fn invoke_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync 
 }
 
 #[cfg(test)]
+mod ipc_samples;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::contract::CONTRACT_VERSION;

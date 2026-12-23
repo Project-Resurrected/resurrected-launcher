@@ -27,7 +27,8 @@ Read only the rows you touch. Specs are in `docs/specs/`. Run `cargo` from `src-
 | Tray, window, Quit | `src-tauri/src/lifecycle/` | `launcher-ui.md` | `T lifecycle::` |
 | UI | `src/` | `launcher-ui.md`, `alpha-play-ui.md` | `npm test -- src/product` (or another folder or file) |
 
-Frontend types and commands meet in `src/ipc.ts` and `src-tauri/src/contract/`.
+Frontend types and commands meet in `src/ipc.ts` and `src-tauri/src/contract/`. After changing a type either side uses, run
+`T ipc_samples` and `npm run typecheck`.
 
 ## Read when needed
 
