@@ -529,6 +529,30 @@ impl Rig {
     }
 }
 
+/// #413: while an upload or pull holds the sync lock, the background pass returns
+/// and frees the operation lock; the next pass captures what was left.
+#[test]
+fn the_background_pass_skips_a_held_sync_lock() {
+    let r = rig();
+    r.first_session();
+    r.world.play(&session(2));
+    let outbox = r.world.dir.path().join("data").join("outbox");
+    let pending = || fs::read_dir(&outbox).map_or(0, |d| d.count());
+    let held = r.sync.handoff();
+    let (done, passed) = std::sync::mpsc::channel();
+    let (launcher, sync) = (r.launcher.clone(), r.sync.clone());
+    std::thread::spawn(move || {
+        launcher.recover_idle_alpha(&sync, Some("a"));
+        let _ = done.send(());
+    });
+    assert_eq!(passed.recv_timeout(Duration::from_secs(10)), Ok(()));
+    drop(r.launcher.running());
+    assert_eq!(pending(), 0, "skipped");
+    drop(held);
+    r.launcher.recover_idle_alpha(&r.sync, Some("a"));
+    assert_eq!(pending(), 1, "captured by the next pass");
+}
+
 /// #337: an upload in flight (holding the sync lock, about to need the session)
 /// while a new Play reaches its handoff never deadlocks: the Play waits for sync
 /// before any account lock, so a sign-out lands at once. Signed in, the upload

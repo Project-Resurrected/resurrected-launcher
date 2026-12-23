@@ -1229,6 +1229,28 @@ fn sign_out_during_a_renewal_is_immediate_and_never_reactivates() {
     assert!(matches!(w.account.status(), AccountStatus::SignedIn { .. }));
 }
 
+/// #413: status answers at once while a renewal is held up, and shows its result after.
+#[test]
+fn status_never_waits_for_a_renewal() {
+    let w = Arc::new(signed_in());
+    w.account.session().as_mut().unwrap().access = None;
+    *w.extra.lock().unwrap() = json!({ "display_name": "Bea" });
+    w.slow_exchange.store(true, Ordering::SeqCst); // refresh answers after 1 s
+    let a = w.clone();
+    let renewal = std::thread::spawn(move || a.account.alpha_access());
+    while w.mock.hits("/v1/auth/refresh").is_empty() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let started = Instant::now();
+    assert_eq!(shown(&w), None, "still the session being renewed");
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "did not wait"
+    );
+    assert_eq!(renewal.join().unwrap(), AlphaAccess::Eligible);
+    assert_eq!(shown(&w).as_deref(), Some("Bea"));
+}
+
 fn shown(w: &World) -> Option<String> {
     match w.account.status() {
         AccountStatus::SignedIn { display_name, .. } => display_name,

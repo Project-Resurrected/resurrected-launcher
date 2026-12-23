@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -388,11 +388,7 @@ impl AlphaSync {
 
     /// The Alpha launch gate: `None` while another Alpha launch runs.
     pub fn try_launch(&self) -> Option<MutexGuard<'_, ()>> {
-        match self.launching.try_lock() {
-            Ok(g) => Some(g),
-            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        }
+        try_hold(&self.launching)
     }
 
     pub fn available(&self) -> bool {
@@ -746,6 +742,22 @@ impl AlphaSync {
     /// no game runs.
     pub fn recover(&self) -> Result<(), LauncherError> {
         let _g = self.guard();
+        self.recover_and_capture()
+    }
+
+    /// [`recover`](Self::recover) for the background loop, which holds the
+    /// operation lock; also drops another account's track. Does nothing while an
+    /// upload or a pull has the sync lock, since waiting would hold up Play and
+    /// Quit (#413). The next pass does it.
+    pub fn try_recover(&self, signed_in: Option<&str>) {
+        let Some(_g) = try_hold(&self.lock) else {
+            return;
+        };
+        let _ = self.recover_and_capture();
+        self.drop_track_unless(signed_in);
+    }
+
+    fn recover_and_capture(&self) -> Result<(), LauncherError> {
         self.recover_locked()?;
         // No game runs, so nothing is moving: one read is settled.
         self.capture_locked(None, Duration::ZERO).map(|_| ())
@@ -1327,9 +1339,9 @@ impl AlphaSync {
     }
 
     /// Removes the game's confirmed track once another account is signed in
-    /// than the one whose profile the save folder holds. Call with no game running.
-    pub fn drop_track_unless(&self, signed_in: Option<&str>) {
-        let _g = self.guard();
+    /// than the one whose profile the save folder holds. Call under the sync lock
+    /// with no game running.
+    fn drop_track_unless(&self, signed_in: Option<&str>) {
         let owner = self.owner().ok().and_then(|o| o.current);
         if let (Some(me), Some(cur)) = (signed_in, owner) {
             if cur.account_id != me {
@@ -1549,6 +1561,15 @@ fn decode_all(files: &BTreeMap<String, String>) -> Result<Files, LauncherError> 
                 .map_err(|_| err(ErrorCode::Internal, "outbox entry unreadable"))
         })
         .collect()
+}
+
+/// `m` if it is free now; never waits.
+fn try_hold(m: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 /// `pd2r-session.json` as core-rules writes it (PD2R docs/alpha-session-hint.md).

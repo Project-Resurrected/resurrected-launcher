@@ -490,20 +490,7 @@ impl Launcher {
                     next_refresh = Instant::now() + ACCESS_POLL;
                 }
                 if Instant::now() >= next_retry {
-                    {
-                        let _running = launcher.running();
-                        let root = locked(&launcher.state)
-                            .ok()
-                            .and_then(|s| s.preferences().d2r_location.clone());
-                        let idle = root.filter(|r| launcher.refuse_running_game(r).is_ok());
-                        if let Some(d2r) = idle {
-                            // Unlogged: a lasting failure would log every poll;
-                            // startup and Standard Play report it.
-                            let _ = alpha::held::restore(&d2r);
-                            let _ = sync.recover();
-                            sync.drop_track_unless(me.as_deref());
-                        }
-                    }
+                    launcher.recover_idle_alpha(&sync, me.as_deref());
                     if me.is_some() {
                         sync.flush(&account);
                     }
@@ -512,6 +499,21 @@ impl Launcher {
                 std::thread::sleep(ACCOUNT_POLL);
             }
         });
+    }
+
+    /// The background loop's recovery pass, only with no game running. Holds the
+    /// operation lock, so it never waits for the sync lock (#413).
+    fn recover_idle_alpha(&self, sync: &AlphaSync, me: Option<&str>) {
+        let _running = self.running();
+        let root = locked(&self.state)
+            .ok()
+            .and_then(|s| s.preferences().d2r_location.clone());
+        if let Some(d2r) = root.filter(|r| self.refuse_running_game(r).is_ok()) {
+            // Unlogged: a lasting failure would log every poll;
+            // startup and Standard Play report it.
+            let _ = alpha::held::restore(&d2r);
+            sync.try_recover(me);
+        }
     }
 }
 
@@ -541,23 +543,30 @@ fn after_alpha_exit(
 /// no access check; another account sees no progress. The public board is the
 /// same for everyone, signed out included.
 #[tauri::command]
-pub fn get_alpha_league_status(
+pub async fn get_alpha_league_status(
     launcher: State<'_, Arc<Launcher>>,
     account: State<'_, Arc<Account>>,
     sync: State<'_, Arc<AlphaSync>>,
-) -> Versioned<LeagueStatus> {
-    let me = match account.status() {
-        AccountStatus::SignedIn { account_id, .. } => Some(account_id),
-        _ => None,
-    };
-    let mut status = sync.status(me.as_deref());
-    if let LeagueStatus::Available {
-        update_available, ..
-    } = &mut status
-    {
-        *update_available = Some(launcher.alpha_update_available());
-    }
-    Versioned::new(status)
+) -> Result<Versioned<LeagueStatus>, LauncherError> {
+    let (launcher, account, sync) = (
+        Arc::clone(&launcher),
+        Arc::clone(&account),
+        Arc::clone(&sync),
+    );
+    // Off the main thread: it reads the outbox from disk.
+    tauri::async_runtime::spawn_blocking(move || {
+        let me = signed_in(&account).ok();
+        let mut status = sync.status(me.as_deref());
+        if let LeagueStatus::Available {
+            update_available, ..
+        } = &mut status
+        {
+            *update_available = Some(launcher.alpha_update_available());
+        }
+        Versioned::new(status)
+    })
+    .await
+    .map_err(|e| LauncherError::new(ErrorCode::Internal, e.to_string()))
 }
 
 /// `get_alpha_access`: the Alpha Tester role check, which also feeds the
