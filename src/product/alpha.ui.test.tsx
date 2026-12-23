@@ -369,7 +369,7 @@ describe("Alpha League Play", () => {
   it("#425: a refused upload says what happened, and blames a difference only for a conflict", async () => {
     for (const [reason, text] of [
       ["access_lost", /didn't have Alpha League access\. It's kept on this PC/],
-      ["rejected", /didn't accept your last Alpha save\. It's kept on this PC/],
+      ["rejected", /didn't accept an Alpha save from this PC\. It's kept on this PC/],
       ["season_closed", /season had ended or was frozen\. It's kept on this PC/],
       [null, /Some Alpha progress on this PC may not have been uploaded/],
     ] as const) {
@@ -378,10 +378,24 @@ describe("Alpha League Play", () => {
         a.getAlphaLeagueStatus = async () => ({ ...(await status()), sync: { state: "kept_local", reason } }) as AlphaLeagueStatus;
       });
       await choose(user, "Alpha League");
-      expect((await screen.findByText(text)).textContent).not.toMatch(/differs/);
+      expect((await screen.findByText(text)).textContent).not.toMatch(/differs|last/);
       cleanup();
       api.dispose();
     }
+  });
+
+  it.each([
+    ["not_eligible", "pending", true],
+    ["unavailable", "pending", true],
+    ["not_eligible", "kept_local", false],
+    ["unavailable", "kept_local", false],
+  ] as const)("#425: refused Play (%s) with %s progress promises an upload only while one waits", async (access, league, uploads) => {
+    const { user } = mount({ account: "signed_in", access, league });
+    await choose(user, "Alpha League");
+    await user.click(await play());
+    const notice = (await screen.findByText(/doesn't have Alpha League access|can't be reached/)).parentElement!;
+    expect(notice.textContent).toMatch(/progress on this PC is kept/);
+    expect(/uploads once you can play again/.test(notice.textContent!)).toBe(uploads);
   });
 
   it.each([

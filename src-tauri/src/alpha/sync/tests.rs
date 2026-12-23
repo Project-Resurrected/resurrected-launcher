@@ -911,6 +911,50 @@ fn an_unknown_refusal_or_two_different_ones_give_no_reason() {
     }
 }
 
+/// A world whose account `a` had its first session rejected and then played again.
+fn rejected_then_restored() -> (World, AlphaSync, Account) {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    w.play(&session(1));
+    w.force("PUT", Answer::new(422, r#"{"error":"rejected"}"#));
+    sync.capture(None).unwrap();
+    assert!(!sync.flush(&a));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    assert_eq!(sync_state(&sync, "a"), kept(Some(Refused::Rejected)));
+    (w, sync, a)
+}
+
+#[test]
+fn a_set_that_cannot_be_sent_does_not_blame_an_earlier_refusal() {
+    let (w, sync, a) = rejected_then_restored();
+    fs::write(w.live().join("Second.d2s"), d2s(false, 1)).unwrap();
+    sync.capture(None).unwrap();
+    sync.flush(&a);
+    assert_eq!(w.puts().len(), 1, "never sent");
+    assert_eq!(sync_state(&sync, "a"), kept(None));
+}
+
+#[test]
+fn files_kept_before_a_pull_do_not_blame_an_earlier_refusal() {
+    let (w, sync, a) = rejected_then_restored();
+    w.launch(&sync, &w.account("b"), "b", BUILD).unwrap();
+    // Changed while parked, so no capture ever saw them.
+    let profile = Profile {
+        account_id: "a".into(),
+        season: S1.into(),
+        build: BUILD.into(),
+    };
+    let parked = w.dir.path().join("data/parked").join(profile.id());
+    fs::create_dir_all(&parked).unwrap();
+    for (name, bytes) in session(2) {
+        fs::write(parked.join(name), bytes).unwrap();
+    }
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    assert_eq!(w.puts().len(), 1, "never sent");
+    assert_eq!(sync_state(&sync, "a"), kept(None));
+}
+
 #[test]
 fn role_loss_keeps_pending_progress_and_refuses_alpha() {
     let w = World::new();

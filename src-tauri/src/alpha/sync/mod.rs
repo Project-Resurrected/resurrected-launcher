@@ -144,6 +144,14 @@ struct Line {
     kept: Vec<String>,
 }
 
+impl Line {
+    /// Progress kept for a local problem: an earlier refusal is not its reason.
+    fn kept_locally(&mut self) {
+        self.kept_local = true;
+        self.refused = None;
+    }
+}
+
 /// A kept copy suppresses only the same bytes on the same base revision and
 /// build: once a newer head is restored, identical bytes are new progress.
 fn kept_key(digest: &str, base: u64, build: &str) -> String {
@@ -612,7 +620,7 @@ impl AlphaSync {
 
     fn mark_kept(&self, id: &str) -> Result<(), LauncherError> {
         if let Some(mut line) = self.line(id)? {
-            line.kept_local = true;
+            line.kept_locally();
             self.set_line(id, &line)?;
         }
         Ok(())
@@ -626,7 +634,7 @@ impl AlphaSync {
             self.keep(id, files)?;
             line.kept.push(key);
         }
-        line.kept_local = true;
+        line.kept_locally();
         self.set_line(id, &line)
     }
 

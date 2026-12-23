@@ -921,7 +921,9 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
 
   /** Why Alpha League can't start, and what happens to progress (#328). Standard is never mentioned as a fallback. */
   const alphaNotice = (): ReactNode => {
-    const kept = keepsLocal(league) ? " Your Alpha progress on this PC is kept and uploads once you can play again." : "";
+    // Only pending progress is sure to upload: what the league refused may never be sent again (#425).
+    const pendingSync = league?.state === "available" && league.sync.state === "pending";
+    const kept = keepsLocal(league) ? ` Your Alpha progress on this PC is kept${pendingSync ? " and uploads once you can play again" : ""}.` : "";
     const body = (() => {
       if (!league || league.state === "unavailable" || alphaBlock?.kind === "unavailable")
         return <>Alpha League play isn't available in this launcher build yet. Standard play is unaffected.</>;

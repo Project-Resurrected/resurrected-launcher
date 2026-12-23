@@ -421,17 +421,18 @@ export function alphaLine(league: AlphaLeagueStatus | null, signedIn: boolean): 
   return null;
 }
 
-/** What happened to progress kept on this PC, by the reason native gives (#425). */
+/** What happened to progress kept on this PC, by the reason native gives (#425). Newer progress may wait
+ *  unanswered beside it, so no text says "last". */
 export function keptText(reason: AlphaKeptReason | null): string {
   switch (reason) {
     case "conflict":
       return "Your Alpha progress differs from the league's copy. Both are kept, and nothing on this PC is overwritten.";
     case "access_lost":
-      return "Your last Alpha progress wasn't uploaded because this account didn't have Alpha League access. It's kept on this PC.";
+      return "Some Alpha progress wasn't uploaded because this account didn't have Alpha League access. It's kept on this PC.";
     case "rejected":
-      return "The league didn't accept your last Alpha save. It's kept on this PC.";
+      return "The league didn't accept an Alpha save from this PC. It's kept on this PC.";
     case "season_closed":
-      return "Your last Alpha progress wasn't uploaded because the season had ended or was frozen. It's kept on this PC.";
+      return "Some Alpha progress wasn't uploaded because the season had ended or was frozen. It's kept on this PC.";
     default:
       return "Some Alpha progress on this PC may not have been uploaded. Nothing on this PC is overwritten.";
   }
