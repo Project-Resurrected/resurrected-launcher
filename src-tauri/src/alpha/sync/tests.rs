@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 
 use super::wire::*;
 use super::*;
-use crate::account::tests::{browser, Answer, Hit, Memory, Mock};
+use crate::account::tests::{browser, samples, Answer, Hit, Memory, Mock, Sample};
+use crate::account::AlphaAccess;
 
 pub(crate) const S1: &str = "s1";
 const BUILD: &str = "pd2r-alpha-0.8.1-alpha";
@@ -219,7 +220,7 @@ pub(crate) struct World {
     pub(crate) dir: tempfile::TempDir,
     notified: Arc<AtomicUsize>,
     logged: Arc<Mutex<Vec<String>>>,
-    redirect: Arc<Mutex<String>>,
+    pub(crate) redirect: Arc<Mutex<String>>,
     gate: Arc<Mutex<Option<Gate>>>,
 }
 
@@ -333,6 +334,20 @@ impl World {
             .unwrap()
             .forced
             .push((prefix.into(), answer));
+    }
+
+    /// The next request `s` answers gets that answer (#423). A refused token is
+    /// renewed once, so a 401 answers both tries.
+    pub(crate) fn sample(&self, s: &Sample) {
+        for _ in 0..=usize::from(s.status == 401) {
+            self.force(&s.request, s.answer());
+        }
+    }
+
+    /// Fails unless every forced answer was asked for.
+    pub(crate) fn all_sent(&self) {
+        let left: Vec<_> = self.league.lock().unwrap().forced.drain(..).collect();
+        assert!(left.is_empty(), "never asked: {}", left[0].0);
     }
 
     pub(crate) fn server(&self, acct: &str, mode: &str) -> Vec<Rev> {
@@ -2118,4 +2133,282 @@ fn hand_track_writes_the_catalog_first_and_keeps_the_pair_on_failure() {
         fs::read_to_string(dir.path().join(saves::TRACK)).unwrap(),
         t.file()
     );
+}
+
+// The League service's own answers (#423) to the build and season they are about.
+
+const SAMPLE_ACCOUNT: &str = "acct-1";
+const SAMPLE_SEASON: &str = "alpha-1";
+const SAMPLE_BUILD: &str = "pd2r-alpha-test";
+
+fn sample_world() -> (World, AlphaSync, Account) {
+    let w = World::new();
+    w.set(|l| {
+        l.eligible.insert(SAMPLE_ACCOUNT.into());
+        l.active = Some(SAMPLE_SEASON.into());
+        l.build = Some(SAMPLE_BUILD.into());
+    });
+    let (sync, a) = (w.sync_for(SAMPLE_SEASON), w.account(SAMPLE_ACCOUNT));
+    (w, sync, a)
+}
+
+/// Sends `sent` from the outbox and answers it with `s`: the player's sync state
+/// after it, and the base revision the next upload names.
+fn sample_upload(s: &Sample, sent: &Value) -> (SyncState, u64) {
+    let (w, sync, a) = sample_world();
+    let base_revision = sent["base_revision"].as_u64().unwrap();
+    let id = line_id(SAMPLE_ACCOUNT, SAMPLE_SEASON, Mode::Softcore);
+    let line = Line {
+        account_id: SAMPLE_ACCOUNT.into(),
+        season: SAMPLE_SEASON.into(),
+        mode: Some(Mode::Softcore),
+        revision: base_revision,
+        ..Line::default()
+    };
+    sync.set_line(&id, &line).unwrap();
+    let text = |key: &str| sent[key].as_str().unwrap().to_owned();
+    let upload = Upload {
+        account_id: SAMPLE_ACCOUNT.into(),
+        season: SAMPLE_SEASON.into(),
+        build: SAMPLE_BUILD.into(),
+        mode: Mode::Softcore,
+        base_revision,
+        request_id: text("request_id"),
+        content_digest: text("content_digest"),
+        files: serde_json::from_value(sent["files"].clone()).unwrap(),
+        attempted: false,
+        retry_at: None,
+    };
+    AlphaSync::write_json(&sync.outbox(&id, false), &upload).unwrap();
+    w.sample(s);
+    sync.flush(&a);
+    w.all_sent();
+    assert_eq!(w.mock.hits(s.path())[0].body, *sent);
+    let logged = logged(&w).concat();
+    let said = |key: &str| s.body[key].as_str().unwrap_or_default();
+    let (code, reason) = (said("error"), said("reason"));
+    match s.status {
+        200 => assert_eq!(logged, ""),
+        401 => assert!(logged.contains("the session ended"), "{logged}"),
+        status => assert!(
+            logged.contains(&format!("status={status} code={code:?} reason={reason:?}")),
+            "{logged}"
+        ),
+    }
+    let line = sync.line(&id).unwrap().unwrap();
+    (sync_state(&sync, SAMPLE_ACCOUNT), line.revision)
+}
+
+#[test]
+fn the_save_service_samples_are_read() {
+    samples("save.json", |s| {
+        for name in ["launch-first", "launch"] {
+            let s = s.take(name);
+            let (w, sync, a) = sample_world();
+            w.sample(&s);
+            let pulled = sync.pull(&a, SAMPLE_ACCOUNT, SAMPLE_BUILD, None).unwrap();
+            w.all_sent();
+            assert_eq!(w.mock.hits(s.path())[0].body, s.sent);
+            let head = &pulled.heads[0].1;
+            let got = json!({"season": SAMPLE_SEASON, "mode": "softcore", "revision": head.revision,
+                "digest": head.digest, "content_digest": head.content_digest,
+                "files": encode(&head.files)});
+            assert_eq!(got, s.body, "{name}");
+        }
+        let snapshot = s.take("snapshot");
+        let head = wire::snapshot(
+            snapshot.answer().body.as_bytes(),
+            SAMPLE_SEASON,
+            Mode::Softcore,
+        );
+        assert_eq!(json!(encode(&head.unwrap().files)), snapshot.body["files"]);
+        let frozen = s.take("launch-frozen");
+        let (w, sync, a) = sample_world();
+        w.sample(&frozen);
+        let e = sync
+            .pull(&a, SAMPLE_ACCOUNT, SAMPLE_BUILD, None)
+            .unwrap_err();
+        w.all_sent();
+        assert_eq!(e.code, ErrorCode::AccountUnavailable);
+        assert_eq!(e.message, "the Alpha League season is closed");
+
+        // The facts file's `level` is above every character's: accepted as any other.
+        let accepted = s.take("upload-level-above-every-character");
+        let files = serde_json::from_value(accepted.sent["files"].clone()).unwrap();
+        let files = decode_all(&files).unwrap();
+        assert_eq!(check_set(&files, Mode::Softcore), Ok(()));
+        assert_eq!(content_digest(&files), accepted.sent["content_digest"]);
+        assert!(files[&Mode::Softcore.facts()].ends_with(b"\nlevel 3\n"));
+        let (state, base) = sample_upload(&accepted, &accepted.sent);
+        assert!(matches!(state, SyncState::Committed { .. }), "{state:?}");
+        assert_eq!(base, 2);
+
+        for name in [
+            "upload-conflict",
+            "upload-request-reused",
+            "upload-rejected",
+            "upload-invalid-snapshot",
+            "upload-digest-mismatch",
+            "upload-too-large",
+            "upload-not-eligible",
+            "upload-frozen",
+        ] {
+            let s = s.take(name);
+            // The one answer whose request was too large to keep.
+            let sent = if s.sent.is_null() {
+                &accepted.sent
+            } else {
+                &s.sent
+            };
+            let want = (
+                SyncState::KeptLocal,
+                sent["base_revision"].as_u64().unwrap(),
+            );
+            assert_eq!(sample_upload(&s, sent), want, "{name}");
+        }
+        let refused = s.take("upload-unauthenticated");
+        let want = SyncState::Pending { retry_after: None };
+        assert_eq!(sample_upload(&refused, &refused.sent), (want, 2));
+        let outage = s.take("upload-unavailable");
+        let (state, _) = sample_upload(&outage, &outage.sent);
+        assert!(
+            matches!(
+                state,
+                SyncState::Pending {
+                    retry_after: Some(10..=15)
+                }
+            ),
+            "{state:?}"
+        );
+    });
+}
+
+/// A frozen season's answer as if it were open, to show nothing else refuses it.
+fn reopened(mut s: Sample) -> Sample {
+    assert_eq!(s.body["frozen"], true);
+    s.body["frozen"] = json!(false);
+    s
+}
+
+#[test]
+fn the_season_service_samples_are_read() {
+    samples("season.json", |s| {
+        let catalog = s.take("challenge-catalog");
+        let pin = sha256_hex(catalog.text.as_ref().unwrap().as_bytes());
+        let previous = ["pd2r-alpha-previous"].as_slice();
+        for (name, want, access, compatible) in [
+            (
+                "access-without-challenges",
+                Ok(None),
+                AlphaAccess::Eligible,
+                [].as_slice(),
+            ),
+            (
+                "access",
+                Ok(Some(pin.clone())),
+                AlphaAccess::Eligible,
+                previous,
+            ),
+            (
+                "access-frozen",
+                Err(ErrorCode::GameBuildUnsupported),
+                AlphaAccess::Eligible,
+                previous,
+            ),
+            (
+                "access-not-eligible",
+                Err(ErrorCode::SignInRefused),
+                AlphaAccess::NotEligible,
+                &[],
+            ),
+            (
+                "access-unauthenticated",
+                Err(ErrorCode::AccountUnavailable),
+                AlphaAccess::Unavailable { retry_after: None },
+                &[],
+            ),
+            (
+                "access-unavailable",
+                Err(ErrorCode::AccountUnavailable),
+                AlphaAccess::Unavailable {
+                    retry_after: Some(15),
+                },
+                &[],
+            ),
+        ] {
+            let s = s.take(name);
+            let (w, sync, a) = sample_world();
+            w.sample(&s);
+            let got = sync.check_access(&a, SAMPLE_ACCOUNT, SAMPLE_BUILD);
+            assert_eq!(got.map_err(|e| e.code), want, "{name}");
+            assert_eq!(sync.cache().compatible_upload_builds, compatible, "{name}");
+            assert_eq!(sync.cache().frozen, name == "access-frozen");
+            w.sample(&s);
+            assert_eq!(a.alpha_access(), access, "{name}");
+            if name == "access-frozen" {
+                w.sample(&reopened(s));
+                let got = sync.check_access(&a, SAMPLE_ACCOUNT, SAMPLE_BUILD);
+                assert_eq!(got.unwrap().as_ref(), Some(&pin));
+            }
+            w.all_sent();
+        }
+
+        let row = |character: &str, fallen| Standing {
+            rank: 1,
+            character: character.into(),
+            class: "Tester".into(),
+            level: 3,
+            fallen,
+        };
+        for (name, want) in [
+            ("standings-empty", Some((vec![], vec![]))),
+            (
+                "standings",
+                Some((vec![row("Hero", false)], vec![row("Brave", true)])),
+            ),
+            ("standings-frozen", None),
+        ] {
+            let s = s.take(name);
+            let (w, sync, a) = sample_world();
+            let shown = |s: &Sample| {
+                w.sample(s);
+                sync.refresh_public(&a);
+                w.all_sent();
+                board(&sync, None).map(|b| (b.softcore, b.hardcore))
+            };
+            assert_eq!(shown(&s), want, "{name}");
+            if name == "standings-frozen" {
+                assert_eq!(shown(&reopened(s)), Some((vec![], vec![])));
+            }
+        }
+
+        let (w, sync, a) = sample_world();
+        for (name, state) in [("challenges", "open"), ("challenges-frozen", "closed")] {
+            let s = s.take(name);
+            w.sample(&s);
+            let track = sync.challenges(&a, SAMPLE_ACCOUNT, SAMPLE_BUILD).unwrap();
+            // The page gets every member the service sent, under the same name.
+            assert_eq!(serde_json::to_value(&track).unwrap(), s.body, "{name}");
+            assert!(track.file().contains(&format!("\nstate {state}\n")));
+            w.sample(&catalog);
+            let bytes = AlphaSync::catalog(&a, SAMPLE_ACCOUNT, &track);
+            assert_eq!(bytes, catalog.text.clone().map(String::into_bytes));
+        }
+        for name in ["challenges-none", "challenges-not-eligible"] {
+            w.sample(&s.take(name));
+            let got = sync.challenges(&a, SAMPLE_ACCOUNT, SAMPLE_BUILD);
+            assert_eq!(
+                got.unwrap_err().code,
+                ErrorCode::AccountUnavailable,
+                "{name}"
+            );
+        }
+        w.all_sent();
+
+        let ended = s.take("upload-ended");
+        assert_eq!(
+            sample_upload(&ended, &ended.sent),
+            (SyncState::KeptLocal, 2)
+        );
+    });
 }

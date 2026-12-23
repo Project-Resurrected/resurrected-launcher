@@ -1708,3 +1708,247 @@ fn launch_handoff_forwards_only_a_checked_appearance() {
         (Appearance::default(), "null".to_owned())
     );
 }
+
+// The League service's contract samples (#423), `fixtures/league-service/`: its real
+// answers, with invented data. `SOURCE` names the service commit they were copied from.
+
+use crate::alpha::sync::tests::World as LeagueWorld;
+
+/// The samples' clock: every time in them counts from here.
+pub(crate) const SAMPLE_TIME: u64 = 1_767_225_600;
+
+/// One answer of the service to one request the launcher makes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Sample {
+    /// Method and path.
+    pub(crate) request: String,
+    #[serde(default)]
+    pub(crate) sent: Value,
+    pub(crate) status: u16,
+    pub(crate) retry_after: Option<u64>,
+    #[serde(default)]
+    pub(crate) body: Value,
+    /// The whole answer where its exact bytes count.
+    pub(crate) text: Option<String>,
+    #[serde(skip)]
+    newer: bool,
+}
+
+impl Sample {
+    pub(crate) fn path(&self) -> &str {
+        self.request.split_once(' ').unwrap().1
+    }
+
+    pub(crate) fn answer(&self) -> Answer {
+        let mut body = self.body.clone();
+        if self.newer {
+            add_member(&mut body);
+        }
+        let body = match &self.text {
+            Some(text) => text.clone(),
+            None if body.is_null() => String::new(),
+            None => body.to_string(),
+        };
+        Answer {
+            retry_after: self.retry_after,
+            ..Answer::new(self.status, body)
+        }
+    }
+}
+
+/// Adds one to every object, except the maps whose keys are data.
+fn add_member(v: &mut Value) {
+    match v {
+        Value::Array(items) => items.iter_mut().for_each(add_member),
+        Value::Object(o) => {
+            for (key, v) in o.iter_mut() {
+                if key != "files" && key != "facts" {
+                    add_member(v);
+                }
+            }
+            o.insert("added_later".into(), json!({ "new": [1] }));
+        }
+        _ => {}
+    }
+}
+
+/// The samples of one file that `read` has not taken yet.
+pub(crate) struct Samples(std::collections::BTreeMap<String, Sample>);
+
+impl Samples {
+    pub(crate) fn take(&mut self, name: &str) -> Sample {
+        self.0
+            .remove(name)
+            .unwrap_or_else(|| panic!("no sample {name}"))
+    }
+}
+
+fn samples_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/league-service")
+}
+
+/// Runs `read` on `file`'s samples as they are, then with members added that no
+/// launcher knows (#414). `read` must take every sample, so none is forgotten.
+pub(crate) fn samples(file: &str, read: impl Fn(&mut Samples)) {
+    let bytes = std::fs::read(samples_dir().join(file)).unwrap();
+    for newer in [false, true] {
+        let mut samples = Samples(serde_json::from_slice(&bytes).unwrap());
+        for (name, s) in &mut samples.0 {
+            s.newer = newer;
+            let refused = s.status >= 400;
+            assert_eq!(s.body["error"].is_string(), refused, "{name}: a code");
+        }
+        read(&mut samples);
+        let left: Vec<_> = samples.0.keys().collect();
+        assert!(left.is_empty(), "{file}: no test reads {left:?}");
+    }
+}
+
+#[test]
+fn every_service_sample_file_has_a_test() {
+    let mut files: Vec<_> = std::fs::read_dir(samples_dir())
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".json"))
+        .collect();
+    files.sort();
+    // Read below, in `account::whispers`, and the last two in `alpha::sync`.
+    assert_eq!(
+        files,
+        ["account.json", "market.json", "save.json", "season.json"]
+    );
+}
+
+#[test]
+fn the_account_service_samples_are_read() {
+    samples("account.json", |s| {
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        let (started, signed_in) = (s.take("sign-in-started"), s.take("signed-in"));
+        let id = &text(&signed_in.body["account_id"]);
+        let ann = AccountStatus::SignedIn {
+            account_id: id.clone(),
+            display_name: Some("Ann".into()),
+        };
+        let query: &'static str = format!(
+            "state={}&code={}",
+            text(&started.body["state"]),
+            text(&signed_in.sent["code"])
+        )
+        .leak();
+        let account = |w: &LeagueWorld, store: Memory| {
+            Account::new(
+                Some(w.mock.service()),
+                Box::new(store),
+                Box::new(Memory::default()),
+                browser(w.redirect.clone(), query, Arc::default()),
+            )
+        };
+        let sign_in = |answers: &[&Sample]| {
+            let w = LeagueWorld::new();
+            answers.iter().for_each(|s| w.sample(s));
+            let got = account(&w, Memory::default()).sign_in();
+            w.all_sent();
+            (w, got.map_err(|e| e.code))
+        };
+
+        let (w, got) = sign_in(&[&started, &signed_in]);
+        assert_eq!(got.as_ref(), Ok(&ann));
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        for s in [&started, &signed_in] {
+            assert_eq!(keys(&w.mock.hits(s.path())[0].body), keys(&s.sent));
+        }
+        let refused = s.take("sign-in-refused");
+        assert_eq!(sign_in(&[&refused]).1, Err(ErrorCode::SignInRefused));
+        let limited = s.take("sign-in-rate-limited");
+        assert_eq!(sign_in(&[&limited]).1, Err(ErrorCode::AccountUnavailable));
+        let refused = s.take("exchange-refused");
+        assert_eq!(
+            sign_in(&[&started, &refused]).1,
+            Err(ErrorCode::SignInRefused)
+        );
+
+        let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        let cosmetics = |s: &Sample| {
+            let w = LeagueWorld::new();
+            w.sample(s);
+            let got = w.account(id).launch_appearance_with(id, || SAMPLE_TIME);
+            w.all_sent();
+            got
+        };
+        let none = Appearance::default();
+        let all = s.take("cosmetics");
+        let (got, handed) = cosmetics(&all);
+        assert_eq!(got.looks.len(), 4);
+        assert_eq!((got.title, got.badge), (Some("genesis_founder"), None));
+        assert_eq!(json(&handed), all.body);
+        for name in ["cosmetics-none", "cosmetics-legacy"] {
+            let s = s.take(name);
+            let (got, handed) = cosmetics(&s);
+            let versioned = s.body["appearance"].is_object();
+            assert_eq!(versioned, name == "cosmetics-none");
+            assert_eq!((&got, json(&handed)), (&none, s.body), "{name}");
+        }
+        let refused = s.take("cosmetics-unauthenticated");
+        assert_eq!(cosmetics(&refused), (none, "null".into()));
+
+        // The stored session is renewed, then ended by the service or the player.
+        let stored = |w: &LeagueWorld, s: &Sample| {
+            account(w, Memory::signed_in(id, &text(&s.sent["refresh_token"])))
+        };
+        let w = LeagueWorld::new();
+        let refreshed = s.take("session-refreshed");
+        let a = stored(&w, &refreshed);
+        w.sample(&refreshed);
+        w.sample(&all);
+        assert!(a.appearance_with(id, || SAMPLE_TIME).has("angelic_wings"));
+        w.all_sent();
+        assert_eq!(w.mock.hits(refreshed.path())[0].body, refreshed.sent);
+        assert_eq!(
+            w.mock.hits(all.path())[0].auth,
+            Some(format!("Bearer {}", text(&refreshed.body["access_token"])))
+        );
+        assert_eq!(a.status(), ann);
+        let refused = s.take("refresh-refused");
+        let a = stored(&w, &refused);
+        w.sample(&refused);
+        let got = a.send(Method::Get, all.path(), None);
+        w.all_sent();
+        assert_eq!(got.err().map(|e| e.code), Some(ErrorCode::NotSignedIn));
+        assert_eq!(a.status(), AccountStatus::SignedOut);
+        let signed_out = s.take("signed-out");
+        let a = stored(&w, &signed_out);
+        w.sample(&signed_out);
+        a.sign_out().unwrap();
+        a.revocations.pass(revoke::now());
+        w.all_sent();
+        assert_eq!(w.mock.hits(signed_out.path())[0].body, signed_out.sent);
+        assert_eq!(a.revocations.len(), 0, "confirmed");
+
+        // What a running game gets for its own request.
+        let a = w.account(id);
+        for (name, op) in [
+            ("game-opened", "game_open"),
+            ("presentation", "presentation"),
+            ("presentation-none", "presentation"),
+            ("presentation-unknown-join", "presentation"),
+            ("game-closed", "game_close"),
+            ("presentation-unknown-game", "presentation"),
+        ] {
+            let s = s.take(name);
+            w.sample(&s);
+            let mut ask = s.sent.clone();
+            ask["op"] = json!(op);
+            ask["version"] = json!(1);
+            let got = companion::answer(&a, id, ask.to_string().as_bytes(), || SAMPLE_TIME);
+            w.all_sent();
+            assert_eq!(w.mock.hits(s.path()).last().unwrap().body, s.sent);
+            let want = match s.status {
+                200 => s.body,
+                204 => json!({}),
+                _ => json!({ "error": "unavailable" }),
+            };
+            assert_eq!(json(&got), want, "{name}");
+        }
+    });
+}
