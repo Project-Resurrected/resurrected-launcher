@@ -1,6 +1,6 @@
 # Launcher v1 specification
 
-Status: planning complete; implementation has not started. The canonical decision index is the [launcher map](https://github.com/Project-Resurrected/resurrected-launcher/issues/2). Detailed answers live in the linked resolution comments, not duplicated in this index.
+Status: built and released; the [v1 build map (#41)](https://github.com/Project-Resurrected/resurrected-launcher/issues/41) is closed. This page indexes the decisions v1 was built from. The area specs in this folder describe current behaviour and win where they differ. The canonical decision index is the [launcher map](https://github.com/Project-Resurrected/resurrected-launcher/issues/2). Detailed answers live in the linked resolution comments, not duplicated in this index.
 
 ## Read in order
 
@@ -21,8 +21,6 @@ The architecture resolution records later choices that supersede earlier proposa
 - [Tauri and signed launcher updates](../adr/0003-tauri-with-signed-launcher-updates.md).
 - [Manual plugins and direct co-op](../adr/0004-manual-plugins-allowed-in-direct-coop.md).
 
-## Handoff
-
-Start with contract/packager fixtures and native recovery tests on disposable installations, following the architecture resolution's ordered slices. Actual game writes, public installer promotion and online capability enablement each have separate acceptance gates there. Do not treat planning completion as evidence that any runtime, installer, archive, recovery or hosted-enforcement check has passed.
+## Scope
 
 Game content, website/backend implementation and detailed asynchronous settlement remain outside this repo's launcher implementation scope. No old launcher code is to be reused.
