@@ -56,7 +56,7 @@ New error codes: `account_unavailable` (no service in this build, or it did not 
 
 `Account::send(method, path, body)` sends JSON to `/v1/...` on the build-time service with the session's bearer token, renewing once on 401, and returns any other status with its body (64 KiB limit). Paths under `/v1/auth/`, dot segments, `//` and other characters are refused, so callers cannot reach the token endpoints or another host.
 
-`Account::send_as(account_id, ..)` (#329) is the same, but only while `account_id` is the signed-in account, checked under the lock that hands out the token (also after a renewal); otherwise nothing is sent and it is `not_signed_in`. With `Limit::Snapshot` it reads up to 12 MiB, only on `/v1/projects/{project}/` routes; sign-in routes keep 64 KiB. See [alpha-sync.md](alpha-sync.md).
+`Account::send_as(account_id, ..)` (#329) is the same, but only while `account_id` is the signed-in account, checked under the lock that hands out the token (also after a renewal); otherwise nothing is sent and it is `not_signed_in`. With `Limit::Snapshot` it reads up to 12 MiB and with `Limit::Chat` (the chat pipe's worker) up to 512 KiB, only on `/v1/projects/{project}/` routes; sign-in routes keep 64 KiB. See [alpha-sync.md](alpha-sync.md).
 
 `Account::public_standings()` (#329) is the one credential-free call: `GET /v1/projects/{project}/standings` on the same build-time service and trust roots, with no bearer, cookie, renewal or session state (64 KiB limit). It works signed out and never changes the sign-in.
 
@@ -118,16 +118,37 @@ Both PD2R launch paths (Standard Play and League Play) hand the game exactly one
 
 ### Account whispers (#405)
 
-`account::whispers::Whispers` is the launcher end of the game's whisper pipe (version 1), one per League launch. Its name goes to that game only, as `PD2R_CHAT_PIPE`. Standard gets none.
+`account::whispers::Whispers` is the launcher end of the game's chat pipe, one per League launch. This section is version 1 and the whispers of both versions; [version 2](#global-chat-announcements-and-countdowns-430) adds the rest. Its name goes to that game only, as `PD2R_CHAT_PIPE`. Standard gets none.
 
 - **Pipe**: `\\.\pipe\pd2r-chat-<32 random hex>`, with the same access rules and waits as the companion's pipe and one request and reply per connection. A request is at most 4 KB (a larger one gets no reply), a reply at most 16 KB. Ordinary JSON escapes, exactly the members below, no repeats; anything else gets `{"error":"bad_request"}`.
 - **Requests**:
   - `{"op":"poll","version":1,"ack":<n>}`: every line up to `seq` n is on screen. The reply is `{"lines":[...]}` with the next lines, repeated until acknowledged: `{"seq","kind":"from"|"to","name","text"}` or `{"seq","kind":"note","text"}`. A `note` is one plain sentence for the player.
   - `{"op":"send","version":1,"id","to","text"}`: `id` is `[A-Za-z0-9_-]{16,64}` and is the service's request id too, so a repeat of either call never sends twice. `{"ok":true}` means queued; `{"error":"busy"}` means eight are already waiting.
 - **Never waits**: the pipe only reads and writes the local queue (at most 64 lines and 8 sends). One worker does all network work through `Account::send_as`.
-- **Sync**: only while the game's session marker of this run says in-game, about every 5 s plus up to 1 s at random, and never sooner than the service's `next_in`. That sync is also the presence heartbeat. 429, 503 and no answer back off from 10 s to 2 minutes, or longer when `Retry-After` says so. Messages that do not fit the queue stay at the service for the next sync.
+- **Sync**: only while the game's session marker of this run says in-game, when the service's `next_in` says (5 s today, never under 3 s) plus up to 1 s at random. That sync is also the presence heartbeat. 429, 503 and no answer back off from 10 s to 2 minutes, or longer when `Retry-After` says so. Messages that do not fit the queue stay at the service for the next sync.
 - **Last message shown**: `whispers.json` in the League sync folder keeps the message store id and the last message the game acknowledged, per account. A worker left from the last launch never moves it back. With none stored, or another store id, the game gets at most the 10 newest messages of the last 24 hours. Messages the player sent are not shown again.
 - **Names**: `to` and `name` are PD2R usernames, the name a player chooses once on the website. It is not a character, Discord or Battle.net name. An account has one, the same across characters, modes and seasons, and case is ignored. Every line a player reads says "PD2R username".
 - **Sends**: an unanswered send is retried with its id for 30 s, also when a retry meets a 429, because the first try may have arrived. Each refusal is one line: no PD2R username yet, no player with that PD2R username, not in this season, suspended, too many whispers, sign in again, or not available right now.
 - **Account binding**: bound to the account that started the game. A sign-out, a switch or a session the service ends clears the queue at once, is answered `{"error":"signed_out"}`, and then the pipe closes. It never comes back for that game. No token, account id or message goes into the environment or the log.
 - **Lifetime**: as the companion's. A send still in flight when the game exits may finish; nothing new starts.
+
+### Global chat, announcements and countdowns (#430)
+
+Version 2 of the same pipe, served beside version 1. A version 1 poll never gets the new lines, and a launch whose game asks only with version 1 never sends the service anything new. A game that gets `bad_request` for a version 2 poll has an older launcher and stays with version 1.
+
+| Request | Reply |
+| --- | --- |
+| `{"op":"poll","version":2,"ack":<n>,"mode":"softcore"\|"hardcore"}` | `{"lines":[...]}` |
+| `{"op":"send","version":2,"id","to","text"}` | as version 1 |
+| `{"op":"global","version":2,"id","mode","text"}` | `{"ok":true}` (queued) or `{"error":"busy"}` |
+| `{"op":"set_global","version":2,"on":<bool>}` | the same |
+| `{"op":"block","version":2,"name","blocked":<bool>}` | the same |
+| `{"op":"countdown","version":2}` | the same; the answer comes as lines |
+
+- **Lines**: `from`, `to` and `note` as in version 1, and `{"seq","kind":"global","name","mode","text"}` with an optional `title` and `badge` (display ids), and `{"seq","kind":"notice","priority":"info"|"important"|"urgent","text","banner":<bool>}`. `seq` is one counter and rises within a reply. Every result or refusal of a new request is one `note`.
+- **Queues**: at most 32 global messages wait, the oldest dropped first. They fill only what whispers and notices leave of a reply and are numbered then. Notices and new requests (at most eight) have their own queues too, so none of this takes a whisper's place, and a global send that is waiting to be retried does not hold up a whisper. One worker sends both, so a request in flight can, for at most the 30 s request timeout.
+- **Sync**: the whispers' sync carries `global` once a version 2 poll named the mode; there is no second loop. With no known run of the channel, or a new one, nothing missed is shown. The player's own message comes from the answer to its send. If the service answers `invalid_request` to a sync with `global`, the launch goes on without it.
+- **Announcements** show once per account. `notices.json` beside `whispers.json` keeps the ids the game acknowledged until they end, so another launch does not repeat them. An id counts only until that end.
+- **Countdowns** (`account::notices`) run on the service's clock, set from each answer halfway through its request, and on this PC's monotonic clock in between, so also while the service is away. The game's poll asks what is due: the remaining time at first sight in a launch and when the end moves, each reminder once, the end, or that it was canceled. A reminder or an end more than 10 s late is skipped, because without polls nothing syncs and the countdown may have moved or been canceled. A countdown first seen after its end says nothing.
+- **Banner** is true for important and urgent announcements, and for such countdowns at first sight, from 60 s down and at the end.
+- A sign-out clears all of it, as it does whispers.

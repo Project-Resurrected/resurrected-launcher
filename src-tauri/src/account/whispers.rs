@@ -1,5 +1,7 @@
 //! Account whispers for one League game (#405): the launcher end of the game's
-//! whisper pipe (`PD2R_CHAT_PIPE`, version 1) and the worker behind it.
+//! chat pipe (`PD2R_CHAT_PIPE`) and the worker behind it. Version 2 of the pipe
+//! adds global chat, announcements and countdowns (#430), in queues of their own
+//! and through the same sync; version 1 never sees them.
 //!
 //! The pipe only reads and writes a small local queue, so a slow service never
 //! holds up the game. One worker thread does all network work as the account
@@ -8,17 +10,20 @@
 //! token or an account id. Contract: docs/specs/project-account.md.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
 use super::companion::pipe;
+use super::notices::{span, Active, Notices};
 use super::{revoke, Account, Limit, Method, Reply};
+use crate::alpha::sync::wire::Mode;
 use crate::alpha::LEAGUE;
 use crate::contract::{ErrorCode, LauncherError};
 
@@ -27,12 +32,16 @@ pub const MAX_REPLY: usize = 16 * 1024;
 /// Lines waiting for the game, and sends waiting for the service.
 const MAX_LINES: usize = 64;
 const MAX_SENDS: usize = 8;
+/// Global messages waiting for the game; the oldest goes first.
+const MAX_GLOBAL: usize = 32;
 /// With no stored cursor: at most this many messages, no older than this.
 const FIRST_LINES: usize = 10;
 const FIRST_AGE: u64 = 24 * 60 * 60;
 const TEXT_BYTES: usize = 2000;
 /// The least time between syncs; the service can ask for longer.
-const SYNC_EVERY: u64 = 5;
+const SYNC_EVERY: u64 = 3;
+/// The wait after a first sync that failed.
+const SYNC_RETRY: u64 = 10;
 const MAX_WAIT: u64 = 60 * 60;
 const MAX_BACKOFF: u64 = 120;
 /// A send the service does not answer is retried for this long.
@@ -40,6 +49,8 @@ const RETRY_FOR: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(250);
 
 const SIGNED_OUT: &str = r#"{"error":"signed_out"}"#;
+const BUSY: &str = r#"{"error":"busy"}"#;
+const OK: &str = r#"{"ok":true}"#;
 
 /// `[A-Za-z][A-Za-z0-9_-]{2,15}`: a PD2R username, one per account.
 fn username(s: &str) -> bool {
@@ -59,14 +70,43 @@ fn request_id(s: &str) -> bool {
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    /// Every line up to `ack` is on screen; answer the next ones.
-    Poll { version: u64, ack: u64 },
+    /// Every line up to `ack` is on screen; answer the next ones. Version 2
+    /// names the character's mode, version 1 has none.
+    Poll {
+        version: u64,
+        ack: u64,
+        #[serde(default, deserialize_with = "present")]
+        mode: Option<Mode>,
+    },
     Send {
         version: u64,
         id: String,
         to: String,
         text: String,
     },
+    Global {
+        version: u64,
+        id: String,
+        mode: Mode,
+        text: String,
+    },
+    SetGlobal {
+        version: u64,
+        on: bool,
+    },
+    Block {
+        version: u64,
+        name: String,
+        blocked: bool,
+    },
+    Countdown {
+        version: u64,
+    },
+}
+
+/// A member that may be left out but not `null`.
+fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Mode>, D::Error> {
+    Mode::deserialize(d).map(Some)
 }
 
 fn request(body: &[u8]) -> Option<Request> {
@@ -76,18 +116,24 @@ fn request(body: &[u8]) -> Option<Request> {
         .then(|| serde_json::from_slice(body).ok())
         .flatten()?;
     let ok = match &r {
-        Request::Poll { version, .. } => *version == 1,
+        Request::Poll { version, mode, .. } => *version == if mode.is_some() { 2 } else { 1 },
         Request::Send {
             version,
             id,
             to,
             text,
         } => {
-            *version == 1
+            (1..=2).contains(version)
                 && request_id(id)
                 && username(to)
                 && (1..=TEXT_BYTES).contains(&text.len())
         }
+        // The service judges the length: its refusal tells the player why.
+        Request::Global {
+            version, id, text, ..
+        } => *version == 2 && request_id(id) && (1..=TEXT_BYTES).contains(&text.len()),
+        Request::Block { version, name, .. } => *version == 2 && username(name),
+        Request::SetGlobal { version, .. } | Request::Countdown { version } => *version == 2,
     };
     ok.then_some(r)
 }
@@ -97,7 +143,24 @@ struct Line {
     seq: u64,
     /// The service's id of a received message.
     id: Option<u64>,
+    /// Id and end of the announcement it shows.
+    announcement: Option<(u64, u64)>,
     body: Value,
+}
+
+/// A request of pipe version 2 for the service.
+#[derive(Clone)]
+enum Ask {
+    Global {
+        id: String,
+        mode: Mode,
+        text: String,
+    },
+    SetGlobal(bool),
+    Block {
+        name: String,
+        blocked: bool,
+    },
 }
 
 struct Outgoing {
@@ -112,6 +175,18 @@ struct Queue {
     seq: u64,
     lines: VecDeque<Line>,
     sends: VecDeque<Outgoing>,
+    /// Version 2 only: notices, answers to its requests and the global messages
+    /// already handed over, numbered with `lines`.
+    news: VecDeque<Line>,
+    /// Global messages the game has not been given yet, so without a number.
+    global: VecDeque<Value>,
+    /// Requests for the service, and until when each is tried.
+    asks: VecDeque<(Ask, Instant)>,
+    /// The mode the last version 2 poll named.
+    mode: Option<Mode>,
+    notices: Notices,
+    /// Announcements on screen that are not stored yet: id and end.
+    shown: Vec<(u64, u64)>,
     /// Ids of the last sends taken, so a repeated request is not sent twice.
     taken: VecDeque<String>,
     /// The signed-in account is no longer this game's.
@@ -131,15 +206,72 @@ impl Queue {
         self.lines.push_back(Line {
             seq: self.seq,
             id,
+            announcement: None,
             body,
         });
     }
 
+    fn push_news(&mut self, announcement: Option<(u64, u64)>, mut body: Value) {
+        self.seq += 1;
+        body["seq"] = json!(self.seq);
+        self.news.push_back(Line {
+            seq: self.seq,
+            id: None,
+            announcement,
+            body,
+        });
+    }
+
+    fn note(&mut self, text: &str) {
+        self.push_news(None, json!({ "kind": "note", "text": text }));
+    }
+
+    fn push_global(&mut self, m: GlobalMessage) {
+        if !username(&m.name) || !(1..=TEXT_BYTES).contains(&m.text.len()) {
+            return;
+        }
+        let mut body = json!({ "kind": "global", "name": m.name, "mode": m.mode, "text": m.text });
+        for (key, id) in [("title", m.title), ("badge", m.badge)] {
+            if let Some(id) = id.filter(|id| id.len() <= 64) {
+                body[key] = json!(id);
+            }
+        }
+        if self.global.len() >= MAX_GLOBAL {
+            self.global.pop_front();
+        }
+        self.global.push_back(body);
+    }
+
+    /// A version 2 poll: what is on screen goes, what is due by now comes.
+    fn turn(&mut self, ack: u64, mode: Mode, now: Instant) {
+        while self.news.front().is_some_and(|l| l.seq <= ack) {
+            let shown = self.news.pop_front().and_then(|l| l.announcement);
+            self.shown.extend(shown);
+        }
+        self.mode = Some(mode);
+        // A game that does not read gets no more; its notices wait.
+        if self.news.len() < MAX_LINES {
+            for n in self.notices.due(mode, now) {
+                self.push_news(n.announcement, n.body);
+            }
+        }
+    }
+
+    fn take_id(&mut self, id: String) {
+        if self.taken.len() >= 8 * MAX_SENDS {
+            self.taken.pop_front();
+        }
+        self.taken.push_back(id);
+    }
+
     fn end(&mut self) {
-        self.lines.clear();
-        self.sends.clear();
-        self.taken.clear();
-        self.ended = true;
+        *self = Self {
+            ended: true,
+            told: self.told,
+            seq: self.seq,
+            wake: self.wake,
+            ..Self::default()
+        };
     }
 }
 
@@ -175,32 +307,52 @@ impl Shared {
             return SIGNED_OUT.to_owned();
         }
         match req {
-            Request::Poll { ack, .. } => {
+            Request::Poll { ack, mode, .. } => {
                 while q.lines.front().is_some_and(|l| l.seq <= ack) {
                     q.lines.pop_front();
                 }
                 let mut out = r#"{"lines":["#.to_owned();
-                for l in &q.lines {
-                    let line = l.body.to_string();
+                let mut add = |body: &Value| {
+                    let line = body.to_string();
                     if out.len() + line.len() + 3 > MAX_REPLY {
-                        break;
+                        return false;
                     }
                     if !out.ends_with('[') {
                         out.push(',');
                     }
                     out.push_str(&line);
+                    true
+                };
+                if let Some(mode) = mode {
+                    q.turn(ack, mode, Instant::now());
+                }
+                let mut lines: Vec<_> = q.lines.iter().collect();
+                if mode.is_some() {
+                    lines.extend(&q.news);
+                    lines.sort_by_key(|l| l.seq);
+                }
+                let mut room = lines.iter().all(|l| add(&l.body));
+                // Global chat gets what is left of the reply and only then its
+                // numbers, so it never stands before a waiting whisper.
+                while room && mode.is_some() {
+                    let Some(mut body) = q.global.front().cloned() else {
+                        break;
+                    };
+                    body["seq"] = json!(q.seq + 1);
+                    room = add(&body);
+                    if room {
+                        q.global.pop_front();
+                        q.push_news(None, body);
+                    }
                 }
                 out + "]}"
             }
             Request::Send { id, to, text, .. } => {
                 if !q.taken.contains(&id) {
                     if q.sends.len() >= MAX_SENDS {
-                        return r#"{"error":"busy"}"#.to_owned();
+                        return BUSY.to_owned();
                     }
-                    if q.taken.len() >= 4 * MAX_SENDS {
-                        q.taken.pop_front();
-                    }
-                    q.taken.push_back(id.clone());
+                    q.take_id(id.clone());
                     q.sends.push_back(Outgoing {
                         id,
                         to,
@@ -210,9 +362,42 @@ impl Shared {
                     q.wake = true;
                     self.wake.notify_all();
                 }
-                r#"{"ok":true}"#.to_owned()
+                OK.to_owned()
+            }
+            Request::Global { id, mode, text, .. } => self.ask(q, Ask::Global { id, mode, text }),
+            Request::SetGlobal { on, .. } => self.ask(q, Ask::SetGlobal(on)),
+            Request::Block { name, blocked, .. } => self.ask(q, Ask::Block { name, blocked }),
+            Request::Countdown { .. } => {
+                if q.news.len() >= MAX_LINES {
+                    return BUSY.to_owned();
+                }
+                let running = q.mode.and_then(|m| q.notices.list(m, Instant::now()));
+                match running.as_deref() {
+                    None => {
+                        q.note("Countdowns are not available right now. Try again in a moment.")
+                    }
+                    Some([]) => q.note("No countdown is running."),
+                    Some(all) => all.iter().for_each(|line| q.note(line)),
+                }
+                OK.to_owned()
             }
         }
+    }
+
+    fn ask(&self, mut q: MutexGuard<'_, Queue>, ask: Ask) -> String {
+        if matches!(&ask, Ask::Global { id, .. } if q.taken.contains(id)) {
+            return OK.to_owned();
+        }
+        if q.asks.len() >= MAX_SENDS {
+            return BUSY.to_owned();
+        }
+        if let Ask::Global { id, .. } = &ask {
+            q.take_id(id.clone());
+        }
+        q.asks.push_back((ask, Instant::now() + RETRY_FOR));
+        q.wake = true;
+        self.wake.notify_all();
+        OK.to_owned()
     }
 }
 
@@ -232,6 +417,26 @@ struct Synced {
     messages: Vec<Message>,
     more: bool,
     next_in: u64,
+    /// [`GlobalChat`] and [`Active`]. Read apart, so whispers never depend on it.
+    global: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct GlobalMessage {
+    #[serde(default)]
+    id: u64,
+    name: String,
+    mode: Mode,
+    title: Option<String>,
+    badge: Option<String>,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct GlobalChat {
+    epoch: String,
+    last: u64,
+    messages: Vec<GlobalMessage>,
 }
 
 /// The newest message shown in game, and the message store its id belongs to.
@@ -241,15 +446,25 @@ struct Cursor {
     last: u64,
 }
 
-/// Held while the cursor file is read and written: the last launch's worker can
-/// still be finishing when the next one starts.
+/// Held while the cursor or announcement file is read and written: the last
+/// launch's worker can still be finishing when the next one starts.
 static CURSORS: Mutex<()> = Mutex::new(());
 
-fn cursors(file: &PathBuf) -> BTreeMap<String, Cursor> {
+/// One value per account.
+fn stored<T: DeserializeOwned>(file: &Path) -> BTreeMap<String, T> {
     std::fs::read(file)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
+}
+
+fn cursors(file: &Path) -> BTreeMap<String, Cursor> {
+    stored(file)
+}
+
+/// The announcements each account was shown: id and end.
+fn announcements(file: &Path) -> BTreeMap<String, BTreeMap<u64, u64>> {
+    stored(file)
 }
 
 fn error_code(body: &[u8]) -> String {
@@ -258,6 +473,53 @@ fn error_code(body: &[u8]) -> String {
         error: String,
     }
     serde_json::from_slice::<Refused>(body).map_or_else(|_| String::new(), |r| r.error)
+}
+
+/// When to try again after a limit.
+fn when(retry_after: Option<u64>) -> String {
+    match retry_after {
+        None => "later".to_owned(),
+        Some(s @ 0..120) => format!("in {} seconds", s.max(1)),
+        Some(s @ 120..7200) => format!("in {} minutes", s.div_ceil(60)),
+        Some(s) => format!("in {} hours", s.div_ceil(3600)),
+    }
+}
+
+/// Why a version 2 request came to nothing, for the player.
+fn declined(ask: &Ask, code: &str, retry_after: Option<u64>) -> String {
+    match (code, ask) {
+        ("username_required", _) => {
+            "Choose a PD2R username on the website before you use global chat.".into()
+        }
+        ("unknown_recipient", Ask::Block { name, .. }) => refusal(code, name, None),
+        ("not_enrolled", _) => refusal(code, "", None),
+        ("suspended", _) => "Your account is suspended from chat.".into(),
+        ("muted", _) => match retry_after {
+            Some(s) => format!(
+                "You are muted in global chat for another {}.",
+                span(s.max(1))
+            ),
+            None => "You are muted in global chat.".into(),
+        },
+        ("unauthenticated", _) => "Sign in to the launcher again to use chat.".into(),
+        ("season_ended", _) => "This League season has ended. Chat is off.".into(),
+        ("invalid_text" | "too_large", _) => {
+            "That message cannot be sent. Use plain text, up to 255 characters.".into()
+        }
+        ("rate_limited", _) => {
+            format!("Too many chat requests. Try again {}.", when(retry_after))
+        }
+        (_, Ask::Global { .. }) => {
+            "Global chat is not available right now. Your message was not sent.".into()
+        }
+        (_, Ask::SetGlobal(_)) => {
+            "Global chat is not available right now. Nothing was changed.".into()
+        }
+        (_, Ask::Block { name, blocked }) => {
+            let un = if *blocked { "" } else { "un" };
+            format!("{name} was not {un}blocked.")
+        }
+    }
 }
 
 /// Why a whisper to `to` was not sent, for the player.
@@ -278,12 +540,7 @@ fn refusal(code: &str, to: &str, retry_after: Option<u64>) -> String {
             "That whisper cannot be sent. Use plain text, up to 500 characters.".into()
         }
         "rate_limited" => {
-            let when = match retry_after {
-                None => "later".to_owned(),
-                Some(s @ 0..120) => format!("in {} seconds", s.max(1)),
-                Some(s @ 120..7200) => format!("in {} minutes", s.div_ceil(60)),
-                Some(s) => format!("in {} hours", s.div_ceil(3600)),
-            };
+            let when = when(retry_after);
             format!("You have sent too many whispers. Not sent to {to}. Try again {when}.")
         }
         _ => format!("Your whisper to {to} was not sent."),
@@ -305,6 +562,18 @@ fn backoff(fails: u32, first: u64, retry_after: Option<u64>) -> u64 {
         .min(MAX_WAIT)
 }
 
+/// What one try of a queued request came to.
+enum Tried {
+    /// Signed out: the queue is gone.
+    Ended,
+    Again(Duration),
+    Done(Vec<u8>),
+    /// The service's code and `Retry-After`.
+    Refused(String, Option<u64>),
+    /// Never answered; it may still have arrived.
+    Unanswered,
+}
+
 struct Worker {
     shared: Arc<Shared>,
     in_game: Box<dyn Fn() -> bool + Send>,
@@ -315,11 +584,23 @@ struct Worker {
     saved: Option<Cursor>,
     sync_fails: u32,
     send_fails: u32,
+    ask_fails: u32,
+    /// The run of the global channel and the newest message taken from it.
+    channel: Option<(String, u64)>,
+    /// The service refused a sync with global chat: whispers only from here on.
+    whispers_only: bool,
+}
+
+/// Beside the cursor file, whose format stays as it is.
+fn notices_file(cursors: &Path) -> PathBuf {
+    cursors.with_file_name("notices.json")
 }
 
 impl Worker {
     fn new(shared: Arc<Shared>, in_game: Box<dyn Fn() -> bool + Send>, file: PathBuf) -> Self {
         let saved = cursors(&file).remove(&shared.account_id);
+        let shown = announcements(&notices_file(&file)).remove(&shared.account_id);
+        shared.queue().notices.shown = shown.unwrap_or_default();
         Self {
             shared,
             in_game,
@@ -328,41 +609,88 @@ impl Worker {
             saved,
             sync_fails: 0,
             send_fails: 0,
+            ask_fails: 0,
+            channel: None,
+            whispers_only: false,
         }
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Reply, LauncherError> {
         let s = &self.shared;
         s.account
-            .send_as(&s.account_id, Method::Post, path, Some(body), Limit::Json)
+            .send_as(&s.account_id, Method::Post, path, Some(body), Limit::Chat)
     }
 
-    /// One heartbeat and its new messages; returns when the next is due.
+    /// One heartbeat and its new messages; returns when the next is due. Global
+    /// chat is part of it once the game asked with version 2.
     fn sync(&mut self) -> Duration {
         loop {
             let c = self.cursor.as_ref();
-            let body = json!({ "store": c.map(|c| &c.store), "after": c.map(|c| c.last), "in_game": true });
+            let mut body = json!({ "store": c.map(|c| &c.store), "after": c.map(|c| c.last), "in_game": true });
+            let mode = self.shared.queue().mode.filter(|_| !self.whispers_only);
+            if let Some(mode) = mode {
+                let c = self.channel.as_ref();
+                body["global"] =
+                    json!({ "mode": mode, "epoch": c.map(|c| &c.0), "after": c.map(|c| c.1) });
+            }
+            let sent = Instant::now();
             let reply = self.post(&LEAGUE.route("market/sync"), &body);
+            let got = Instant::now();
             let (synced, retry_after) = match reply {
                 Err(e) if e.code == ErrorCode::NotSignedIn => {
                     self.shared.queue().end();
                     return Duration::ZERO;
                 }
                 Ok(r) if r.status == 200 => (serde_json::from_slice::<Synced>(&r.body).ok(), None),
+                Ok(r) if mode.is_some() && error_code(&r.body) == "invalid_request" => {
+                    self.whispers_only = true;
+                    continue;
+                }
                 Ok(r) => (None, r.retry_after),
                 Err(_) => (None, None),
             };
-            let Some(s) = synced else {
-                let wait = backoff(self.sync_fails, 2 * SYNC_EVERY, retry_after);
+            let Some(mut s) = synced else {
+                let wait = backoff(self.sync_fails, SYNC_RETRY, retry_after);
                 self.sync_fails += 1;
                 return Duration::from_secs(wait) + jitter();
             };
             self.sync_fails = 0;
             let (more, next_in) = (s.more, s.next_in);
-            if !self.take(s, revoke::now()) || !more || self.shared.stop.load(Ordering::SeqCst) {
+            let global = s.global.take();
+            let all = self.take(s, revoke::now());
+            if let (Some(mode), Some(global)) = (mode, global) {
+                self.hear(mode, &global, sent, got);
+            }
+            if !all || !more || self.shared.stop.load(Ordering::SeqCst) {
                 return Duration::from_secs(next_in.clamp(SYNC_EVERY, MAX_WAIT)) + jitter();
             }
         }
+    }
+
+    /// Takes the global part of a sync for `mode`, sent and answered at these times.
+    fn hear(&mut self, mode: Mode, global: &Value, sent: Instant, got: Instant) {
+        let shared = Arc::clone(&self.shared);
+        let mut q = shared.queue();
+        if q.ended || shared.signed_out() {
+            q.end();
+            return;
+        }
+        if let Ok(active) = Active::deserialize(global) {
+            q.notices.update(mode, active, sent, got);
+        }
+        let Ok(chat) = GlobalChat::deserialize(global) else {
+            return;
+        };
+        let known = self.channel.take().filter(|c| c.0 == chat.epoch);
+        let mut last = chat.last;
+        // Another run of the channel: what was missed stays missed.
+        if let Some((_, after)) = known {
+            last = last.max(after);
+            for m in chat.messages.into_iter().filter(|m| m.id > after) {
+                q.push_global(m);
+            }
+        }
+        self.channel = Some((chat.epoch, last));
     }
 
     /// Queues the received messages of one page; `false` when the page did not
@@ -445,6 +773,132 @@ impl Worker {
         }
     }
 
+    /// Stores the announcements the game has shown.
+    fn save_shown(&self) {
+        let (new, now) = {
+            let q = self.shared.queue();
+            (q.shown.clone(), q.notices.time(Instant::now()))
+        };
+        let (false, Some(now)) = (new.is_empty(), now) else {
+            return;
+        };
+        let _file = CURSORS.lock().unwrap_or_else(|e| e.into_inner());
+        let file = notices_file(&self.file);
+        let mut all = announcements(&file);
+        let ours = all.entry(self.shared.account_id.clone()).or_default();
+        ours.extend(new.iter().copied());
+        for ids in all.values_mut() {
+            ids.retain(|_, until| *until > now / 1000);
+        }
+        let bytes = serde_json::to_vec(&all).expect("serializable");
+        // A failed write is tried again on the next tick.
+        if crate::state::write_atomic(&file, &bytes).is_ok() {
+            self.shared.queue().shown.retain(|s| !new.contains(s));
+        }
+    }
+
+    /// Tries one queued request once, after `fails` tries without an answer. Every
+    /// try is the same request, so the service can never take it twice.
+    fn attempt(&self, path: &str, body: &Value, until: Instant, fails: u32) -> Tried {
+        match self.post(&LEAGUE.route(path), body) {
+            Err(e) if e.code == ErrorCode::NotSignedIn => {
+                self.shared.queue().end();
+                Tried::Ended
+            }
+            Ok(r) if r.status == 200 => Tried::Done(r.body),
+            // A first 429 is final. After an unanswered try the message may already
+            // be stored, so a 429 then says nothing about it: try again.
+            Ok(r) if r.status < 500 && !(r.status == 429 && fails > 0) => {
+                Tried::Refused(error_code(&r.body), r.retry_after)
+            }
+            unanswered => {
+                let after = unanswered.ok().and_then(|r| r.retry_after);
+                let wait = Duration::from_secs(backoff(fails, 2, after));
+                if Instant::now() + wait < until {
+                    Tried::Again(wait)
+                } else {
+                    Tried::Unanswered
+                }
+            }
+        }
+    }
+
+    /// The oldest version 2 request, as [`Self::send`] does a whisper.
+    fn ask(&mut self) -> Duration {
+        let (ask, until) = {
+            let q = self.shared.queue();
+            match q.asks.front() {
+                Some(a) if q.news.len() < MAX_LINES => a.clone(),
+                _ => return Duration::ZERO,
+            }
+        };
+        let (path, body) = match &ask {
+            Ask::Global { id, mode, text } => (
+                "market/global",
+                json!({ "op": "send", "request_id": id, "mode": mode, "text": text }),
+            ),
+            Ask::SetGlobal(on) => ("market/global", json!({ "op": "set", "on": on })),
+            Ask::Block { name, blocked } => (
+                "market/block",
+                json!({ "username": name, "blocked": blocked }),
+            ),
+        };
+        let answer = match self.attempt(path, &body, until, self.ask_fails) {
+            Tried::Ended => return Duration::ZERO,
+            Tried::Again(wait) => {
+                self.ask_fails += 1;
+                return wait;
+            }
+            Tried::Done(body) => Ok(body),
+            Tried::Refused(code, after) => Err(declined(&ask, &code, after)),
+            Tried::Unanswered => Err(match &ask {
+                Ask::Global { .. } => {
+                    "Global chat is not available right now. Your message may not have arrived."
+                        .into()
+                }
+                _ => "The League service did not answer. Try again in a moment.".into(),
+            }),
+        };
+        self.ask_fails = 0;
+        let mut q = self.shared.queue();
+        if q.asks.pop_front().is_none() {
+            return Duration::ZERO;
+        }
+        match (answer, ask) {
+            (Err(note), _) => q.note(&note),
+            (Ok(body), Ask::Global { .. }) => {
+                #[derive(Deserialize)]
+                struct Sent {
+                    message: GlobalMessage,
+                }
+                // The player's own line comes from here: a sync never has it.
+                match serde_json::from_slice::<Sent>(&body) {
+                    Ok(s) => q.push_global(s.message),
+                    Err(_) => q.note("Your message was sent."),
+                }
+            }
+            (Ok(_), Ask::SetGlobal(true)) => q.note("Global chat is on."),
+            (Ok(_), Ask::SetGlobal(false)) => {
+                q.note("Global chat is off. Type /global on to turn it on again.");
+            }
+            (
+                Ok(_),
+                Ask::Block {
+                    name,
+                    blocked: true,
+                },
+            ) => {
+                let theirs = |m: &Value| m["name"].as_str().unwrap().eq_ignore_ascii_case(&name);
+                q.global.retain(|m| !theirs(m));
+                q.note(&format!(
+                    "You blocked {name}. You no longer see their messages."
+                ));
+            }
+            (Ok(_), Ask::Block { name, .. }) => q.note(&format!("You unblocked {name}.")),
+        }
+        Duration::ZERO
+    }
+
     /// Sends the oldest queued whisper once; returns how long to wait before the
     /// next try. A retry carries the same id, so it can never arrive twice.
     fn send(&mut self) -> Duration {
@@ -461,39 +915,28 @@ impl Worker {
             }
         };
         let text = body["text"].as_str().unwrap_or_default();
-        let line = match self.post(&LEAGUE.route("market/send"), &body) {
-            Err(e) if e.code == ErrorCode::NotSignedIn => {
-                self.shared.queue().end();
-                return Duration::ZERO;
+        let line = match self.attempt("market/send", &body, until, self.send_fails) {
+            Tried::Ended => return Duration::ZERO,
+            Tried::Again(wait) => {
+                self.send_fails += 1;
+                return wait;
             }
-            Ok(r) if r.status == 200 => {
+            Tried::Done(reply) => {
                 #[derive(Deserialize)]
                 struct Sent {
                     message: Message,
                 }
                 // The name as its owner writes it.
-                let name = serde_json::from_slice::<Sent>(&r.body)
+                let name = serde_json::from_slice::<Sent>(&reply)
                     .map(|s| s.message.with)
                     .ok()
                     .filter(|n| username(n));
                 Ok(name.unwrap_or(to))
             }
-            // A first 429 is final. After an unanswered try the whisper may already
-            // be stored, so a 429 then says nothing about it: try again.
-            Ok(r) if r.status < 500 && !(r.status == 429 && self.send_fails > 0) => {
-                Err(refusal(&error_code(&r.body), &to, r.retry_after))
-            }
-            unanswered => {
-                let after = unanswered.ok().and_then(|r| r.retry_after);
-                let wait = Duration::from_secs(backoff(self.send_fails, 2, after));
-                if Instant::now() + wait < until {
-                    self.send_fails += 1;
-                    return wait;
-                }
-                Err(format!(
-                    "Whispers are not available right now. Your whisper to {to} may not have arrived."
-                ))
-            }
+            Tried::Refused(code, after) => Err(refusal(&code, &to, after)),
+            Tried::Unanswered => Err(format!(
+                "Whispers are not available right now. Your whisper to {to} may not have arrived."
+            )),
         };
         self.send_fails = 0;
         let mut q = self.shared.queue();
@@ -507,7 +950,8 @@ impl Worker {
     }
 
     fn run(mut self) {
-        let (mut next_sync, mut next_send) = (Instant::now(), Instant::now());
+        let mut next_sync = Instant::now();
+        let (mut next_send, mut next_ask) = (next_sync, next_sync);
         loop {
             {
                 let (mut q, _) = self
@@ -524,11 +968,15 @@ impl Worker {
                 }
             }
             self.save();
+            self.save_shown();
             if self.shared.stop.load(Ordering::SeqCst) {
                 return;
             }
             if Instant::now() >= next_send && !self.shared.queue().sends.is_empty() {
                 next_send = Instant::now() + self.send();
+            }
+            if Instant::now() >= next_ask && !self.shared.queue().asks.is_empty() {
+                next_ask = Instant::now() + self.ask();
             }
             if Instant::now() >= next_sync {
                 next_sync = Instant::now()
@@ -672,6 +1120,7 @@ pub(crate) mod tests {
             messages,
             more: false,
             next_in: 5,
+            global: None,
         }
     }
 
@@ -706,7 +1155,11 @@ pub(crate) mod tests {
         };
         assert_eq!(
             request(br#"{"op":"poll","version":1,"ack":0}"#),
-            Some(Request::Poll { version: 1, ack: 0 })
+            Some(Request::Poll {
+                version: 1,
+                ack: 0,
+                mode: None
+            })
         );
         // Ordinary JSON escapes are read: quotes and backslashes are text.
         let Some(Request::Send { text, .. }) = request(send("Bob", r#"a "b" \ é"#).as_bytes())
@@ -1007,6 +1460,461 @@ pub(crate) mod tests {
         r.worker.send();
         let q = r.worker.shared.queue();
         assert_eq!((q.lines.len(), q.sends.len()), (MAX_LINES, 0));
+    }
+
+    const GLOBAL: &str = "/v1/projects/pd2r/market/global";
+    const BLOCK: &str = "/v1/projects/pd2r/market/block";
+    const EPOCH: &str = "00112233445566778899aabbccddeeff";
+
+    fn said(id: u64, text: &str) -> Value {
+        json!({"id": id, "name": "Marrow", "mode": "hardcore", "title": "first_light",
+            "badge": null, "text": text, "sent": NOW})
+    }
+
+    /// A sync answer with no whispers and this global part.
+    fn with_global(global: &Value) -> String {
+        json!({"store": STORE, "last": 0, "messages": [], "more": false, "next_in": 5,
+            "global": global})
+        .to_string()
+    }
+
+    fn global(epoch: &str, last: u64, messages: &[Value]) -> Value {
+        json!({"epoch": epoch, "last": last, "on": true, "now_ms": NOW * 1000,
+            "messages": messages, "notices": [], "countdowns": []})
+    }
+
+    fn texts(lines: &[Value]) -> Vec<&str> {
+        lines.iter().map(|l| l["text"].as_str().unwrap()).collect()
+    }
+
+    impl Rig {
+        fn poll2(&self, ack: u64) -> Vec<Value> {
+            let got = self.ask(json!({"op": "poll", "version": 2, "ack": ack, "mode": "softcore"}));
+            got["lines"].as_array().expect("lines").clone()
+        }
+        fn sync_global(&mut self, global: &Value) -> Value {
+            self.force(SYNC, 200, &with_global(global));
+            self.worker.sync();
+            self.w.mock.hits(SYNC).pop().unwrap().body["global"].take()
+        }
+        fn say(&self, id: &str) -> Value {
+            self.ask(
+                json!({"op": "global", "version": 2, "id": id, "mode": "softcore", "text": "hi"}),
+            )
+        }
+    }
+
+    #[test]
+    fn version_two_is_as_strict_and_leaves_version_one_alone() {
+        let ok = [
+            json!({"op": "poll", "version": 2, "ack": 0, "mode": "hardcore"}),
+            json!({"op": "send", "version": 2, "id": ID, "to": "Bob", "text": "x"}),
+            json!({"op": "global", "version": 2, "id": ID, "mode": "softcore", "text": "x"}),
+            json!({"op": "set_global", "version": 2, "on": false}),
+            json!({"op": "block", "version": 2, "name": "Bob", "blocked": true}),
+            json!({"op": "countdown", "version": 2}),
+        ];
+        for good in &ok {
+            assert!(request(good.to_string().as_bytes()).is_some(), "{good}");
+            for (key, value) in [
+                ("x", json!(1)),
+                ("version", json!(3)),
+                ("version", json!(null)),
+            ] {
+                let mut bad = good.clone();
+                bad[key] = value;
+                assert_eq!(request(bad.to_string().as_bytes()), None, "{bad}");
+            }
+            // Only a send is the same in both versions.
+            let mut old = good.clone();
+            old["version"] = json!(1);
+            let read = request(old.to_string().as_bytes()).is_some();
+            assert_eq!(read, good["op"] == "send", "{old}");
+        }
+        for (i, key, value) in [
+            (0, "mode", json!("casual")),
+            (0, "mode", json!(null)),
+            (2, "id", json!("short")),
+            (2, "text", json!("")),
+            (2, "mode", json!(null)),
+            (3, "on", json!(1)),
+            (4, "name", json!("1Bob")),
+        ] {
+            let mut bad = ok[i].clone();
+            bad[key] = value;
+            assert_eq!(request(bad.to_string().as_bytes()), None, "{bad}");
+        }
+        let null = br#"{"op":"poll","version":1,"ack":0,"mode":null}"#;
+        assert_eq!(request(null), None);
+    }
+
+    /// The channel starts where it is now, goes on from there, and starts anew
+    /// with another run of the service. A version 1 game takes no part.
+    #[test]
+    fn global_chat_follows_one_run_of_the_channel() {
+        let mut r = rig();
+        r.poll(0);
+        assert!(r.sync_global(&global(EPOCH, 40, &[])).is_null());
+        r.poll2(0);
+        let asked = r.sync_global(&global(EPOCH, 40, &[]));
+        assert_eq!(
+            asked,
+            json!({"mode": "softcore", "epoch": null, "after": null})
+        );
+        // 40 again must not show twice.
+        let asked = r.sync_global(&global(
+            EPOCH,
+            42,
+            &[said(40, "old"), said(41, "a"), said(42, "b")],
+        ));
+        assert_eq!(
+            asked,
+            json!({"mode": "softcore", "epoch": EPOCH, "after": 40})
+        );
+        let line = |seq, text: &str| {
+            json!({"seq": seq, "kind": "global", "name": "Marrow", "mode": "hardcore",
+                "title": "first_light", "text": text})
+        };
+        assert_eq!(r.poll2(0), [line(1, "a"), line(2, "b")]);
+        assert_eq!(r.poll2(1), [line(2, "b")], "again until acknowledged");
+        assert!(r.poll(0).is_empty(), "never to version 1");
+        // A restarted service numbers from the start.
+        let other = "f".repeat(32);
+        r.sync_global(&global(&other, 3, &[said(3, "replayed")]));
+        let asked = r.sync_global(&global(&other, 4, &[said(4, "c")]));
+        assert_eq!(asked["after"], 3);
+        assert_eq!(texts(&r.poll2(2)), ["c"]);
+        // A part this launcher cannot read costs nothing else.
+        r.force(
+            SYNC,
+            200,
+            &SYNCED.replace("\"more\"", "\"global\":{\"epoch\":7},\"more\""),
+        );
+        r.worker.cursor = Some(Cursor {
+            store: STORE.into(),
+            last: 7,
+        });
+        r.worker.sync();
+        assert_eq!(texts(&r.poll(0)), ["Sure, join my game."]);
+    }
+
+    /// More global chat than fits, with long text: the whispers and the notice
+    /// are all in the first reply, and only the oldest global lines are gone.
+    #[test]
+    fn a_global_flood_never_holds_up_a_whisper_or_a_notice() {
+        let mut r = rig();
+        r.poll2(0);
+        r.sync_global(&global(EPOCH, 0, &[]));
+        let flood: Vec<_> = (1..=50)
+            .map(|i| said(i, &format!("{i:02}{}", "\"".repeat(900))))
+            .collect();
+        let mut part = global(EPOCH, 50, &flood);
+        part["notices"] = json!([{"id": 1, "rev": 1, "kind": "announcement", "priority": "info",
+            "text": "Patch today.", "starts": NOW, "until": NOW + 600}]);
+        r.sync_global(&part);
+        let whispers = (1..=MAX_LINES as u64).map(|i| message(i, "w")).collect();
+        assert!(r.worker.take(page(STORE, whispers), NOW));
+        let (mut ack, mut heard) = (0, vec![]);
+        for reply in 0.. {
+            let lines = r.poll2(ack);
+            let Some(last) = lines.last() else { break };
+            let seqs: Vec<_> = lines.iter().map(|l| l["seq"].as_u64().unwrap()).collect();
+            assert!(seqs.is_sorted_by(|a, b| a < b) && seqs[0] > ack);
+            ack = last["seq"].as_u64().unwrap();
+            let count = |kind| lines.iter().filter(|l| l["kind"] == kind).count();
+            let want = if reply == 0 { (MAX_LINES, 1) } else { (0, 0) };
+            assert_eq!((count("from"), count("notice")), want, "reply {reply}");
+            let global = lines.iter().filter(|l| l["kind"] == "global");
+            heard.extend(global.map(|l| l["text"].as_str().unwrap()[..2].to_owned()));
+        }
+        let newest: Vec<_> = (19..=50).map(|i| i.to_string()).collect();
+        assert_eq!(heard, newest);
+    }
+
+    #[test]
+    fn an_announcement_is_not_shown_again_by_the_next_launch() {
+        let mut r = rig();
+        let news = |id: u64, now: u64| {
+            let mut g = global(EPOCH, 0, &[]);
+            g["now_ms"] = json!(now * 1000);
+            g["notices"] = json!([{"id": id, "rev": 1, "kind": "announcement", "priority": "urgent",
+                "text": format!("News {id}"), "starts": NOW, "until": NOW + 600}]);
+            g
+        };
+        r.poll2(0);
+        r.sync_global(&news(1, NOW));
+        let line = json!({"seq": 1, "kind": "notice", "priority": "urgent", "text": "News 1",
+            "banner": true});
+        assert_eq!(r.poll2(0), [line]);
+        // Not on screen when the game closed: the next launch shows it.
+        r.worker.save_shown();
+        r.worker = worker(&r.w, &r.account);
+        r.poll2(0);
+        r.sync_global(&news(1, NOW));
+        assert_eq!(texts(&r.poll2(0)), ["News 1"]);
+        r.poll2(1);
+        r.worker.save_shown();
+        r.worker = worker(&r.w, &r.account);
+        r.poll2(0);
+        // An outage and a reconnect change nothing either.
+        r.force(SYNC, 503, r#"{"error":"busy"}"#);
+        r.worker.sync();
+        r.sync_global(&news(1, NOW + 5));
+        assert!(r.poll2(0).is_empty());
+        // Another one shows, and the ended one is forgotten.
+        let mut later = news(2, NOW + 600);
+        later["notices"][0]["until"] = json!(NOW + 900);
+        r.sync_global(&later);
+        assert_eq!(texts(&r.poll2(0)), ["News 2"]);
+        r.poll2(1);
+        r.worker.save_shown();
+        let file = announcements(&notices_file(&r.worker.file));
+        assert_eq!(file["a"], BTreeMap::from([(2, NOW + 900)]));
+        // A service started afresh may use the id again once that one has ended.
+        r.worker = worker(&r.w, &r.account);
+        r.poll2(0);
+        let mut reused = news(2, NOW + 901);
+        reused["notices"][0]["until"] = json!(NOW + 1500);
+        r.sync_global(&reused);
+        assert_eq!(texts(&r.poll2(0)), ["News 2"]);
+        assert!(!r.worker.file.exists() || cursors(&r.worker.file).contains_key("a"));
+    }
+
+    #[test]
+    fn countdowns_reach_the_game_and_its_command() {
+        let mut r = rig();
+        let list = |r: &Rig, ack: u64| {
+            assert_eq!(
+                r.ask(json!({"op": "countdown", "version": 2})),
+                json!({"ok": true})
+            );
+            r.poll2(ack)
+        };
+        assert_eq!(
+            texts(&list(&r, 0)),
+            ["Countdowns are not available right now. Try again in a moment."]
+        );
+        r.sync_global(&global(EPOCH, 0, &[]));
+        assert_eq!(texts(&list(&r, 1)), ["No countdown is running."]);
+        let mut g = global(EPOCH, 0, &[]);
+        let one = |id: u64, label: &str, ends: u64| {
+            json!({"id": id, "rev": 1, "priority": "info", "label": label, "ends": NOW + ends,
+                "reminders": [], "done": null})
+        };
+        g["countdowns"] = json!([one(1, "Season end", 90_100), one(2, "Race", 3700)]);
+        r.sync_global(&g);
+        let first = r.poll2(2);
+        assert_eq!(first[0]["kind"], "notice");
+        assert_eq!(first[0]["banner"], false);
+        let ack = first[1]["seq"].as_u64().unwrap();
+        let lines = list(&r, ack);
+        assert_eq!(
+            texts(&lines),
+            ["Race in 1 hour 1 minute", "Season end in 1 day 1 hour"]
+        );
+        assert!(lines.iter().all(|l| l["kind"] == "note"));
+    }
+
+    #[test]
+    fn global_requests_go_out_once_and_are_answered() {
+        let mut r = rig();
+        assert_eq!(r.say(ID), json!({"ok": true}));
+        assert_eq!(r.say(ID), json!({"ok": true}), "the same one again");
+        r.force(GLOBAL, 503, r#"{"error":"busy"}"#);
+        assert_eq!(r.worker.ask(), Duration::from_secs(2));
+        // A whisper does not wait for it.
+        r.whisper("BBBBBBBBBBBBBBBB", "x");
+        r.force(SEND, 200, SENT);
+        r.worker.send();
+        assert_eq!(texts(&r.poll2(0)), ["x"]);
+        r.force(GLOBAL, 200, &json!({"message": said(9, "hi")}).to_string());
+        assert_eq!(r.worker.ask(), Duration::ZERO);
+        let hits = r.w.mock.hits(GLOBAL);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].body, hits[1].body);
+        assert_eq!(
+            hits[0].body,
+            json!({"op": "send", "request_id": ID, "mode": "softcore", "text": "hi"})
+        );
+        let own = r.poll2(1);
+        assert_eq!(
+            (&own[0]["kind"], &own[0]["name"]),
+            (&json!("global"), &json!("Marrow"))
+        );
+
+        r.ask(json!({"op": "set_global", "version": 2, "on": false}));
+        r.force(GLOBAL, 200, r#"{"on":false}"#);
+        r.worker.ask();
+        assert_eq!(
+            r.w.mock.hits(GLOBAL)[2].body,
+            json!({"op": "set", "on": false})
+        );
+        for blocked in [true, false] {
+            r.ask(json!({"op": "block", "version": 2, "name": "Marrow", "blocked": blocked}));
+            let body = json!({"username": "Marrow", "blocked": blocked});
+            r.force(BLOCK, 200, &body.to_string());
+            r.worker.ask();
+            assert_eq!(r.w.mock.hits(BLOCK).pop().unwrap().body, body);
+        }
+        let lines = r.poll2(2);
+        assert!(lines.iter().all(|l| l["kind"] == "note"));
+        assert_eq!(
+            texts(&lines),
+            [
+                "Global chat is off. Type /global on to turn it on again.",
+                "You blocked Marrow. You no longer see their messages.",
+                "You unblocked Marrow."
+            ]
+        );
+        for i in 0..MAX_SENDS {
+            assert_eq!(r.say(&format!("{ID}{i}")), json!({"ok": true}));
+        }
+        assert_eq!(r.say("anotherRequestId"), json!({"error": "busy"}));
+        assert_eq!(r.whisper("anotherRequestId", "x"), json!({"ok": true}));
+    }
+
+    #[test]
+    fn a_block_drops_what_that_player_said_and_the_game_has_not_read() {
+        let mut r = rig();
+        r.poll2(0);
+        r.sync_global(&global(EPOCH, 0, &[]));
+        let mut other = said(2, "b");
+        other["name"] = json!("Tamsin");
+        r.sync_global(&global(EPOCH, 2, &[said(1, "a"), other]));
+        // Names ignore case.
+        r.ask(json!({"op": "block", "version": 2, "name": "marrow", "blocked": true}));
+        r.force(BLOCK, 200, r#"{"username":"Marrow","blocked":true}"#);
+        r.worker.ask();
+        let lines = r.poll2(0);
+        assert!(texts(&lines)[0].starts_with("You blocked marrow."));
+        assert_eq!(texts(&lines)[1..], ["b"]);
+    }
+
+    #[test]
+    fn each_refusal_of_global_chat_is_one_plain_line() {
+        let mut r = rig();
+        for (i, (status, code, after, want)) in [
+            (
+                403,
+                "muted",
+                Some(600),
+                "You are muted in global chat for another 10 minutes.",
+            ),
+            (403, "muted", None, "You are muted in global chat."),
+            (
+                403,
+                "username_required",
+                None,
+                "Choose a PD2R username on the website",
+            ),
+            (
+                403,
+                "not_enrolled",
+                None,
+                "Your account is not in this League season",
+            ),
+            (
+                403,
+                "suspended",
+                None,
+                "Your account is suspended from chat.",
+            ),
+            (409, "season_ended", None, "This League season has ended."),
+            (
+                429,
+                "rate_limited",
+                Some(9),
+                "Too many chat requests. Try again in 9 seconds.",
+            ),
+            (400, "invalid_text", None, "That message cannot be sent."),
+            (
+                404,
+                "not_found",
+                None,
+                "Global chat is not available right now.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            r.say(&format!("{ID}{i}"));
+            let answer = Answer {
+                retry_after: after,
+                ..Answer::new(status, json!({ "error": code }).to_string())
+            };
+            r.w.force(&format!("POST {GLOBAL}"), answer);
+            assert_eq!(r.worker.ask(), Duration::ZERO, "{code}");
+            let lines = r.poll2(i as u64);
+            assert_eq!(
+                (lines.len(), &lines[0]["kind"]),
+                (1, &json!("note")),
+                "{code}"
+            );
+            assert!(texts(&lines)[0].starts_with(want), "{lines:?}");
+        }
+        r.ask(json!({"op": "block", "version": 2, "name": "Nobody", "blocked": true}));
+        r.force(BLOCK, 404, r#"{"error":"unknown_recipient"}"#);
+        r.worker.ask();
+        assert!(texts(&r.poll2(9))[0].starts_with("No player has the PD2R username Nobody."));
+        // Out of time.
+        r.say("BBBBBBBBBBBBBBBB");
+        r.worker.shared.queue().asks[0].1 = Instant::now();
+        r.force(GLOBAL, 503, r#"{"error":"unavailable"}"#);
+        r.worker.ask();
+        assert!(texts(&r.poll2(10))[0].ends_with("Your message may not have arrived."));
+    }
+
+    /// A service that does not know global chat: whispers go on at once.
+    #[test]
+    fn a_service_that_refuses_global_chat_still_syncs_whispers() {
+        let mut r = rig();
+        r.poll2(0);
+        r.worker.cursor = Some(Cursor {
+            store: STORE.into(),
+            last: 7,
+        });
+        r.force(SYNC, 400, r#"{"error":"invalid_request"}"#);
+        r.force(SYNC, 200, SYNCED);
+        assert!(r.worker.sync() < Duration::from_secs(7), "no back-off");
+        assert_eq!(texts(&r.poll2(0)), ["Sure, join my game."]);
+        r.force(SYNC, 200, SYNCED);
+        r.worker.sync();
+        let with: Vec<_> =
+            r.w.mock
+                .hits(SYNC)
+                .iter()
+                .map(|h| h.body.get("global").is_some())
+                .collect();
+        assert_eq!(with, [true, false, false], "not asked again in this launch");
+    }
+
+    #[test]
+    fn a_sign_out_ends_global_chat_and_countdowns() {
+        let mut r = rig();
+        r.poll2(0);
+        r.sync_global(&global(EPOCH, 0, &[]));
+        let mut g = global(EPOCH, 1, &[said(1, "a")]);
+        g["countdowns"] = json!([{"id": 1, "rev": 1, "priority": "info", "label": "Reset",
+            "ends": NOW + 700, "reminders": [], "done": null}]);
+        r.sync_global(&g);
+        r.say(ID);
+        r.account.sign_out().unwrap();
+        for ask in [
+            json!({"op": "poll", "version": 2, "ack": 0, "mode": "softcore"}),
+            json!({"op": "countdown", "version": 2}),
+            json!({"op": "set_global", "version": 2, "on": true}),
+        ] {
+            assert_eq!(r.ask(ask), json!({"error": "signed_out"}));
+        }
+        // An answer that comes in late is dropped too.
+        r.worker
+            .hear(Mode::Softcore, &g, Instant::now(), Instant::now());
+        r.worker.ask();
+        let q = r.worker.shared.queue();
+        assert!(q.news.is_empty() && q.global.is_empty() && q.asks.is_empty());
+        assert!(q.notices.time(Instant::now()).is_none());
+        drop(q);
+        assert!(r.w.mock.hits(GLOBAL).is_empty());
     }
 
     #[test]
