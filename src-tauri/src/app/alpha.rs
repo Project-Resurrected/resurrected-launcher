@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Runtime, State};
 
-use super::game::Tracked;
+use super::game::{AfterExit, Tracked};
 use super::operations::{locked, Launcher, PROGRESS_EVENT};
 use super::winapi::ProcessHandle;
 use crate::account::companion::Companion;
@@ -518,24 +518,29 @@ impl Launcher {
 }
 
 /// What the exit watch runs for an Alpha game: always stops its departure
-/// watcher; puts back held global extensions (`restore`), then settles and uploads
+/// watcher; puts back held global extensions (`restore`), then settles and queues
 /// only once the game is known gone (`exited`). A failed watch can't tell, so the
-/// background loop does both once nothing runs.
+/// background loop does both once nothing runs. The upload it returns runs once the
+/// game counts as closed (#419): a Play meanwhile waits for it on the sync lock,
+/// and pulls only with an empty outbox.
 fn after_alpha_exit(
     sync: Arc<AlphaSync>,
     account: Arc<Account>,
     alive: Arc<AtomicBool>,
     restore: Box<dyn FnOnce() + Send>,
-) -> Box<dyn FnOnce(bool) + Send> {
+) -> AfterExit {
     Box::new(move |exited| {
         alive.store(false, Ordering::SeqCst);
-        if exited {
-            restore();
-            // Process exit is the final departure: settle, queue, upload.
-            let _ = sync.capture(None);
+        if !exited {
+            return None;
+        }
+        restore();
+        // Process exit is the final departure: settle, queue, upload.
+        let _ = sync.capture(None);
+        Some(Box::new(move || {
             sync.flush(&account);
             sync.refresh_access(&account);
-        }
+        }))
     })
 }
 
