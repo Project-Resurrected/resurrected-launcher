@@ -1,6 +1,6 @@
 # Alpha League profile
 
-Status: native interface implemented ([#326](https://github.com/synpoox/resurrected-launcher/issues/326), `src-tauri/src/alpha/`); Play integration is [#328](https://github.com/synpoox/resurrected-launcher/issues/328) and [#329](https://github.com/synpoox/resurrected-launcher/issues/329). Game build stamp, sync and launch: [alpha-sync.md](alpha-sync.md). Decision: [ADR 0005](../adr/0005-alpha-league-loads-only-release-extensions.md).
+Status: native interface implemented ([#326](https://github.com/Project-Resurrected/resurrected-launcher/issues/326), `src-tauri/src/alpha/`); Play integration is [#328](https://github.com/Project-Resurrected/resurrected-launcher/issues/328) and [#329](https://github.com/Project-Resurrected/resurrected-launcher/issues/329). Game build stamp, sync and launch: [alpha-sync.md](alpha-sync.md). Decision: [ADR 0005](../adr/0005-alpha-league-loads-only-release-extensions.md).
 
 Alpha League runs from its own mod folder, `mods/PD2RLeague`, on the same D2R installation as Standard's `mods/PD2Resurrected`. Nothing here adds a second installation, reads or writes anything outside the game folder, or starts a process; the loader's global configuration is edited only to remove Alpha's own trust entry ([below](#alpha-trust-entry)), and global plugins and patches move only to be [held for an Alpha game](#global-extensions-held-for-alpha). Every check fails closed: a file or setting that is missing where required, unreadable, malformed or ambiguous refuses Alpha. Standard's readiness and Play are unchanged. PD2R's names used here and by [sync](alpha-sync.md) (product ids, folders, `modinfo.json` bytes, file names, service project) are one record, `alpha::LEAGUE` (`src-tauri/src/alpha/league.rs`, with the UI's part in `src/league.json`).
 
@@ -35,7 +35,7 @@ Alpha is the Standard release's build under a separate product: the same `displa
 
 ## Alpha trust entry
 
-D2RLoader 1.4.0-beta offers Allow, which approves the current set of a mod's plugins and patches, and Always allow this mod, which adds the mod to the global `trusted_mods` and skips every later check. Alpha needs the check at each start, so an authorized Alpha Play removes that entry instead of refusing ([#347](https://github.com/synpoox/resurrected-launcher/issues/347), the one exception in [ADR 0005](../adr/0005-alpha-league-loads-only-release-extensions.md)). The player then sees one ordinary Allow prompt per changed set of release plugins and patches, and an unchanged set starts without a prompt.
+D2RLoader 1.4.0-beta offers Allow, which approves the current set of a mod's plugins and patches, and Always allow this mod, which adds the mod to the global `trusted_mods` and skips every later check. Alpha needs the check at each start, so an authorized Alpha Play removes that entry instead of refusing ([#347](https://github.com/Project-Resurrected/resurrected-launcher/issues/347), the one exception in [ADR 0005](../adr/0005-alpha-league-loads-only-release-extensions.md)). The player then sees one ordinary Allow prompt per changed set of release plugins and patches, and an unchanged set starts without a prompt.
 
 - Only `play_alpha`, after sign-in, access, readiness, the game build, every preflight check other than this entry, the pull, the operation lock and a check that no game runs. Standard, inspection and preflight write nothing.
 - Only entries equal to `PD2RLeague` ignoring letter case. A wildcard, a name differing in trailing dots or spaces, a duplicate or case-variant key, or any other failed check refuses Alpha and writes nothing; no entry to remove writes nothing.
@@ -46,7 +46,7 @@ D2RLoader 1.4.0-beta offers Allow, which approves the current set of a mod's plu
 
 ## Global extensions held for Alpha
 
-Global plugins and patches load with every mod, so an authorized Alpha Play sets them aside for the game and puts them back afterwards ([#353](https://github.com/synpoox/resurrected-launcher/issues/353), ADR 0005), in `alpha::held`.
+Global plugins and patches load with every mod, so an authorized Alpha Play sets them aside for the game and puts them back afterwards ([#353](https://github.com/Project-Resurrected/resurrected-launcher/issues/353), ADR 0005), in `alpha::held`.
 
 - **Hold**: in `play_alpha`, under the operation lock, after the running check and before the trust entry is removed. A leftover journal is put back first; any refusal there refuses Alpha. Every `*.dll` directly in `<game>/d2rloader/plugins` and `*.json` directly in `<game>/d2rloader/patches` (extension ignoring case) is hashed, the journal `<game>/d2rloader/pd2r-league-held/held.json` (name, kind, size, SHA-256) is written and synced, and then each file moves to `pd2r-league-held/plugins` or `pd2r-league-held/patches`. Then none may be left, or everything goes back and Alpha refuses.
 - **Moves** are renames (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` or `MOVEFILE_COPY_ALLOWED`): never a copy, never across drives, never over an existing file.
@@ -57,14 +57,14 @@ Global plugins and patches load with every mod, so an authorized Alpha Play sets
 
 ## Startup rewrites of managed configuration
 
-Two managed files change when the game starts, without any player edit, so a second Play would otherwise fail ([#346](https://github.com/synpoox/resurrected-launcher/issues/346)). Preflight undoes each rewrite exactly and accepts the file only when the result has the release's size and SHA-256; it writes nothing and every other managed file must still have the release's bytes.
+Two managed files change when the game starts, without any player edit, so a second Play would otherwise fail ([#346](https://github.com/Project-Resurrected/resurrected-launcher/issues/346)). Preflight undoes each rewrite exactly and accepts the file only when the result has the release's size and SHA-256; it writes nothing and every other managed file must still have the release's bytes.
 
 - `d2rloader/config/d2rloader.toml`: D2RLoader 1.4.0-beta adds commented defaults, blank lines and tables holding only comments (such as `[d2rcore.automap]` and `[d2rloader.plugins]`). Without comment lines, blank lines and table headers with no key below them, the file must be the release's, and it must parse to the release's settings apart from those empty tables. Any added, changed or removed setting, a comment after a setting, or a release configuration with comments or blank lines of its own refuses Alpha. The release's text is then held to the allowed keys of check 7.
 - `d2rloader/config/controller-qol-updates.toml`: Controller QOL's first start puts a two-line note on top and moves the trailing per-skill `[aim.*]` sections, with the comment and blank lines above them, into the player's skill profile under `controller-qol-skills/`, keeping the original beside it as `controller-qol-updates.toml.<…>.bak`. A backup with the release's bytes must be present, and the file must be exactly the note followed by that backup up to those sections. The skill profile is the player's and is not checked.
 
 ## Staging from the PD2R release
 
-PD2R's `tools/alpha_stage.py` ([PD2R #3475](https://github.com/synpoox/pd2-resurrected/pull/3475)) stages Alpha locally from a verified Standard release:
+PD2R's `tools/alpha_stage.py` ([PD2R #3475](https://github.com/Project-Resurrected/pd2-resurrected/pull/3475)) stages Alpha locally from a verified Standard release:
 
 - `PD2Resurrected.mpq/` becomes `PD2RLeague.mpq/`, and both `modinfo.json` files are rewritten to `ALPHA_MODINFO`. Every other byte is Standard's (data, plugins, patches, `d2rloader.toml`).
 - A schema-3 manifest: product `pd2r-alpha`, release id `pd2r-alpha-<version>`, Standard's version, date, game builds and `D2RLoader.exe` pin, `d2rloader.toml` `managed`, `required_settings = []`, save folder `PD2RLeague`.

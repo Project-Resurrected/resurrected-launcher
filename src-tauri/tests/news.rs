@@ -233,7 +233,7 @@ fn links_open_by_index_from_the_last_reply_only() {
     assert_eq!(
         rig.opened(),
         [
-            "https://github.com/synpoox/pd2-resurrected/wiki/Backups",
+            "https://github.com/Project-Resurrected/pd2-resurrected/wiki/Backups",
             "https://discord.gg/mGpHT26Xak",
         ]
     );
@@ -340,12 +340,15 @@ fn product_pages_are_bundled_and_only_for_listed_products() {
     let rig = Rig::new();
     rig.invoke("open_product_page", json!({ "product_id": "pd2r" }))
         .unwrap();
-    assert_eq!(rig.opened(), ["https://github.com/synpoox/pd2-resurrected"]);
+    assert_eq!(
+        rig.opened(),
+        ["https://github.com/Project-Resurrected/pd2-resurrected"]
+    );
     assert_eq!(
         product_pages(),
         [(
             "pd2r".to_owned(),
-            "https://github.com/synpoox/pd2-resurrected".to_owned()
+            "https://github.com/Project-Resurrected/pd2-resurrected".to_owned()
         )]
     );
     for product in ["project-forever", "project-09", "unknown"] {

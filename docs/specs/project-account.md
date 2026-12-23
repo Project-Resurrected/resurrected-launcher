@@ -1,6 +1,6 @@
 # Project account sign-in (native)
 
-Issue [#327](https://github.com/synpoox/resurrected-launcher/issues/327), part of [#325](https://github.com/synpoox/resurrected-launcher/issues/325). Code: `src-tauri/src/account/`, commands in `src-tauri/src/app/account.rs`.
+Issue [#327](https://github.com/Project-Resurrected/resurrected-launcher/issues/327), part of [#325](https://github.com/Project-Resurrected/resurrected-launcher/issues/325). Code: `src-tauri/src/account/`, commands in `src-tauri/src/app/account.rs`.
 
 Sign-in is optional. Standard play never asks for it and works with no network. A signed-in **Project account** is one global identity reused by every product on this device; each device holds its own session.
 

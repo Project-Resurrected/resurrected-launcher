@@ -4,7 +4,7 @@ Developer guide for the launcher. For what the launcher does for players, see th
 
 ## Roadmap
 
-Remaining v1 work is tracked in the [launcher v1 map (#41)](https://github.com/synpoox/resurrected-launcher/issues/41) and its open sub-issues.
+Remaining v1 work is tracked in the [launcher v1 map (#41)](https://github.com/Project-Resurrected/resurrected-launcher/issues/41) and its open sub-issues.
 
 ## Tech stack
 
@@ -28,7 +28,7 @@ You don't need D2R for development. The browser UI and the frontend tests use fi
 ## Getting started
 
 ```sh
-git clone https://github.com/synpoox/resurrected-launcher.git
+git clone https://github.com/Project-Resurrected/resurrected-launcher.git
 cd resurrected-launcher
 npm ci
 npm run tauri dev
@@ -103,7 +103,7 @@ docs/                specs, ADRs, release docs, screenshots
 
 ## Workflow
 
-- Work is tracked in [GitHub Issues](https://github.com/synpoox/resurrected-launcher/issues).
+- Work is tracked in [GitHub Issues](https://github.com/Project-Resurrected/resurrected-launcher/issues).
 - Read [AGENTS.md](AGENTS.md) and the [glossary](GLOSSARY.md) first, and use glossary terms in issues and PRs.
 - Flag any change that contradicts an [ADR](docs/adr).
 - PRs must pass CI.
