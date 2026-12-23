@@ -731,6 +731,7 @@ impl Launcher {
                 }
             }
             .ok();
+            let mut upload = None;
             if let Some(t) = &mut tracked {
                 // Stop the optional reads and the companion before advertising
                 // the game as exited.
@@ -739,7 +740,7 @@ impl Launcher {
                 drop(t.whispers.take());
                 // Always run: a failed watch must still stop what the Play started.
                 if let Some(after) = t.after_exit.take() {
-                    after(exited.is_some());
+                    upload = after(exited.is_some());
                 }
             }
             launcher.exit_watches.fetch_sub(1, Ordering::SeqCst);
@@ -766,6 +767,9 @@ impl Launcher {
                 }
             }
             let _ = app.emit(STATE_EVENT, Versioned::new(()));
+            if let Some(upload) = upload {
+                upload();
+            }
         });
     }
 
@@ -919,15 +923,19 @@ impl Launcher {
     }
 }
 
+/// Runs once the watch ends, before the exit is announced (Alpha sync, #329):
+/// `true` once the game is gone, `false` when the watch failed (it may still run).
+/// Local work only. What it returns may wait on the network: it runs after the
+/// exit is announced (#419).
+pub(super) type AfterExit = Box<dyn FnOnce(bool) -> Option<Box<dyn FnOnce() + Send>> + Send>;
+
 /// A Play whose game the exit watcher times against [`STARTUP_WINDOW`].
 pub(super) struct Tracked {
     pub(super) product: ProductId,
     pub(super) started: Instant,
     pub(super) process: Option<ProcessHandle>,
     pub(super) read_ahead: Option<read_ahead::ReadAhead>,
-    /// Runs once the watch ends, before the exit is announced (Alpha sync, #329):
-    /// `true` once the game is gone, `false` when the watch failed (it may still run).
-    pub(super) after_exit: Option<Box<dyn FnOnce(bool) + Send>>,
+    pub(super) after_exit: Option<AfterExit>,
     /// This game's appearance companion (#400), stopped when the watch ends.
     pub(super) companion: Option<Companion>,
     /// This League game's whisper pipe (#405), stopped with it too.

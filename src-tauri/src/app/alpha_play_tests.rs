@@ -235,6 +235,18 @@ impl Rig {
         (snapshot(&self.root.join("mods/PD2Resurrected")), record)
     }
 
+    /// A's progress is uploaded and its receipt stored; the exit upload runs
+    /// after the game counts as closed (#419).
+    fn committed(&self) -> bool {
+        matches!(
+            self.sync.status(Some("a")),
+            crate::alpha::sync::LeagueStatus::Available {
+                sync: crate::alpha::sync::SyncState::Committed { .. },
+                ..
+            }
+        )
+    }
+
     fn launches(&self) -> usize {
         ["softcore", "hardcore"]
             .iter()
@@ -355,16 +367,8 @@ fn alpha_play_spawns_the_isolated_profile_and_syncs_on_departure_and_exit() {
     wait_until("the exit upload", || {
         r.world.server("a", "softcore").len() == 3
     });
-    wait_until("the exit watch", || {
-        r.launcher.exit_watches.load(Ordering::SeqCst) == 0
-    });
-    assert!(matches!(
-        r.sync.status(Some("a")),
-        crate::alpha::sync::LeagueStatus::Available {
-            sync: crate::alpha::sync::SyncState::Committed { .. },
-            ..
-        }
-    ));
+    wait_until("the receipt", || r.committed());
+    assert_eq!(r.launcher.exit_watches.load(Ordering::SeqCst), 0);
     assert_eq!(r.standard(), standard, "Standard untouched");
     assert!(r.world.server("a", "hardcore").len() == 1);
 }
@@ -465,8 +469,7 @@ fn an_account_change_during_the_pull_publishes_and_launches_nothing() {
         r.world.play(&session(1));
         r.host.processes.lock().unwrap().clear();
         wait_until("the first session", || {
-            r.world.server("a", "softcore").len() == 2
-                && r.launcher.exit_watches.load(Ordering::SeqCst) == 0
+            r.world.server("a", "softcore").len() == 2 && r.committed()
         });
         r.host.spawned.lock().unwrap().clear();
 
@@ -512,8 +515,7 @@ impl Rig {
         self.world.play(&session(1));
         self.host.processes.lock().unwrap().clear();
         wait_until("the first session", || {
-            self.world.server("a", "softcore").len() == 2
-                && self.launcher.exit_watches.load(Ordering::SeqCst) == 0
+            self.world.server("a", "softcore").len() == 2 && self.committed()
         });
         self.host.spawned.lock().unwrap().clear();
     }
@@ -527,6 +529,41 @@ impl Rig {
         let app = self.app.handle().clone();
         std::thread::spawn(move || launcher.play_alpha(&app, &account, &sync))
     }
+}
+
+/// #419: the game counts as closed once its last progress is queued, not once it is
+/// uploaded. A Play during that upload waits for it and starts on what it committed.
+#[test]
+fn a_game_counts_as_closed_while_its_progress_still_uploads() {
+    use tauri::Listener;
+    let r = rig();
+    r.play().unwrap();
+    let (announced, state_event) = std::sync::mpsc::channel();
+    r.app.listen_any(crate::app::STATE_EVENT, move |_| {
+        let _ = announced.send(());
+    });
+    r.world.play(&session(1));
+    let (sending, release) = r
+        .world
+        .hold("/v1/projects/pd2r/seasons/s1/softcore/snapshot");
+    r.host.processes.lock().unwrap().clear();
+    sending.recv_timeout(Duration::from_secs(30)).unwrap();
+    state_event.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(r.launcher.exit_watches.load(Ordering::SeqCst), 0);
+    r.launcher.refuse_running_game(&r.root).unwrap();
+    assert_eq!(r.world.server("a", "softcore").len(), 1, "still uploading");
+
+    let launches = r.launches();
+    let play = r.play_in_background();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(r.launches(), launches, "nothing pulled before the upload");
+    release.send(()).unwrap();
+    play.join().unwrap().unwrap();
+    assert_eq!(r.world.server("a", "softcore").len(), 2, "uploaded once");
+    for (name, bytes) in session(1) {
+        assert_eq!(fs::read(r.world.live().join(name)).unwrap(), bytes);
+    }
+    r.end_game();
 }
 
 /// #413: while an upload or pull holds the sync lock, the background pass returns

@@ -1,7 +1,7 @@
 // Alpha League from the PD2R Play button (#328). Choosing a mode is local: it never launches,
 // checks access or prompts. Only Play in Alpha League checks the sign-in and the Alpha role, then
 // hands over to native Alpha play (#329, connected in #330); unconfigured builds answer "unavailable".
-import { useCallback, useEffect, useId, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useApi } from "../api/context";
 import { subscribe } from "../api/subscribe";
 import {
@@ -209,33 +209,30 @@ export const DEFAULT_RETRY_S = 30;
 export const MAX_RETRY_S = 300;
 const retryAfter = (hint: number | null) => Math.min(Math.max(hint ?? DEFAULT_RETRY_S, 1), MAX_RETRY_S);
 
-/** The local Alpha League status (no network), read again on every state event or manual refresh. */
+/**
+ * The local Alpha League status (no network), read again on every state event or manual refresh.
+ * Overlapping reads can finish out of order, so only the latest one's answer is shown (#419).
+ */
 export function useAlphaLeague(enabled: boolean): [AlphaLeagueStatus | null, () => Promise<void>] {
   const api = useApi();
   const [status, setStatus] = useState<AlphaLeagueStatus | null>(null);
-  const load = useCallback(
-    () =>
-      api.getAlphaLeagueStatus().then(
-        (s) => setStatus(s),
-        () => setStatus({ state: "unavailable" }),
-      ),
-    [api],
-  );
+  const statusSeq = useRef(0);
+  const load = useCallback(() => {
+    const seq = ++statusSeq.current;
+    const show = (s: AlphaLeagueStatus) => {
+      if (statusSeq.current === seq) setStatus(s);
+    };
+    return api.getAlphaLeagueStatus().then(show, () => show({ state: "unavailable" }));
+  }, [api]);
   useEffect(() => {
     if (!enabled) return;
-    let live = true;
-    const sync = () =>
-      void api.getAlphaLeagueStatus().then(
-        (s) => live && setStatus(s),
-        () => live && setStatus({ state: "unavailable" }),
-      );
-    sync();
-    const sub = subscribe(api.onStateChanged(sync));
+    void load();
+    const sub = subscribe(api.onStateChanged(() => void load()));
     return () => {
-      live = false;
+      statusSeq.current += 1; // Drops a read still on its way.
       sub.stop();
     };
-  }, [api, enabled]);
+  }, [api, enabled, load]);
   return [enabled ? status : null, load];
 }
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // #328: Standard / Alpha League from PD2R's one Play button, and the optional global Sign in.
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,8 @@ import { createFixtureApi, FIXTURE_LONG_SEASON, FIXTURE_SEASON, type AccountFixt
 import { Shell } from "../shell/Shell";
 import { violations } from "../gate/gate";
 import { ToastProvider } from "../ui/Toast";
+import type { AlphaLeagueStatus } from "../api/types";
+import { useAlphaLeague } from "./AlphaPlay";
 
 let api: FixtureApi | null = null;
 
@@ -444,6 +446,23 @@ describe("who sees Alpha League data", () => {
     sameBoard();
     expect(screen.queryByText(/progress uploaded/)).toBeNull();
     expect(screen.getByText(/Alpha League · sign in to play/)).toBeTruthy();
+  });
+
+  it("an older status read that answers late never replaces the newer one", async () => {
+    const a = createFixtureApi("ready", { tick: 60_000, account: { account: "signed_in" }, signInMs: null });
+    const answers: ((s: AlphaLeagueStatus) => void)[] = [];
+    a.getAlphaLeagueStatus = () => new Promise((resolve) => answers.push(resolve));
+    let changed!: () => void;
+    a.onStateChanged = (h) => ((changed = h), Promise.resolve(() => {}));
+    const { result } = renderHook(() => useAlphaLeague(true), {
+      wrapper: ({ children }) => <ApiContext.Provider value={a}>{children}</ApiContext.Provider>,
+    });
+    act(() => changed());
+    expect(answers).toHaveLength(2);
+    const at = (season: string) => ({ state: "available", season }) as AlphaLeagueStatus;
+    await act(async () => answers[1](at("newer")));
+    await act(async () => answers[0](at("older")));
+    expect(result.current[0]).toEqual(at("newer"));
   });
 
   it("another account's cached progress stays hidden; the board does not", async () => {
