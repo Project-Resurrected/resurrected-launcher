@@ -514,7 +514,7 @@ function leagueStatus({ league, cache, board }: AccountFixture, eligibleNow: boo
     none: { state: "none" },
     pending: { state: "pending", retry_after: null },
     committed: { state: "committed", at: Math.floor(NOW / 1000) - 600 },
-    kept_local: { state: "kept_local" },
+    kept_local: { state: "kept_local", reason: "conflict" },
   };
   if (!league || league === "unavailable") return { state: "unavailable" };
   const nowS = Math.floor(Date.now() / 1000);

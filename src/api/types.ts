@@ -30,6 +30,7 @@ export type {
   AccountStatus,
   AlphaAccess,
   AlphaChallenges,
+  AlphaKeptReason,
   AlphaLeagueStatus,
   AlphaStanding,
   AlphaPublicStandings,

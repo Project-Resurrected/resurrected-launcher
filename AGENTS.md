@@ -18,8 +18,8 @@ Read only the rows you touch. Specs are in `docs/specs/`. Run `cargo` from `src-
 | Area | Files | Spec | Targeted test |
 | --- | --- | --- | --- |
 | Sign-in, appearance, whispers | `src-tauri/src/account/` | `project-account.md` | `T account::` |
-| League save sync | `src-tauri/src/alpha/sync/` | `alpha-sync.md` | `T alpha::sync::` |
-| League profile, Play, update | `src-tauri/src/alpha/`, `src-tauri/src/app/alpha*.rs` | `alpha-profile.md` | `T alpha::tests::` (profile), `T app::alpha::` (Play) |
+| League save sync | `src-tauri/src/alpha/sync/` | `alpha-sync.md` (index: one page per topic; a refused upload: `alpha-sync-refusals.md`) | `T alpha::sync::` |
+| League profile, Play, update | `src-tauri/src/alpha/`, `src-tauri/src/app/alpha*.rs` | `alpha-profile.md`, `alpha-sync-play.md`, `alpha-sync-release-builds.md` | `T alpha::tests::` (profile), `T app::alpha::` (Play) |
 | Catalog, manifest | `src-tauri/src/catalog/` | `release-manifest.md` | `T catalog::` |
 | Install, update, packs | `src-tauri/src/install/` | `release-packs.md`, `release-file-lists.md` | `T install::` |
 | News | `src-tauri/src/catalog/news.rs`, `src-tauri/src/app/news.rs`, `news/` | `news-feed.md` | `T news::` |
@@ -27,7 +27,8 @@ Read only the rows you touch. Specs are in `docs/specs/`. Run `cargo` from `src-
 | Tray, window, Quit | `src-tauri/src/lifecycle/` | `launcher-ui.md` | `T lifecycle::` |
 | UI | `src/` | `launcher-ui.md`, `alpha-play-ui.md` | `npm test -- src/product` (or another folder or file) |
 
-Frontend types and commands meet in `src/ipc.ts` and `src-tauri/src/contract/`.
+Frontend types and commands meet in `src/ipc.ts` and `src-tauri/src/contract/`. After changing a type either side uses, run
+`T ipc_samples` and `npm run typecheck`.
 
 ## Read when needed
 

@@ -14,8 +14,9 @@ import { useAlphaLeague } from "./AlphaPlay";
 
 let api: FixtureApi | null = null;
 
-function mount(account: AccountFixture, key = "ready") {
+function mount(account: AccountFixture, key = "ready", change: (api: FixtureApi) => void = () => {}) {
   api = createFixtureApi(key, { tick: 60_000, account, signInMs: null });
+  change(api);
   const user = userEvent.setup();
   render(
     <ApiContext.Provider value={api}>
@@ -363,6 +364,52 @@ describe("Alpha League Play", () => {
     await choose(user, "Alpha League");
     expect(screen.getByText(/Both are kept/)).toBeTruthy();
     expect(screen.getByText(/your progress is kept on this PC/)).toBeTruthy();
+  });
+
+  it("#425: a refused upload says what happened, and blames a difference only for a conflict", async () => {
+    for (const [reason, text] of [
+      ["access_lost", /didn't have Alpha League access\. It's kept on this PC/],
+      ["rejected", /didn't accept an Alpha save from this PC\. It's kept on this PC/],
+      ["season_closed", /season had ended or was frozen\. It's kept on this PC/],
+      [null, /Some Alpha progress on this PC may not have been uploaded/],
+    ] as const) {
+      const { api, user } = mount({ account: "signed_in", league: "kept_local" }, "ready", (a) => {
+        const status = a.getAlphaLeagueStatus;
+        a.getAlphaLeagueStatus = async () => ({ ...(await status()), sync: { state: "kept_local", reason } }) as AlphaLeagueStatus;
+      });
+      await choose(user, "Alpha League");
+      expect((await screen.findByText(text)).textContent).not.toMatch(/differs|last/);
+      cleanup();
+      api.dispose();
+    }
+  });
+
+  it.each([
+    ["not_eligible", "pending", true],
+    ["unavailable", "pending", true],
+    ["not_eligible", "kept_local", false],
+    ["unavailable", "kept_local", false],
+  ] as const)("#425: refused Play (%s) with %s progress promises an upload only while one waits", async (access, league, uploads) => {
+    const { user } = mount({ account: "signed_in", access, league });
+    await choose(user, "Alpha League");
+    await user.click(await play());
+    const notice = (await screen.findByText(/doesn't have Alpha League access|can't be reached/)).parentElement!;
+    expect(notice.textContent).toMatch(/progress on this PC is kept/);
+    expect(/uploads once you can play again/.test(notice.textContent!)).toBe(uploads);
+  });
+
+  it.each([
+    ["ready", "Play"],
+    ["update", "Update"],
+  ])("#425: a closed season stops %s's %s with its own notice, never the outage or a retry hint", async (scene, name) => {
+    const { api, user } = mount({ account: "signed_in", league: "pending" }, scene);
+    const closed = () => Promise.reject({ code: "alpha_season_closed", message: "frozen" });
+    Object.assign(api, { playAlpha: closed, updateAlpha: closed });
+    await choose(user, "Alpha League");
+    await user.click(await screen.findByRole("button", { name }));
+    const notice = (await screen.findByText(/season has ended or is frozen/)).parentElement;
+    expect(notice?.textContent).toMatch(/progress on this PC is kept\./);
+    expect(document.body.textContent).not.toMatch(/can't be reached|can't be played yet|to try again|to retry/);
   });
 
   it("#361: Loader settings refusals use verified UI steps or concise file steps without suggesting Repair or Clean install", async () => {

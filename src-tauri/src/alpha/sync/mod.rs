@@ -35,7 +35,7 @@ use crate::alpha::LEAGUE;
 use crate::contract::{ErrorCode, LauncherError};
 use crate::state::Redactor;
 use saves::Unsettled;
-use wire::{content_digest, sha256_hex, Files, Mode, Snapshot, EMPTY_DIGEST};
+use wire::{content_digest, sha256_hex, Files, Mode, Refused, Snapshot, EMPTY_DIGEST};
 
 /// The Alpha season this build may join, fixed at build time; unset means this
 /// build cannot launch Alpha League.
@@ -67,6 +67,13 @@ fn now() -> u64 {
 
 fn err(code: ErrorCode, message: impl Into<String>) -> LauncherError {
     LauncherError::new(code, message)
+}
+
+fn season_closed() -> LauncherError {
+    err(
+        ErrorCode::AlphaSeasonClosed,
+        "the Alpha League season has ended or is frozen",
+    )
 }
 
 fn io_err(what: &str, e: io::Error) -> LauncherError {
@@ -124,14 +131,25 @@ struct Line {
     digest: String,
     content_digest: String,
     committed_at: Option<u64>,
-    /// Local progress kept aside: a conflict, a refusal or files that went missing.
+    /// Local progress kept aside: a conflict, a refusal or a set that cannot be sent.
     kept_local: bool,
     /// The last upload was refused for lack of the Alpha role; it stays pending.
     access_lost: bool,
+    /// Why the service refused the upload that set either flag, for the player
+    /// only; `None`: a local problem or an unknown code.
+    refused: Option<Refused>,
     /// Copies already kept aside, as [`kept_key`]: never queued or sent again
     /// on the base and build they were made on.
     #[serde(default)]
     kept: Vec<String>,
+}
+
+impl Line {
+    /// Progress kept for a local problem: an earlier refusal is not its reason.
+    fn kept_locally(&mut self) {
+        self.kept_local = true;
+        self.refused = None;
+    }
 }
 
 /// A kept copy suppresses only the same bytes on the same base revision and
@@ -157,6 +175,8 @@ struct Upload {
     /// Frozen starter or possibly sent request: only identical bytes may go out.
     attempted: bool,
     retry_at: Option<u64>,
+    /// Why the service last refused exactly this request, for the player only.
+    refused: Option<Refused>,
 }
 
 /// What the UI may know (`get_alpha_league_status`, docs/specs/alpha-play-ui.md).
@@ -184,9 +204,16 @@ pub enum LeagueStatus {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SyncState {
     None,
-    Pending { retry_after: Option<u64> },
-    Committed { at: u64 },
-    KeptLocal,
+    Pending {
+        retry_after: Option<u64>,
+    },
+    Committed {
+        at: u64,
+    },
+    KeptLocal {
+        /// `None`: no upload was refused, the code is unknown or several apply.
+        reason: Option<Refused>,
+    },
 }
 
 /// `GET /v1/projects/{project}/standings` as last fetched, for the build's season only.
@@ -264,15 +291,16 @@ impl Pulled {
         let Some(pin) = &self.catalog_pin else {
             return Ok(());
         };
+        let elapsed = |end: &str| wire::unix_seconds(end).is_some_and(|end| now() >= end);
+        if let Some(track) = &self.track {
+            if track.frozen || track.end.as_deref().is_some_and(elapsed) {
+                return Err(season_closed());
+            }
+        }
         // The track and exact catalog bytes have already been verified by
         // challenges() and catalog(). Bind them to this Play's access answer.
         if let (Some(track), Some(bytes)) = (&self.track, &self.catalog) {
-            if !track.frozen
-                && track
-                    .end
-                    .as_deref()
-                    .is_none_or(|e| wire::unix_seconds(e).is_some_and(|end| now() < end))
-                && &track.catalog.sha256 == pin
+            if &track.catalog.sha256 == pin
                 && track.file().len() <= 16 * 1024
                 && serde_json::from_slice::<serde_json::Value>(bytes).is_ok_and(|c| {
                     c["schema"] == 1
@@ -592,7 +620,7 @@ impl AlphaSync {
 
     fn mark_kept(&self, id: &str) -> Result<(), LauncherError> {
         if let Some(mut line) = self.line(id)? {
-            line.kept_local = true;
+            line.kept_locally();
             self.set_line(id, &line)?;
         }
         Ok(())
@@ -606,7 +634,7 @@ impl AlphaSync {
             self.keep(id, files)?;
             line.kept.push(key);
         }
-        line.kept_local = true;
+        line.kept_locally();
         self.set_line(id, &line)
     }
 
@@ -667,8 +695,15 @@ impl AlphaSync {
             .filter(|u| u.account_id == account_id)
             .partition(|u| self.in_scope(u, scope.as_ref()));
         // Another season's or build's upload is kept here, never sent to this one.
-        if !out.is_empty() || lines.iter().any(|l| l.kept_local || l.access_lost) {
-            return SyncState::KeptLocal;
+        let kept: Vec<_> = lines
+            .iter()
+            .filter(|l| l.kept_local || l.access_lost)
+            .map(|l| l.refused)
+            .chain(out.iter().map(|u| u.refused))
+            .collect();
+        if let Some(first) = kept.first() {
+            let reason = first.filter(|_| kept.iter().all(|r| r == first));
+            return SyncState::KeptLocal { reason };
         }
         if !uploads.is_empty() {
             let t = now();
@@ -803,6 +838,9 @@ impl AlphaSync {
                 "this account doesn't have Alpha League access",
             ));
         };
+        if access.season.as_deref() == Some(season) && access.frozen == Some(true) {
+            return Err(season_closed());
+        }
         let modes = access.modes.unwrap_or_default();
         if access.season.as_deref() != Some(season)
             || access.build.as_deref() != Some(build)
@@ -988,7 +1026,7 @@ impl AlphaSync {
         files: Files,
         starter: bool,
     ) -> Result<(), LauncherError> {
-        let Some(mut line) = self.line(id)? else {
+        let Some(line) = self.line(id)? else {
             return Ok(());
         };
         let digest = content_digest(&files);
@@ -996,9 +1034,9 @@ impl AlphaSync {
             return Ok(());
         }
         if files.is_empty() {
-            // Committed files vanished: keep the server copy, report, never "delete".
-            line.kept_local = true;
-            return self.set_line(id, &line);
+            // Committed files vanished: never "delete" the server copy, which the
+            // next Play restores. Nothing failed to upload, so nothing to report.
+            return Ok(());
         }
         let main: Option<Upload> = Self::read_json(&self.outbox(id, false))?;
         let next = main.as_ref().is_some_and(|u| u.attempted);
@@ -1027,6 +1065,7 @@ impl AlphaSync {
             // Exit or crash recovery must queue progress behind these bytes.
             attempted: starter,
             retry_at: None,
+            refused: None,
         };
         Self::write_json(&self.outbox(id, next), &upload)
     }
@@ -1066,13 +1105,15 @@ impl AlphaSync {
             }
         };
         match scope {
-            Some((season, build)) => self.flush_in(account, &me, &season, &build, false),
+            Some((season, build)) => self.flush_in(account, &me, &season, &build, false).0,
             None => true,
         }
     }
 
     /// Only an explicit launch/update may drain compatible older uploads.
     /// Compatibility never grants permission to play an earlier build.
+    /// Returns whether something is still pending, and whether an answer in
+    /// this pass (never a stored one) said the season is closed.
     fn flush_in(
         &self,
         account: &Account,
@@ -1080,10 +1121,10 @@ impl AlphaSync {
         season: &str,
         build: &str,
         drain: bool,
-    ) -> bool {
+    ) -> (bool, bool) {
         let _g = self.guard();
         let scope = (season.to_owned(), build.to_owned());
-        let mut changed = false;
+        let (mut changed, mut closed) = (false, false);
         // A commit may promote a follow-up upload, which is then due at once.
         let pending = loop {
             let (mut pending, mut resolved) = (false, false);
@@ -1108,7 +1149,7 @@ impl AlphaSync {
                     pending = true;
                     continue;
                 }
-                match self.send(account, &mut upload, prior) {
+                match self.send(account, &mut upload, prior, &mut closed) {
                     Ok(done) => {
                         if done {
                             self.log_over(&upload.request_id);
@@ -1136,7 +1177,7 @@ impl AlphaSync {
         if changed {
             (self.notify)();
         }
-        pending
+        (pending, closed)
     }
 
     /// One upload. `Ok(true)`: resolved (committed or kept aside); `Ok(false)`:
@@ -1146,6 +1187,7 @@ impl AlphaSync {
         account: &Account,
         upload: &mut Upload,
         prior: bool,
+        closed: &mut bool,
     ) -> Result<bool, LauncherError> {
         let id = line_id(&upload.account_id, &upload.season, upload.mode);
         let path = self.outbox(&id, false);
@@ -1174,6 +1216,8 @@ impl AlphaSync {
                 return self.later(&path, upload, None).map(|()| false);
             }
         };
+        let refused = Refused::of(&reply.body);
+        *closed |= refused == Some(Refused::SeasonClosed);
         match reply.status {
             200 => match wire::receipt(
                 &reply.body,
@@ -1195,9 +1239,11 @@ impl AlphaSync {
             403 => {
                 if let Some(mut line) = self.line(&id)? {
                     line.access_lost = true;
+                    line.refused = refused;
                     self.set_line(&id, &line)?;
                 }
                 self.log_upload(upload, Some(&reply), "retry");
+                upload.refused = refused;
                 self.later(&path, upload, Some(RETRY_MAX)).map(|()| false)
             }
             401 => Err(err(ErrorCode::NotSignedIn, "the session ended")),
@@ -1212,10 +1258,11 @@ impl AlphaSync {
             // successful one. Keep both requests intact for reconciliation.
             400 | 409 | 413 | 422 if prior => {
                 self.log_upload(upload, Some(&reply), "kept, blocks the update");
+                upload.refused = refused;
                 self.later(&path, upload, Some(RETRY_MAX)).map(|()| false)
             }
             400 | 409 | 413 | 422 => {
-                let aside = self.set_aside(&id);
+                let aside = self.set_aside(&id, refused);
                 let action = if aside.is_ok() {
                     "set aside"
                 } else {
@@ -1244,7 +1291,7 @@ impl AlphaSync {
 
     /// The server refused or conflicts: keep the local copy (and any later one),
     /// leave the server copy alone, never resend these files.
-    fn set_aside(&self, id: &str) -> Result<(), LauncherError> {
+    fn set_aside(&self, id: &str, refused: Option<Refused>) -> Result<(), LauncherError> {
         let mut digests = Vec::new();
         for next in [false, true] {
             let path = self.outbox(id, next);
@@ -1256,6 +1303,7 @@ impl AlphaSync {
         }
         if let Some(mut line) = self.line(id)? {
             line.kept_local = true;
+            line.refused = refused;
             line.kept.extend(digests);
             self.set_line(id, &line)?;
         }
@@ -1275,6 +1323,7 @@ impl AlphaSync {
         line.committed_at = Some(now());
         line.access_lost = false;
         line.kept_local = false;
+        line.refused = None;
         self.set_line(id, &line)?;
         let main = self.outbox(id, false);
         let next = self.outbox(id, true);
@@ -1317,9 +1366,15 @@ impl AlphaSync {
     ) -> Result<(), LauncherError> {
         let season = self.season()?;
         self.recover()?;
-        self.flush_in(account, me, season, build, true);
+        let (_, closed) = self.flush_in(account, me, season, build, true);
         let _g = self.guard();
-        self.require_drained(me, season)
+        self.require_drained(me, season).map_err(|e| {
+            if closed && e.code == ErrorCode::AccountUnavailable {
+                season_closed()
+            } else {
+                e
+            }
+        })
     }
 
     /// The network half of an Alpha launch, for `account_id` (signed in, role
@@ -1358,11 +1413,8 @@ impl AlphaSync {
                         "this account doesn't have Alpha League access",
                     ));
                 }
-                409 => {
-                    return Err(err(
-                        ErrorCode::AccountUnavailable,
-                        "the Alpha League season is closed",
-                    ))
+                409 if Refused::of(&reply.body) == Some(Refused::SeasonClosed) => {
+                    return Err(season_closed())
                 }
                 _ => {
                     return Err(err(

@@ -7,6 +7,7 @@ import { subscribe } from "../api/subscribe";
 import {
   isLauncherError,
   type AccountStatus,
+  type AlphaKeptReason,
   type AlphaLeagueStatus,
   type AlphaStanding,
   type AlphaSync,
@@ -26,6 +27,7 @@ export type AlphaBlock =
   | { kind: "sign_in" }
   | { kind: "not_eligible" }
   | { kind: "outage"; secs: number }
+  | { kind: "season_closed" }
   | { kind: "unavailable" };
 
 /** Explicit outcome when Alpha setup finishes without launching Diablo, completes an update, or fails (#365, #367). */
@@ -319,6 +321,9 @@ export function useAlphaPlay(
             : null,
         );
         setBlock({ kind: "outage", secs: retryAfter(null) });
+      } else if (code === "alpha_season_closed") {
+        store.finish(null);
+        setBlock({ kind: "season_closed" });
       } else if (setupSucceeded) {
         const detail =
           code === "cancelled"
@@ -368,6 +373,9 @@ export function useAlphaPlay(
         } else if (code === "account_unavailable") {
           store.finish(null);
           setBlock({ kind: "outage", secs: retryAfter(null) });
+        } else if (code === "alpha_season_closed") {
+          store.finish(null);
+          setBlock({ kind: "season_closed" });
         } else {
           const fresh = await api.getProductState(LEAGUE.project).catch(() => null);
           const detail = operationFailureText(e, "Alpha League");
@@ -411,6 +419,23 @@ export function alphaLine(league: AlphaLeagueStatus | null, signedIn: boolean): 
   if (sync.state === "kept_local") return { dot: "warn", text: "Alpha League · your progress is kept on this PC" };
   if (!signedIn) return { dot: "idle", text: "Alpha League · sign in to play" };
   return null;
+}
+
+/** What happened to progress kept on this PC, by the reason native gives (#425). Newer progress may wait
+ *  unanswered beside it, so no text says "last". */
+export function keptText(reason: AlphaKeptReason | null): string {
+  switch (reason) {
+    case "conflict":
+      return "Your Alpha progress differs from the league's copy. Both are kept, and nothing on this PC is overwritten.";
+    case "access_lost":
+      return "Some Alpha progress wasn't uploaded because this account didn't have Alpha League access. It's kept on this PC.";
+    case "rejected":
+      return "The league didn't accept an Alpha save from this PC. It's kept on this PC.";
+    case "season_closed":
+      return "Some Alpha progress wasn't uploaded because the season had ended or was frozen. It's kept on this PC.";
+    default:
+      return "Some Alpha progress on this PC may not have been uploaded. Nothing on this PC is overwritten.";
+  }
 }
 
 /** Whether progress waits on this PC, so a lost role or outage can say it is kept. */

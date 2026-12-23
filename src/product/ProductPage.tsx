@@ -33,7 +33,7 @@ import { progressStats } from "./stats";
 import { PLAY_CHECK_MS, refreshCatalogWithin, type ProductData } from "./store";
 import LEAGUE from "../league.json";
 import { useAccount } from "../account/account";
-import { alphaLine, alphaProgressView, keepsLocal, LeaguePanel, MODE_NAME, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
+import { alphaLine, alphaProgressView, keepsLocal, keptText, LeaguePanel, MODE_NAME, useAlphaLeague, useAlphaPlay, useCountdown, visibleLeague, type PlayMode } from "./AlphaPlay";
 
 export type Tab = "overview" | "notes";
 
@@ -921,7 +921,9 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
 
   /** Why Alpha League can't start, and what happens to progress (#328). Standard is never mentioned as a fallback. */
   const alphaNotice = (): ReactNode => {
-    const kept = keepsLocal(league) ? " Your Alpha progress on this PC is kept and uploads once you can play again." : "";
+    // Only pending progress is sure to upload: what the league refused may never be sent again (#425).
+    const pendingSync = league?.state === "available" && league.sync.state === "pending";
+    const kept = keepsLocal(league) ? ` Your Alpha progress on this PC is kept${pendingSync ? " and uploads once you can play again" : ""}.` : "";
     const body = (() => {
       if (!league || league.state === "unavailable" || alphaBlock?.kind === "unavailable")
         return <>Alpha League play isn't available in this launcher build yet. Standard play is unaffected.</>;
@@ -949,6 +951,13 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
               <b>The Project account service can't be reached.</b>{" "}
               {retryIn > 0 ? `Try again in ${retryIn} s.` : `Choose ${alphaNeedsUpdate ? "Update" : "Play"} to try again.`}
               {kept}
+            </>
+          );
+        case "season_closed":
+          return (
+            <>
+              <b>The Alpha League season has ended or is frozen.</b> You can't play Alpha League right now.
+              {keepsLocal(league) && " Your Alpha progress on this PC is kept."}
             </>
           );
         default:
@@ -983,7 +992,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
             );
           }
           if (league.sync.state === "kept_local")
-            return <>Your Alpha progress differs from the league's copy. Both are kept, and nothing on this PC is overwritten.</>;
+            return <>{keptText(league.sync.reason)}</>;
           return null;
       }
     })();
