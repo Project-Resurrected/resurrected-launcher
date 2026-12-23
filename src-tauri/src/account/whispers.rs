@@ -600,7 +600,7 @@ impl Worker {
     fn new(shared: Arc<Shared>, in_game: Box<dyn Fn() -> bool + Send>, file: PathBuf) -> Self {
         let saved = cursors(&file).remove(&shared.account_id);
         let shown = announcements(&notices_file(&file)).remove(&shared.account_id);
-        shared.queue().notices.shown = shown.unwrap_or_default().into_keys().collect();
+        shared.queue().notices.shown = shown.unwrap_or_default();
         Self {
             shared,
             in_game,
@@ -887,9 +887,13 @@ impl Worker {
                     name,
                     blocked: true,
                 },
-            ) => q.note(&format!(
-                "You blocked {name}. You no longer see their messages."
-            )),
+            ) => {
+                let theirs = |m: &Value| m["name"].as_str().unwrap().eq_ignore_ascii_case(&name);
+                q.global.retain(|m| !theirs(m));
+                q.note(&format!(
+                    "You blocked {name}. You no longer see their messages."
+                ));
+            }
             (Ok(_), Ask::Block { name, .. }) => q.note(&format!("You unblocked {name}.")),
         }
         Duration::ZERO
@@ -1666,6 +1670,13 @@ pub(crate) mod tests {
         r.worker.save_shown();
         let file = announcements(&notices_file(&r.worker.file));
         assert_eq!(file["a"], BTreeMap::from([(2, NOW + 900)]));
+        // A service started afresh may use the id again once that one has ended.
+        r.worker = worker(&r.w, &r.account);
+        r.poll2(0);
+        let mut reused = news(2, NOW + 901);
+        reused["notices"][0]["until"] = json!(NOW + 1500);
+        r.sync_global(&reused);
+        assert_eq!(texts(&r.poll2(0)), ["News 2"]);
         assert!(!r.worker.file.exists() || cursors(&r.worker.file).contains_key("a"));
     }
 
@@ -1760,6 +1771,23 @@ pub(crate) mod tests {
         }
         assert_eq!(r.say("anotherRequestId"), json!({"error": "busy"}));
         assert_eq!(r.whisper("anotherRequestId", "x"), json!({"ok": true}));
+    }
+
+    #[test]
+    fn a_block_drops_what_that_player_said_and_the_game_has_not_read() {
+        let mut r = rig();
+        r.poll2(0);
+        r.sync_global(&global(EPOCH, 0, &[]));
+        let mut other = said(2, "b");
+        other["name"] = json!("Tamsin");
+        r.sync_global(&global(EPOCH, 2, &[said(1, "a"), other]));
+        // Names ignore case.
+        r.ask(json!({"op": "block", "version": 2, "name": "marrow", "blocked": true}));
+        r.force(BLOCK, 200, r#"{"username":"Marrow","blocked":true}"#);
+        r.worker.ask();
+        let lines = r.poll2(0);
+        assert!(texts(&lines)[0].starts_with("You blocked marrow."));
+        assert_eq!(texts(&lines)[1..], ["b"]);
     }
 
     #[test]

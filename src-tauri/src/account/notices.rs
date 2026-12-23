@@ -4,7 +4,7 @@
 //! see is skipped, and a countdown goes on while the service is away.
 //! Contract: docs/specs/project-account.md.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 
 use crate::alpha::sync::wire::Mode;
 
-/// A reminder the game asks for later than this is skipped.
+/// A reminder or an end the game asks for later than this is skipped: while it
+/// did not ask, nothing synced, so the countdown may have moved or been canceled.
 const LATE_MS: u64 = 10_000;
 /// Longer text could fill a whole reply to the game.
 const TEXT_BYTES: usize = 1000;
@@ -86,8 +87,9 @@ pub(super) struct Notices {
     mode: Option<Mode>,
     /// The service's clock in milliseconds, and when it said so.
     clock: Option<(Instant, u64)>,
-    /// Ids of announcements shown, in this launch or an earlier one.
-    pub(super) shown: BTreeSet<u64>,
+    /// Announcements shown, in this launch or an earlier one: id and end. An id
+    /// counts only until then, as a replaced service numbers from 1 again.
+    pub(super) shown: BTreeMap<u64, u64>,
     announcements: Vec<Announcement>,
     countdowns: Vec<Running>,
     canceled: Vec<Countdown>,
@@ -148,7 +150,9 @@ impl Notices {
         };
         let mut out = Vec::new();
         for a in &self.announcements {
-            if t < millis(a.until) && self.shown.insert(a.id) {
+            let shown = self.shown.get(&a.id).is_some_and(|end| t < millis(*end));
+            if t < millis(a.until) && !shown {
+                self.shown.insert(a.id, a.until);
                 out.push(Notice {
                     announcement: Some((a.id, a.until)),
                     ..Notice::new(a.priority, &a.text, true)
@@ -162,7 +166,7 @@ impl Notices {
         for r in &mut self.countdowns {
             let (c, ends) = (&r.c, millis(r.c.ends));
             if t >= ends {
-                if r.told && !r.over {
+                if r.told && !r.over && t - ends <= LATE_MS {
                     let up = || format!("{}: time is up.", c.label);
                     let text = c.done.clone().unwrap_or_else(up);
                     out.push(Notice::new(c.priority, &text, true));
@@ -328,9 +332,37 @@ mod tests {
         assert_eq!(r.poll(651.0), []);
         assert_eq!(r.poll(694.0), lines(&[("Reset in 6 seconds", true)]));
         assert_eq!(r.poll(695.0), []);
-        // The end is told also to a game that was loading then.
-        assert_eq!(r.poll(730.0), lines(&[("Reset: time is up.", true)]));
-        assert_eq!(r.poll(731.0), []);
+        // The end a little late, too.
+        assert_eq!(r.poll(709.0), lines(&[("Reset: time is up.", true)]));
+        assert_eq!(r.poll(710.0), []);
+    }
+
+    /// In the menu nothing polls or syncs, so the old end may no longer be true.
+    #[test]
+    fn an_end_passed_in_the_menu_is_not_told() {
+        for moved in [false, true] {
+            let mut r = rig();
+            r.sync(
+                0.0,
+                Softcore,
+                json!([]),
+                json!([countdown(1, "Reset", 700)]),
+            );
+            r.poll(0.0);
+            assert_eq!(r.poll(1000.0), [], "before the next game's first sync");
+            let now = if moved {
+                json!([countdown(1, "Reset", 1601)])
+            } else {
+                json!([])
+            };
+            r.sync(1001.0, Softcore, json!([]), now);
+            let want: &[_] = if moved {
+                &[("Reset in 10 minutes", false)]
+            } else {
+                &[]
+            };
+            assert_eq!(r.poll(1001.0), lines(want));
+        }
     }
 
     #[test]
