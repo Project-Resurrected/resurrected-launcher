@@ -119,15 +119,21 @@ impl Grants {
     }
 
     /// The stored grants made out to `device`. One for a deleted key, or a changed
-    /// one that no longer reads, counts as absent; so does an unreadable file.
+    /// one that no longer reads, counts as absent; so does an unreadable file. When
+    /// none is left, as after a broken key was replaced, the file goes too.
     fn stored(&self, device: &str) -> BTreeMap<String, Grant> {
         let all: BTreeMap<String, String> = std::fs::read(&self.file)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        all.into_iter()
+        let live: BTreeMap<_, _> = all
+            .into_iter()
             .filter_map(|(account, text)| Some((account, read(text.as_bytes(), device)?)))
-            .collect()
+            .collect();
+        if live.is_empty() {
+            self.clear();
+        }
+        live
     }
 
     /// The stored grant of one account, as text.
@@ -551,6 +557,7 @@ pub(crate) mod tests {
         std::fs::write(w.grants(), backup).unwrap();
         w.force(ROUTE, Answer::new(503, "{}"));
         assert_eq!(a.launch_grant("a"), NONE);
+        assert!(!w.grants().exists());
     }
 
     #[test]

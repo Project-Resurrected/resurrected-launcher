@@ -40,13 +40,16 @@ mod cng {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
     use windows_sys::core::{HRESULT, PCWSTR};
-    use windows_sys::Win32::Foundation::NTE_BAD_KEYSET;
+    use windows_sys::Win32::Foundation::{
+        NTE_BAD_DATA, NTE_BAD_KEY, NTE_BAD_KEYSET, NTE_BAD_KEY_STATE, NTE_DECRYPTION_FAILURE,
+        NTE_KEYSET_ENTRY_BAD, NTE_NO_KEY, NTE_SILENT_CONTEXT, NTE_UI_REQUIRED,
+    };
     use windows_sys::Win32::Security::Cryptography::{
         NCryptCreatePersistedKey, NCryptDeleteKey, NCryptExportKey, NCryptFinalizeKey,
         NCryptFreeObject, NCryptGetProperty, NCryptOpenKey, NCryptOpenStorageProvider,
-        BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_PUBLIC_P256_MAGIC, MS_KEY_STORAGE_PROVIDER,
-        NCRYPT_ALGORITHM_PROPERTY, NCRYPT_ECDSA_P256_ALGORITHM, NCRYPT_EXPORT_POLICY_PROPERTY,
-        NCRYPT_SILENT_FLAG,
+        NCryptSignHash, BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_PUBLIC_P256_MAGIC,
+        MS_KEY_STORAGE_PROVIDER, NCRYPT_ALGORITHM_PROPERTY, NCRYPT_ECDSA_P256_ALGORITHM,
+        NCRYPT_EXPORT_POLICY_PROPERTY, NCRYPT_OVERWRITE_KEY_FLAG, NCRYPT_SILENT_FLAG,
     };
 
     use super::{CngKey, DeviceKey};
@@ -69,7 +72,7 @@ mod cng {
     }
 
     fn property(key: &Handle, name: PCWSTR) -> io::Result<Vec<u8>> {
-        let (mut value, mut len) = (vec![0u8; 128], 0);
+        let (mut value, mut len) = (vec![0u8; 512], 0);
         // SAFETY: a live key, a static name and a buffer of the stated size.
         ok(unsafe {
             NCryptGetProperty(
@@ -95,11 +98,37 @@ mod cng {
             && property(key, NCRYPT_EXPORT_POLICY_PROPERTY)? == 0u32.to_le_bytes())
     }
 
-    fn remove(key: Handle) -> io::Result<()> {
-        // SAFETY: a live key; a successful delete frees the handle itself.
-        ok(unsafe { NCryptDeleteKey(key.0, NCRYPT_SILENT_FLAG) })?;
-        std::mem::forget(key);
-        Ok(())
+    /// The key still signs without asking anyone, as the game needs. `false` only
+    /// for the answers that say this key never will, such as after a forced
+    /// password reset; any other failure may pass and is an error.
+    fn signs(key: &Handle) -> io::Result<bool> {
+        let (mut challenge, mut signature, mut len) = ([0u8; 32], [0u8; 64], 0);
+        getrandom::fill(&mut challenge).map_err(|_| io::Error::other("no system randomness"))?;
+        // SAFETY: a live key and buffers of the stated sizes.
+        let result = unsafe {
+            NCryptSignHash(
+                key.0,
+                null(),
+                challenge.as_ptr(),
+                challenge.len() as u32,
+                signature.as_mut_ptr(),
+                signature.len() as u32,
+                &mut len,
+                NCRYPT_SILENT_FLAG,
+            )
+        };
+        if let NTE_BAD_KEY_STATE
+        | NTE_KEYSET_ENTRY_BAD
+        | NTE_BAD_KEY
+        | NTE_NO_KEY
+        | NTE_BAD_DATA
+        | NTE_DECRYPTION_FAILURE
+        | NTE_SILENT_CONTEXT
+        | NTE_UI_REQUIRED = result
+        {
+            return Ok(false);
+        }
+        ok(result).map(|()| true)
     }
 
     impl CngKey {
@@ -134,6 +163,8 @@ mod cng {
             Ok(Some(Handle(key)))
         }
 
+        /// A new key in place of any other. One whose stored properties no longer
+        /// read is there for this call only: `open` finds none.
         fn create(&self, provider: &Handle) -> io::Result<Handle> {
             let mut key = 0;
             // SAFETY: as in `open`. The export policy stays the default: never.
@@ -144,7 +175,7 @@ mod cng {
                     NCRYPT_ECDSA_P256_ALGORITHM,
                     self.name().as_ptr(),
                     0,
-                    0,
+                    NCRYPT_OVERWRITE_KEY_FLAG,
                 )
             })?;
             let key = Handle(key);
@@ -158,13 +189,9 @@ mod cng {
         fn public(&self) -> io::Result<String> {
             let provider = Self::provider()?;
             let key = match self.open(&provider)? {
-                Some(key) if stays_here(&key)? => key,
-                // One made beforehand could have been copied elsewhere.
-                Some(key) => {
-                    remove(key)?;
-                    self.create(&provider)?
-                }
-                None => self.create(&provider)?,
+                Some(key) if stays_here(&key)? && signs(&key)? => key,
+                // Copied elsewhere perhaps, broken, or none at all.
+                _ => self.create(&provider)?,
             };
             // BCRYPT_ECCKEY_BLOB: the magic, the coordinate size, X, Y.
             let (mut blob, mut len) = ([0u8; 72], 0);
@@ -193,23 +220,29 @@ mod cng {
 
         fn delete(&self) -> io::Result<()> {
             let provider = Self::provider()?;
-            self.open(&provider)?.map_or(Ok(()), remove)
+            let Some(key) = self.open(&provider)? else {
+                return Ok(());
+            };
+            // SAFETY: a live key; a successful delete frees the handle itself.
+            ok(unsafe { NCryptDeleteKey(key.0, NCRYPT_SILENT_FLAG) })?;
+            std::mem::forget(key);
+            Ok(())
         }
     }
 
     /// The real key store, under a name of this test process only: the key keeps
     /// its identity, signs what its public half verifies, never leaves the store,
     /// and is another one after a delete. One made beforehand that is exportable or
-    /// of another kind is replaced.
+    /// of another kind is replaced, and so is one that broke.
     #[cfg(test)]
     #[test]
     fn the_real_key_signs_for_its_public_half_until_deleted() {
         use std::ptr::null_mut;
         use windows_sys::Win32::Security::Cryptography::{
             BCryptDestroyKey, BCryptImportKeyPair, BCryptVerifySignature, NCryptSetProperty,
-            NCryptSignHash, BCRYPT_ECCPRIVATE_BLOB, BCRYPT_ECDSA_P256_ALG_HANDLE,
-            NCRYPT_ALLOW_EXPORT_FLAG, NCRYPT_ALLOW_PLAINTEXT_EXPORT_FLAG,
-            NCRYPT_ECDSA_P384_ALGORITHM,
+            BCRYPT_ECCPRIVATE_BLOB, BCRYPT_ECDSA_P256_ALG_HANDLE, NCRYPT_ALLOW_EXPORT_FLAG,
+            NCRYPT_ALLOW_PLAINTEXT_EXPORT_FLAG, NCRYPT_ECDSA_P384_ALGORITHM,
+            NCRYPT_UNIQUE_NAME_PROPERTY,
         };
         struct Gone(CngKey);
         impl Drop for Gone {
@@ -312,6 +345,43 @@ mod cng {
             let fresh = key.public().unwrap();
             let open = key.open(&provider).unwrap().unwrap();
             assert!(stays_here(&open).unwrap());
+            assert_eq!(key.public().unwrap(), fresh, "replaced once");
+        }
+
+        // Damage this test's own key file as a lost password would: Windows can no
+        // longer open the private key, or not even the properties before it.
+        const DPAPI: [u8; 8] = [0xd0, 0x8c, 0x9d, 0xdf, 0x01, 0x15, 0xd1, 0x11];
+        for (properties, opens) in [(false, true), (true, false)] {
+            // A fresh one: Windows still signs from memory with a key it has used.
+            key.delete().unwrap();
+            let before = key.public().unwrap();
+            let open = key.open(&provider).unwrap().unwrap();
+            let file = property(&open, NCRYPT_UNIQUE_NAME_PROPERTY).unwrap();
+            drop(open);
+            let file: Vec<u16> = file
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|c| *c != 0)
+                .collect();
+            let file = std::path::Path::new(&std::env::var_os("APPDATA").unwrap())
+                .join(r"Microsoft\Crypto\Keys")
+                .join(String::from_utf16(&file).unwrap());
+            let mut bytes = std::fs::read(&file).unwrap();
+            if properties {
+                let sealed = bytes.windows(8).position(|w| w == DPAPI).unwrap();
+                bytes[sealed + 20] ^= 1;
+            } else {
+                *bytes.last_mut().unwrap() ^= 1;
+            }
+            // In place: Windows refuses to truncate a hidden system file.
+            let mut open = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+            std::io::Write::write_all(&mut open, &bytes).unwrap();
+            drop(open);
+            let broken = key.open(&provider).unwrap();
+            assert_eq!(broken.is_some(), opens);
+            assert!(broken.is_none_or(|k| !signs(&k).unwrap()));
+            let fresh = key.public().unwrap();
+            assert_ne!(fresh, before);
             assert_eq!(key.public().unwrap(), fresh, "replaced once");
         }
     }
