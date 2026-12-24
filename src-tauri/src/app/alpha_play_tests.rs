@@ -1922,7 +1922,7 @@ impl Rig {
     }
 }
 
-const GRANT: &str = "PD2R_ACCOUNT_GRANT";
+const GRANT: &str = "RESURRECTED_ACCOUNT_GRANT";
 const PIPE: &str = "PD2R_PRESENTATION_PIPE";
 const CHAT: &str = "PD2R_CHAT_PIPE";
 

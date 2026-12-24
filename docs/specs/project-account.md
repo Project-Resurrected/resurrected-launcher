@@ -68,11 +68,11 @@ New error codes: `account_unavailable` (no service in this build, or it did not 
 
 ## Signed account grant (#432)
 
-A grant is the service's signed list of an account's looks, title and badge, made out to one device key. Code: `account/grant.rs`, `account/device.rs`. The launcher asks for it, keeps the last one and hands it to the game. The game alone checks the signature and the device key: the environment, the pipe and every file here can be edited by the player, so nothing the launcher says is trusted.
+A grant is the service's signed list of an account's looks, title and badge, made out to one device key. It belongs to the account, not to a mod: the grant, the key and the stored file name no product, and one of each serves every mod. For now the launcher hands it only to PD2R. Code: `account/grant.rs`, `account/device.rs`. The launcher asks for it, keeps the last one and hands it to the game. The game alone checks the signature and the device key: the environment, the pipe and every file here can be edited by the player, so nothing the launcher says is trusted.
 
 - **Device key**: an ECDSA P-256 key of the current Windows user, named `Project Resurrected account device`, in the Microsoft software key storage provider, not exportable. The launcher makes it when it is missing; the game only opens it. A grant copied to another computer or Windows user has no matching key. Without a key store (or off Windows) nothing is asked and there is no grant.
 - **Request**: `POST /v1/account/grant` with `{"device"}`, the public key `X || Y` as 86 characters of unpadded base64url, as the account that starts the game (`Account::send_as`).
-- **Reply**: exactly `version` (1), `device`, `revision`, `issued_at`, `looks` (at most 16, unique ids), `title`, `badge` and `proof`, at most 2048 bytes, no escapes. An entry is `{"id","until"}`: `until` is an exclusive Unix-second end, or null for permanent; `title` and `badge` are an entry or null. The device must be ours and the proof `<key_id>.<86 characters>`. It is stored and passed on compact. A repeated, missing or unknown member makes it a failed call: the proof covers the whole object, so unlike other replies (#414) it cannot gain a member.
+- **Reply**: exactly `version` (1), `device`, `revision`, `issued_at`, `looks` (at most 16, unique ids), `title`, `badge` and `proof`, at most 2048 bytes, no escapes. An entry is `{"id","until"}`: `until` is an exclusive Unix-second end, or null for permanent; `title` and `badge` are an entry or null. Unknown ids pass; the game skips them. The device must be ours and the proof `<key_id>.<86 characters>`. It is stored and passed on compact. A repeated, missing or unknown member makes it a failed call: the proof covers the whole object, so unlike other replies (#414) it cannot gain a member.
 - **Stored**: `<app local data>/account/grants.json`, account id to grant text, written atomically. An unreadable file, a grant that no longer passes the check above and one for another device key all count as absent. Sign-out keeps it.
 - **Launch**: signed in, both launch paths (Standard Play and League Play) ask once. A good reply is stored and handed off. Any failure except "not signed in" hands off the stored grant of that same account, so an offline start keeps its looks and waits for one failed request, as before. No failure ever blocks Standard.
 
@@ -84,14 +84,14 @@ When the new grant does not cover the stored one, the launcher deletes the devic
 
 - **Cut short**: the key is deleted before anything else changes. Stopped before that, the stored grant still shows the difference next time; stopped after, only grants for a deleted key are left, which count as absent. A key that cannot be deleted leaves the stored grant in place, so the next answer tries again.
 - **One at a time**: one lock covers the key, the file and the request. A launch behind a running game's request takes what that one stored; a running game's request behind another is a failed call.
-- **Device limit**: the service takes at most 5 new device keys per account in 30 days, and each replacement uses one. A badge replaced by another id while it still held also counts.
+- **Device limit**: the service takes at most 5 new device keys per account in 30 days, and each replacement uses one. Its refusal (429) can last days and is a failure like any other: the stored grant is used and nothing is retried until the next launch or the game's next request. A badge replaced by another id while it still held also counts.
 - **Limits**: a device that never connects again keeps its last grant. Someone who removes `grants.json` before connecting leaves nothing to compare, so the key stays.
 
 ### Handoff
 
-- `PD2R_ACCOUNT_GRANT`: the grant text, or `null`: signed out, or no grant. No token or account id accompanies it, and the launcher logs neither.
+- `RESURRECTED_ACCOUNT_GRANT`: the grant text, or `null`: signed out, or no grant. No token or account id accompanies it, and the launcher logs neither.
 - Standard spawns with the grant only while the same account is still signed in; a sign-out or switch during the request starts it with `null` instead. League keeps its usual signed-in, access and save checks.
-- Inherited `PD2R_ACCOUNT_GRANT`, `PD2R_PRESENTATION_PIPE` and `PD2R_CHAT_PIPE` values are stripped from every game, and so are `PD2R_ACCOUNT_APPEARANCE` and `PD2R_GENESIS_FOOTSTEPS`, which older games read and no launcher sets any more. Other products get none of these.
+- Inherited `RESURRECTED_ACCOUNT_GRANT`, `PD2R_PRESENTATION_PIPE` and `PD2R_CHAT_PIPE` values are stripped from every game, and so are `PD2R_ACCOUNT_APPEARANCE` and `PD2R_GENESIS_FOOTSTEPS`, which older games read and no launcher sets any more. Other products get none of these.
 - A signed-in launch also gets its account companion (below) as `PD2R_PRESENTATION_PIPE`. Signed out, or when the pipe cannot be created, there is none and the game keeps its launch handoff only.
 
 ### Account companion (#400)

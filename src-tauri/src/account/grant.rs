@@ -1,5 +1,5 @@
-//! The signed account grant (#432): which account looks, title and badge this
-//! account owns, made out to this device's key. The launcher asks for it, keeps
+//! The signed account grant (#432): which looks, title and badge this account
+//! owns in every mod, made out to this device's key. The launcher asks for it, keeps
 //! the last one per account for offline starts and hands it to the game, which
 //! alone checks the signature. Everything here is editable by the player, so
 //! nothing here decides ownership.
@@ -331,6 +331,11 @@ pub(crate) mod tests {
         assert_eq!(value(&text), good);
         assert_eq!(read(text.as_bytes(), me).unwrap().text(), text);
         assert!(!text.contains(' '), "compact");
+        // The service's own sample, member for member.
+        let sample = r#"{"version":1,"device":"88owpYltb0p_LZNY0nhDbK51iuRbWJwrfokWx_q1nF93mIQa_23INeuUMA-e8p0wdItSQDCc7UZCRGVqkV0rcA","revision":12,"issued_at":1797789600,"looks":[{"id":"genesis_footsteps","until":null},{"id":"angelic_wings","until":1800381600}],"title":{"id":"genesis_founder","until":null},"badge":{"id":"member_2","until":1800381600},"proof":"fixture-1.R31KZd0oXnqsvYclz4tVlPeUFoXu20IYQVyONSnrFVFBKlF1vaJ9FISGc_5sliT0NpaUDaha2FtEyVUSZTQ9Bw"}"#;
+        let theirs = value(sample)["device"].as_str().unwrap().to_owned();
+        let same = read(sample.as_bytes(), &theirs).unwrap().text();
+        assert_eq!(same, sample);
         // The largest one the contract allows still fits.
         let full = with(me, |g| {
             g["looks"] = (10..26)

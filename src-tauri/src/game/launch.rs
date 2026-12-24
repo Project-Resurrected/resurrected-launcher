@@ -16,7 +16,7 @@ use crate::install::journal::refuse_pending_journal;
 use crate::install::plan::product_root;
 
 /// The signed account grant (#432).
-const GRANT: &str = "PD2R_ACCOUNT_GRANT";
+const GRANT: &str = "RESURRECTED_ACCOUNT_GRANT";
 /// What older games read instead; never set any more, still stripped.
 const RETIRED: [&str; 2] = ["PD2R_ACCOUNT_APPEARANCE", "PD2R_GENESIS_FOOTSTEPS"];
 /// The per-launch account companion's pipe (#400).
@@ -25,7 +25,7 @@ const PRESENTATION_PIPE: &str = "PD2R_PRESENTATION_PIPE";
 pub(crate) const CHAT_PIPE: &str = "PD2R_CHAT_PIPE";
 
 /// One PD2R game's account variables: its signed grant, or [`NONE`], as
-/// `PD2R_ACCOUNT_GRANT` (#432) and, when `companion` runs, its pipe name: the game
+/// `RESURRECTED_ACCOUNT_GRANT` (#432) and, when `companion` runs, its pipe name: the game
 /// asks it for later grants and for presentations (#400).
 pub(crate) fn grant_env(grant: String, companion: Option<&Companion>) -> Vec<(String, String)> {
     let mut env = vec![(GRANT.to_owned(), grant)];
@@ -43,8 +43,8 @@ pub(crate) fn no_grant_env() -> Vec<(String, String)> {
 #[test]
 fn inherited_account_values_never_reach_a_game() {
     for name in [
-        "pd2r_account_grant",
-        "PD2R_ACCOUNT_GRANT",
+        "resurrected_account_grant",
+        "RESURRECTED_ACCOUNT_GRANT",
         "PD2R_ACCOUNT_APPEARANCE",
         "pd2r_genesis_footsteps",
         "pd2r_presentation_pipe",
