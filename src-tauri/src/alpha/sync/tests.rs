@@ -686,10 +686,25 @@ fn lost_receipt_and_followup_drain_across_compatible_cutover() {
     retry_lost_receipt(true);
 }
 
-fn retry_lost_receipt(cutover: bool) {
+#[test]
+fn play_sends_a_lost_receipts_upload_again_before_its_retry_time() {
     let w = World::new();
     let (sync, a) = (w.sync(), w.account("a"));
-    w.launch(&sync, &a, "a", BUILD).unwrap();
+    let first = lose_receipt(&w, &sync, &a);
+    let pulled = sync.pull(&a, "a", BUILD, None).unwrap();
+    assert_eq!(pulled.heads[0].1.revision, 2, "the newest revision");
+    sync.publish(&pulled).unwrap();
+    let puts = w.puts();
+    assert_eq!(puts.len(), 2, "one retry");
+    assert_eq!(puts[1].body, first, "exact retry");
+    assert_eq!(w.server("a", "softcore").len(), 2);
+    assert_eq!(w.outbox_len(), 0);
+}
+
+/// Plays and uploads once; the service commits it but its receipt is cut off.
+/// Returns the request's body.
+fn lose_receipt(w: &World, sync: &AlphaSync, a: &Account) -> serde_json::Value {
+    w.launch(sync, a, "a", BUILD).unwrap();
     w.play(&session(1));
     sync.capture(None).unwrap();
     // The server commits, but the receipt is cut off on the way back.
@@ -702,7 +717,7 @@ fn retry_lost_receipt(cutover: bool) {
         },
     );
     // Commit it server-side as the cut-off reply would have.
-    assert!(sync.flush(&a), "still pending");
+    assert!(sync.flush(a), "still pending");
     let first = w.puts()[0].body.clone();
     league.lock().unwrap().forced.clear();
     handle(
@@ -715,6 +730,13 @@ fn retry_lost_receipt(cutover: bool) {
             body: first.clone(),
         },
     );
+    first
+}
+
+fn retry_lost_receipt(cutover: bool) {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    let first = lose_receipt(&w, &sync, &a);
     // The player rejoins and saves again before the retry: queued after it.
     w.play(&session(2));
     sync.capture(None).unwrap();
@@ -781,6 +803,63 @@ fn outages_and_rate_limits_keep_progress_and_honour_retry_hints() {
     sync.due_now();
     assert!(!sync.flush(&a));
     assert_eq!(w.server("a", "softcore").len(), 2);
+}
+
+#[test]
+fn play_tries_a_waiting_upload_once_and_a_busy_service_still_refuses_it() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    w.play(&session(1));
+    sync.capture(None).unwrap();
+    let busy = |status, hint| {
+        w.force(
+            "PUT",
+            Answer {
+                retry_after: Some(hint),
+                ..Answer::new(status, r#"{"error":"busy"}"#)
+            },
+        )
+    };
+    busy(503, 20);
+    assert!(sync.flush(&a));
+    busy(429, 200);
+    assert_eq!(
+        w.launch(&sync, &a, "a", BUILD).unwrap_err().code,
+        ErrorCode::AccountUnavailable
+    );
+    assert_eq!(w.puts().len(), 2, "one try per Play");
+    assert_eq!((w.outbox_len(), w.live_files().len()), (1, 3));
+    let SyncState::Pending {
+        retry_after: Some(s),
+    } = sync_state(&sync, "a")
+    else {
+        panic!("still pending")
+    };
+    assert!((190..=200).contains(&s), "renewed: {s}");
+    assert!(sync.flush(&a));
+    assert_eq!(w.puts().len(), 2, "the background still waits");
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    let puts = w.puts();
+    assert_eq!(puts.len(), 3);
+    assert!(puts.iter().all(|p| p.body == puts[0].body));
+    assert_eq!(w.server("a", "softcore").len(), 2);
+}
+
+#[test]
+fn a_retry_time_beyond_the_longest_wait_is_due() {
+    let w = World::new();
+    let (sync, a) = (w.sync(), w.account("a"));
+    w.launch(&sync, &a, "a", BUILD).unwrap();
+    w.play(&session(1));
+    sync.capture(None).unwrap();
+    // The PC clock was set back an hour after the retry time was stored.
+    let mut u = sync.uploads().remove(0);
+    u.retry_at = Some(now() + 3600);
+    let id = line_id("a", S1, Mode::Softcore);
+    AlphaSync::write_json(&sync.outbox(&id, false), &u).unwrap();
+    assert!(!sync.flush(&a));
+    assert_eq!(w.puts().len(), 1);
 }
 
 #[test]
@@ -1617,7 +1696,8 @@ fn uploads_are_bound_to_the_build_they_were_played_on() {
         assert_eq!(w.launch(&sync, &a, "a", NEXT).unwrap_err().code, code);
         assert_eq!(sync_state(&sync, "a"), kept(reason));
         assert_eq!(w.outbox_len(), 1);
-        // Not due, so nobody answers: the stored refusal says nothing about now.
+        // No answer about the season now: the stored refusal says nothing.
+        w.force("PUT", Answer::new(503, "{}"));
         assert_eq!(
             w.launch(&sync, &a, "a", NEXT).unwrap_err().code,
             ErrorCode::AccountUnavailable
@@ -1636,7 +1716,7 @@ fn uploads_are_bound_to_the_build_they_were_played_on() {
     w.launch(&sync, &a, "a", NEXT).unwrap();
     assert_eq!(w.outbox_len(), 0);
     let puts = w.puts();
-    assert_eq!(puts.len(), 6);
+    assert_eq!(puts.len(), 8);
     assert!(puts.iter().all(|p| p.body == puts[0].body));
     assert_eq!(w.server("a", "softcore").len(), 2);
 }
