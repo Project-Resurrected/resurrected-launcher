@@ -1110,7 +1110,8 @@ impl AlphaSync {
         }
     }
 
-    /// Only an explicit launch/update may drain compatible older uploads.
+    /// Only an explicit launch/update may drain compatible older uploads. It
+    /// also tries each waiting upload once, before its retry time.
     /// Compatibility never grants permission to play an earlier build.
     /// Returns whether something is still pending, and whether an answer in
     /// this pass (never a stored one) said the season is closed.
@@ -1145,7 +1146,9 @@ impl AlphaSync {
                 {
                     continue;
                 }
-                if upload.retry_at.is_some_and(|t| t > now()) {
+                // Further ahead than any wait we set: the PC clock went back.
+                let t = now();
+                if !drain && upload.retry_at.is_some_and(|r| r > t && r <= t + RETRY_MAX) {
                     pending = true;
                     continue;
                 }
