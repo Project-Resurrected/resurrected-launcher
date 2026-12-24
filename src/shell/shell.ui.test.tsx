@@ -6,8 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { ApiContext } from "../api/context";
 import { createFixtureApi, sceneByKey, type AccountFixture, type FixtureApi } from "../api/fixtures";
-import { ProductPage, seenKey } from "../product/ProductPage";
-import { productById } from "../products";
+import { seenKey } from "../product/ProductPage";
 import type { NewsState, ProgressEvent } from "../api/types";
 import { createSelfUpdateFixture } from "../selfupdate/api";
 import { SelfUpdateProvider } from "../selfupdate/SelfUpdate";
@@ -54,7 +53,8 @@ describe("shell", () => {
     const products = within(screen.getByRole("list", { name: "Products" })).getAllByRole("button");
     expect(products.map((b) => b.textContent)).toEqual([
       "Project Diablo 2: Resurrected",
-      "Diablo II: Resurrected 09",
+      "Resurrected 09",
+      "Resurrected Classic",
     ]);
     expect(products[0].getAttribute("aria-current")).toBe("page");
     // No redundant Settings or account buttons remain in the sidebar or title bar (#363).
@@ -69,7 +69,7 @@ describe("shell", () => {
   it("opens on the last product, or PD2R", async () => {
     localStorage.setItem(LAST_PRODUCT_KEY, "project-09");
     const { user } = mount("ready");
-    expect(screen.getByRole("button", { name: "Diablo II: Resurrected 09" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "Resurrected 09" }).getAttribute("aria-current")).toBe("page");
     await user.click(screen.getByRole("button", { name: "Project Diablo 2: Resurrected" }));
     expect(localStorage.getItem(LAST_PRODUCT_KEY)).toBe("pd2r");
   });
@@ -125,7 +125,7 @@ describe("shell", () => {
     await loaded();
     screen.getByRole("button", { name: "Project Diablo 2: Resurrected" }).focus();
     await user.keyboard("{ArrowDown}");
-    expect(focused().textContent).toBe("Diablo II: Resurrected 09");
+    expect(focused().textContent).toBe("Resurrected 09");
     await user.keyboard("{Enter}");
     expect(focused().getAttribute("aria-current")).toBe("page");
   });
@@ -356,31 +356,13 @@ describe("product page", () => {
     expect(screen.getByRole("img", { name: /The Warlock seated on a throne in official Diablo II: Resurrected artwork/ })).toBeTruthy();
   });
 
-  it("products without a release: no tabs, ribbon and description; without a page, Follow opens the Discord", async () => {
+  it("a product without a release: no tabs, ribbon and description; Follow opens the Discord", async () => {
     const { api, user } = mount("coming-soon");
     expect(await screen.findByText("Coming soon")).toBeTruthy();
     expect(screen.queryByRole("tablist")).toBeNull();
-    // 09 has no public page yet (#80): no About, a straight link to the Discord (issue 135).
-    expect(screen.queryByRole("button", { name: "About 09" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Follow for updates on Discord" }));
     expect(api.calls.at(-1)).toEqual({ name: "openCommunityPage", args: [] });
-    expect(names(api)).not.toContain("openProductPage");
     expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("About opens the product page by product id when the product has one", async () => {
-    api = createFixtureApi("coming-soon");
-    const user = userEvent.setup();
-    const nine = { ...productById("project-09")!, aboutPage: true };
-    render(
-      <ApiContext.Provider value={api}>
-        <ToastProvider>
-          <ProductPage product={nine} data={undefined} refresh={() => Promise.resolve()} onOpenSettings={() => {}} />
-        </ToastProvider>
-      </ApiContext.Provider>,
-    );
-    await user.click(await screen.findByRole("button", { name: "About 09" }));
-    expect(api.calls.at(-1)).toEqual({ name: "openProductPage", args: ["project-09"] });
   });
 
   it("Follow shows why when opening the Discord is refused", async () => {
@@ -543,22 +525,6 @@ describe("product page", () => {
     const feed = screen.getByRole("region", { name: "News" });
     expect(within(feed).getByText(/Latest/)).toBeTruthy();
     expect(within(feed).queryByText(/Stale/)).toBeNull();
-  });
-
-  it("About shows why when opening the page is refused", async () => {
-    api = createFixtureApi("coming-soon");
-    api.openProductPage = () => Promise.reject({ code: "internal", message: "opening the page failed" });
-    const user = userEvent.setup();
-    const nine = { ...productById("project-09")!, aboutPage: true };
-    render(
-      <ApiContext.Provider value={api}>
-        <ToastProvider>
-          <ProductPage product={nine} data={undefined} refresh={() => Promise.resolve()} onOpenSettings={() => {}} />
-        </ToastProvider>
-      </ApiContext.Provider>,
-    );
-    await user.click(await screen.findByRole("button", { name: "About 09" }));
-    expect(await screen.findByText(/^Something went wrong/)).toBeTruthy();
   });
 
   it("news: empty renders nothing; offline offers Retry", async () => {
@@ -971,14 +937,14 @@ describe("menus and dialogs", () => {
     const { api, user } = mount("d2r-missing");
     const locate = await screen.findByRole("button", { name: "Locate D2R" });
     await user.click(locate);
-    const dialog = await screen.findByRole("dialog", { name: "Choose your D2R installation" });
+    const dialog = await screen.findByRole("dialog", { name: "Choose PD2R's D2R installation" });
     const radios = await within(dialog).findAllByRole("radio");
     expect(radios).toHaveLength(2);
     expect(within(dialog).getByText(/Battle\.net · build 3\.3\.0 · PD2R is installed here/)).toBeTruthy();
     await user.click(radios[1]);
     await user.click(within(dialog).getByRole("button", { name: "Use this installation" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(api.calls.find((c) => c.name === "selectGameLocation")!.args).toEqual([1]);
+    expect(api.calls.find((c) => c.name === "selectGameLocation")!.args).toEqual(["pd2r", 1]);
     expect(names(api).indexOf("detectGameLocations")).toBeLessThan(names(api).indexOf("selectGameLocation"));
   });
 

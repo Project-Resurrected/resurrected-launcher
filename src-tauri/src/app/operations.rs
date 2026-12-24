@@ -304,9 +304,10 @@ pub struct Launcher {
     pub(super) catalog: Mutex<CatalogState>,
     /// Set once startup recovery finished; Play is refused before.
     pub(super) recovered: AtomicBool,
-    /// Exit watchers running now. The game watcher announces a game only while
-    /// none runs, so a Play (which starts its own) is not announced twice.
-    pub(super) exit_watches: AtomicUsize,
+    /// Exit watchers running now: the D2R root and, for a Play, its product. The game
+    /// watcher announces a game only while none runs for its root, so a Play (which
+    /// starts its own) is not announced twice.
+    pub(super) exit_watches: Mutex<Vec<(PathBuf, Option<ProductId>)>>,
     /// The last `detect_game_locations` reply, for `select_game_location`.
     pub(super) detected: Mutex<Vec<GameLocation>>,
     /// Products whose last Play ended within the startup window.
@@ -487,7 +488,7 @@ impl Launcher {
             hashes: BuildHashCache::default(),
             catalog: Mutex::new(CatalogState::NotRefreshed),
             recovered: AtomicBool::new(false),
-            exit_watches: AtomicUsize::new(0),
+            exit_watches: Mutex::default(),
             detected: Mutex::default(),
             startup: Mutex::default(),
             handoff_grace: HANDOFF_GRACE,
@@ -550,25 +551,29 @@ impl Launcher {
         }
     }
 
-    /// The selected D2R root, refused when it or a parent folder is a link.
-    pub(super) fn d2r_root(&self, state: &StateStore) -> Result<PathBuf, LauncherError> {
+    /// `product`'s D2R root, refused when it or a parent folder is a link.
+    pub(super) fn d2r_root(
+        &self,
+        state: &StateStore,
+        product: &ProductId,
+    ) -> Result<PathBuf, LauncherError> {
         let d2r = state
             .preferences()
-            .d2r_location
-            .clone()
+            .location_of(product)
+            .map(Path::to_path_buf)
             .ok_or_else(|| invalid("no D2R location is selected"))?;
         super::game::refuse_linked_root(&d2r)?;
         Ok(d2r)
     }
 
-    /// The D2R location from Preferences and the manifests `req` acts on: the
+    /// The product's D2R location from Preferences and the manifests `req` acts on: the
     /// recommended release for install, adopt, update and clean install; the
     /// installed one for repair and uninstall.
     fn resolve(&self, req: &OperationRequest) -> Result<Resolved, LauncherError> {
         use OperationKind::*;
         let (d2r, installed, release) = {
             let mut state = locked(&self.state)?;
-            let d2r = self.d2r_root(&state)?;
+            let d2r = self.d2r_root(&state, &req.product_id)?;
             let record = state.installed_release(&req.product_id).cloned();
             let installed = match &record {
                 Some(r) => Some(self.releases.installed(&mut state, r)?),
@@ -1098,7 +1103,7 @@ impl Launcher {
         let d2r = {
             let mut running = self.running();
             running.refuse(product_id)?;
-            let d2r = self.d2r_root(&*locked(&self.state)?)?;
+            let d2r = self.d2r_root(&*locked(&self.state)?, product_id)?;
             self.refuse_if_game_running(&d2r)?;
             running.recovering.insert(product_id.clone());
             d2r

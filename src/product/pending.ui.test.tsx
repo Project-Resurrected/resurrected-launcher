@@ -338,9 +338,8 @@ describe("Settings folder buttons (issue 138)", () => {
     const { api, user } = mount("ready");
     await loaded();
     await openSettings(user);
-    await user.click(screen.getByRole("tab", { name: "Folders and plugins" }));
     const open = hold(api, "openFolder");
-    const region = within(screen.getByRole("tabpanel")).getByRole("region", { name: "PD2R" });
+    const region = within(screen.getByRole("tabpanel")).getByRole("region", { name: "PD2R folders" });
     const [saves, other] = within(region).getAllByRole("button");
     await user.click(saves);
     await user.click(saves);

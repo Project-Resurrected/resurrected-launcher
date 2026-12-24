@@ -344,14 +344,16 @@ fn product_pages_are_bundled_and_only_for_listed_products() {
         rig.opened(),
         ["https://github.com/Project-Resurrected/pd2-resurrected"]
     );
+    let page = |repo: &str| format!("https://github.com/Project-Resurrected/{repo}");
     assert_eq!(
         product_pages(),
-        [(
-            "pd2r".to_owned(),
-            "https://github.com/Project-Resurrected/pd2-resurrected".to_owned()
-        )]
+        [
+            ("pd2r".to_owned(), page("pd2-resurrected")),
+            ("project-09".to_owned(), page("resurrected-09")),
+            ("project-classic".to_owned(), page("resurrected-classic")),
+        ]
     );
-    for product in ["project-forever", "project-09", "unknown"] {
+    for product in ["project-forever", "unknown"] {
         let err = rig
             .invoke("open_product_page", json!({ "product_id": product }))
             .unwrap_err();

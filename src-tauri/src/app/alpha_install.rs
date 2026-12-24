@@ -249,7 +249,7 @@ impl Launcher {
     ) -> Result<(ReleaseManifest, Vec<u8>, Sha256Digest, ReleaseManifest), LauncherError> {
         let cached = {
             let mut state = locked(&self.state)?;
-            let d2r = self.d2r_root(&state)?;
+            let d2r = self.d2r_root(&state, &ProductId(STANDARD_PRODUCT.to_owned()))?;
             let record = state
                 .installed_release(&ProductId(STANDARD_PRODUCT.to_owned()))
                 .filter(|r| r.verified && r.is_at(&d2r))
@@ -305,7 +305,7 @@ impl Launcher {
     ) -> Result<(PathBuf, InstalledRelease), LauncherError> {
         let (d2r, record, standard) = {
             let mut state = locked(&self.state)?;
-            let d2r = self.d2r_root(&state)?;
+            let d2r = self.d2r_root(&state, &ProductId(STANDARD_PRODUCT.to_owned()))?;
             if expected_d2r.is_some_and(|prev| same_folder_key(&d2r) != same_folder_key(prev)) {
                 return Err(LauncherError::new(
                     ErrorCode::InvalidRequest,
@@ -711,7 +711,7 @@ impl Launcher {
         let result = (|| -> Result<OutcomeReport, LauncherError> {
             let (before_d2r, before_std_rec, std_installed, std_recommended) = {
                 let mut state = locked(&self.state)?;
-                let d2r = self.d2r_root(&state)?;
+                let d2r = self.d2r_root(&state, &ProductId(STANDARD_PRODUCT.to_owned()))?;
                 let record = state
                     .installed_release(&std_product)
                     .filter(|r| r.verified && r.is_at(&d2r))
@@ -778,7 +778,7 @@ impl Launcher {
             // Recheck location, account and running games under the reservation.
             let d2r = {
                 let state = locked(&self.state)?;
-                let d2r = self.d2r_root(&state)?;
+                let d2r = self.d2r_root(&state, &ProductId(STANDARD_PRODUCT.to_owned()))?;
                 if same_folder_key(&d2r) != same_folder_key(&before_d2r) {
                     return Err(LauncherError::new(
                         ErrorCode::InvalidRequest,

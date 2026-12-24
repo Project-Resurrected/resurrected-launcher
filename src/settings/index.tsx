@@ -2,28 +2,26 @@
 import { useId, useState } from "react";
 import { useApi } from "../api/context";
 import { useProducts } from "../product/store";
-import { DEFAULT_PRODUCT_ID, productById } from "../products";
+import { PRODUCTS, productById } from "../products";
 import { arrowKeys } from "../ui/focus";
-import { FoldersPanel, GamePanel, LauncherPanel, TroubleshootingPanel } from "./panels";
+import { LauncherPanel, ProductPanel, TroubleshootingPanel } from "./panels";
 import "./settings.css";
 
-export type SettingsTab = "game" | "launcher" | "folders" | "troubleshooting";
+/** A product's id, or one of the tabs every product shares. */
+export type SettingsTab = "launcher" | "troubleshooting" | (string & {});
 
 export const SETTINGS_TABS: readonly [SettingsTab, string][] = [
-  ["game", "Game"],
+  ...PRODUCTS.map((p): [SettingsTab, string] => [p.id, p.short]),
   ["launcher", "Launcher"],
-  ["folders", "Folders and plugins"],
   ["troubleshooting", "Troubleshooting"],
 ];
 
-export function Settings({ initialTab = "game" }: { initialTab?: SettingsTab }) {
+export function Settings({ initialTab = PRODUCTS[0].id }: { initialTab?: SettingsTab }) {
   const api = useApi();
   const { products, refresh } = useProducts(api);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const base = useId();
-  // Only PD2R has a release; its D2R location is the launcher's D2R location.
-  const product = productById(DEFAULT_PRODUCT_ID)!;
-  const state = products[product.id]?.state ?? null;
+  const product = productById(tab);
 
   return (
     <div className="settings-page">
@@ -54,10 +52,16 @@ export function Settings({ initialTab = "game" }: { initialTab?: SettingsTab }) 
         </div>
       </div>
       <div key={tab} className="spanel" role="tabpanel" id={`${base}-${tab}`} aria-labelledby={`${base}-${tab}-tab`}>
-        {tab === "game" && <GamePanel product={product} state={state} stateFailed={Boolean(products[product.id]?.error)} refresh={refresh} />}
+        {product && (
+          <ProductPanel
+            product={product}
+            state={products[product.id]?.state ?? null}
+            stateFailed={Boolean(products[product.id]?.error)}
+            refresh={refresh}
+          />
+        )}
         {tab === "launcher" && <LauncherPanel />}
-        {tab === "folders" && <FoldersPanel product={product} state={state} />}
-        {tab === "troubleshooting" && <TroubleshootingPanel product={product} />}
+        {tab === "troubleshooting" && <TroubleshootingPanel />}
       </div>
     </div>
   );

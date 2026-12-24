@@ -97,6 +97,19 @@
   color: var(--wordmark);
 }
 
+/* The selected lockups, at the size their logo has in the concept: 09 is 10I, Classic 05D.
+   The logo image already ends in the flame both start under. */
+.wordmark .below-09 {
+  width: round(calc(232px * var(--wm-k, 0.7)), 1px);
+  height: auto;
+  margin-top: calc(-1 * round(calc(2px * var(--wm-k, 0.7)), 1px));
+}
+
+.wordmark .below-classic {
+  width: round(calc(203px * var(--wm-k, 0.7)), 1px);
+  height: auto;
+}
+
 /* The logo image has empty rows above the flames and below the lower flame: these margins
    leave a small gap to each. PROJECT is 1.5x RESURRECTED. */
 .wordmark-line:first-child {
@@ -104,13 +117,6 @@
   letter-spacing: round(calc(13px * var(--wm-k, 0.7)), 1px);
   margin-right: calc(-1 * round(calc(13px * var(--wm-k, 0.7)), 1px));
   margin-bottom: calc(-1 * round(calc(21px * var(--wm-k, 0.7)), 1px));
-}
-
-.wordmark-line:last-child {
-  margin-top: 0;
-  font-size: round(calc(29px * var(--wm-k, 0.7)), 1px); /* 20px: larger than the RESURRECTED-matched lines */
-  letter-spacing: round(calc(1px * var(--wm-k, 0.7)), 1px);
-  margin-right: calc(-1 * round(calc(1px * var(--wm-k, 0.7)), 1px));
 }
 
 .ribbon {

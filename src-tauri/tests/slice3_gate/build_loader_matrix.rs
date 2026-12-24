@@ -143,7 +143,7 @@ fn build_loader_matrix_linked_game_or_loader_refuses_play() {
     let jn = rig.d2r.parent().unwrap().join("D2R junction");
     assert!(junction(&jn, &rig.d2r), "mklink /J failed");
     rig.desktop.will_pick(&jn);
-    let picked = rig.invoke("choose_game_location", json!({}));
+    let picked = rig.invoke("choose_game_location", json!({ "product_id": "pd2r" }));
     assert_eq!(code(picked.unwrap_err()), "d2r_not_found");
     assert_eq!(rig.state().location.unwrap().location.path, rig.d2r);
     fs::remove_dir(&jn).unwrap();

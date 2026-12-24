@@ -42,20 +42,20 @@ afterEach(() => {
 });
 
 describe("settings sub-nav", () => {
-  it("lists the four sections and shows one panel at a time", async () => {
+  it("lists a section per product and the shared ones, and shows one panel at a time", async () => {
     const { user } = await openSettings("ready");
     expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeTruthy();
     const tabs = within(screen.getByRole("tablist", { name: "Settings sections" })).getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual(["Game", "Launcher", "Folders and plugins", "Troubleshooting"]);
-    expect(tab("Game").getAttribute("aria-selected")).toBe("true");
+    expect(tabs.map((t) => t.textContent)).toEqual(["PD2R", "09", "Classic", "Launcher", "Troubleshooting"]);
+    expect(tab("PD2R").getAttribute("aria-selected")).toBe("true");
     expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
-    expect(panel().getAttribute("aria-labelledby")).toBe(tab("Game").id);
+    expect(panel().getAttribute("aria-labelledby")).toBe(tab("PD2R").id);
     // Every aria-controls points at a rendered panel.
     for (const t of tabs) {
       const controls = t.getAttribute("aria-controls");
       if (controls) expect(document.getElementById(controls)).toBe(panel());
     }
-    expect(tab("Game").getAttribute("aria-controls")).toBe(panel().id);
+    expect(tab("PD2R").getAttribute("aria-controls")).toBe(panel().id);
     expect(tab("Launcher").hasAttribute("aria-controls")).toBe(false);
 
     await user.click(tab("Troubleshooting"));
@@ -66,21 +66,23 @@ describe("settings sub-nav", () => {
 
   it("moves between sections with the arrow keys, Home and End, with one tab stop", async () => {
     const { user } = await openSettings("ready");
-    expect(tab("Game").tabIndex).toBe(0);
+    expect(tab("PD2R").tabIndex).toBe(0);
     expect(tab("Launcher").tabIndex).toBe(-1);
-    tab("Game").focus();
+    tab("PD2R").focus();
     await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(tab("09"));
+    await user.keyboard("{ArrowDown}{ArrowDown}");
     expect(document.activeElement).toBe(tab("Launcher"));
     expect(tab("Launcher").getAttribute("aria-selected")).toBe("true");
     expect(within(panel()).getByRole("switch", { name: "Start with Windows" })).toBeTruthy();
     await user.keyboard("{End}");
     expect(tab("Troubleshooting").getAttribute("aria-selected")).toBe("true");
     await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(tab("Game"));
+    expect(document.activeElement).toBe(tab("PD2R"));
     await user.keyboard("{ArrowUp}");
     expect(document.activeElement).toBe(tab("Troubleshooting"));
     await user.keyboard("{Home}");
-    expect(tab("Game").getAttribute("aria-selected")).toBe("true");
+    expect(tab("PD2R").getAttribute("aria-selected")).toBe("true");
     // Tab leaves the tab list for the panel's control.
     await user.tab();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Change…" }));
@@ -89,26 +91,26 @@ describe("settings sub-nav", () => {
   // #127: the owner pressed ← → on the vertical section list and nothing happened.
   it("moves between sections with the left and right arrow keys too, wrapping at the ends", async () => {
     const { user } = await openSettings("ready");
-    tab("Game").focus();
-    await user.keyboard("{ArrowRight}");
+    tab("PD2R").focus();
+    await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
     expect(document.activeElement).toBe(tab("Launcher"));
     expect(tab("Launcher").getAttribute("aria-selected")).toBe("true");
     expect(within(panel()).getByRole("switch", { name: "Start with Windows" })).toBeTruthy();
-    await user.keyboard("{ArrowRight}{ArrowRight}");
+    await user.keyboard("{ArrowRight}");
     expect(document.activeElement).toBe(tab("Troubleshooting"));
     expect(within(panel()).getByRole("button", { name: "Export diagnostics…" })).toBeTruthy();
     await user.keyboard("{ArrowRight}");
-    expect(document.activeElement).toBe(tab("Game"));
+    expect(document.activeElement).toBe(tab("PD2R"));
     await user.keyboard("{ArrowLeft}");
     expect(document.activeElement).toBe(tab("Troubleshooting"));
     await user.keyboard("{ArrowLeft}");
-    expect(tab("Folders and plugins").getAttribute("aria-selected")).toBe("true");
-    expect(tab("Folders and plugins").tabIndex).toBe(0);
+    expect(tab("Launcher").getAttribute("aria-selected")).toBe("true");
+    expect(tab("Launcher").tabIndex).toBe(0);
     expect(tab("Troubleshooting").tabIndex).toBe(-1);
   });
 });
 
-describe("Game", () => {
+describe("Product game section", () => {
   it("shows the D2R location with its store and build", async () => {
     await openSettings("ready");
     expect(within(panel()).getByText("C:\\Program Files (x86)\\Diablo II Resurrected")).toBeTruthy();
@@ -119,14 +121,14 @@ describe("Game", () => {
     const { api, user } = await openSettings("ready");
     const change = screen.getByRole("button", { name: "Change…" });
     await user.click(change);
-    const dialog = await screen.findByRole("dialog", { name: "Choose your D2R installation" });
+    const dialog = await screen.findByRole("dialog", { name: "Choose PD2R's D2R installation" });
     await user.click(await within(dialog).findByRole("radio", { name: /D:\\Games/ }));
     await user.click(within(dialog).getByRole("button", { name: "Use this installation" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(api.calls.find((c) => c.name === "selectGameLocation")?.args).toEqual([1]);
+    expect(api.calls.find((c) => c.name === "selectGameLocation")?.args).toEqual(["pd2r", 1]);
     const notice = await screen.findByText(/Nothing was moved, copied or deleted/);
     expect(notice.textContent).toContain("D:\\Games\\Diablo II Resurrected");
-    expect(notice.textContent).toContain("PD2R alpha 0.4.2 was found there and is ready to play.");
+    expect(notice.textContent).toContain("PD2R 0.4.2 was found there and is ready to play.");
     expect(names(api)).not.toContain("startOperation");
     expect(document.activeElement).toBe(change);
   });
@@ -136,7 +138,7 @@ describe("Game", () => {
 
   async function browse(user: ReturnType<typeof userEvent.setup>) {
     await user.click(screen.getByRole("button", { name: "Choose…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Choose your D2R installation" });
+    const dialog = await screen.findByRole("dialog", { name: "Choose PD2R's D2R installation" });
     await user.click(within(dialog).getByRole("button", { name: "Browse for another folder…" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   }
@@ -230,32 +232,25 @@ describe("Launcher", () => {
   });
 });
 
-describe("Folders and plugins", () => {
-  it("opens each PD2R folder and the global plugins folder through openFolder", async () => {
+describe("Product folders section", () => {
+  it("opens each PD2R folder and its D2R folder's global plugins through openFolder", async () => {
     const { api, user } = await openSettings("ready");
-    await user.click(tab("Folders and plugins"));
-    const pd2r = within(panel()).getByRole("region", { name: "PD2R" });
-    expect(within(pd2r).getByText("Loads only with PD2R.", { exact: false })).toBeTruthy();
-    expect(within(pd2r).getByText("core-*")).toBeTruthy();
-    const buttons = within(pd2r).getAllByRole("button");
-    for (const b of buttons) await user.click(b);
-    const all = within(panel()).getByRole("region", { name: "All products" });
-    expect(within(all).getByText("Loads for every product.")).toBeTruthy();
-    await user.click(within(all).getByRole("button", { name: "Open plugins folder" }));
+    const folders = within(panel()).getByRole("region", { name: "PD2R folders" });
+    expect(within(folders).getByText("Loads only with PD2R.", { exact: false })).toBeTruthy();
+    expect(within(folders).getByText("Loads for every product in this D2R folder.")).toBeTruthy();
+    for (const b of within(folders).getAllByRole("button")) await user.click(b);
     expect(api.calls.filter((c) => c.name === "openFolder").map((c) => c.args)).toEqual([
       ["pd2r", "saves"],
       ["pd2r", "settings"],
       ["pd2r", "product_plugins"],
-      [null, "global_plugins"],
+      ["pd2r", "global_plugins"],
     ]);
     expect(within(panel()).getByText(/doesn't list, enable or disable plugins/)).toBeTruthy();
-    expect(within(panel()).getByText(/09 isn't installed/)).toBeTruthy();
   });
 
   it("says a plugins folder was created on its first open only", async () => {
     const { user } = await openSettings("ready");
-    await user.click(tab("Folders and plugins"));
-    const open = () => within(within(panel()).getByRole("region", { name: "All products" })).getByRole("button");
+    const open = () => within(within(panel()).getByRole("region", { name: "PD2R folders" })).getAllByRole("button").at(-1)!;
     await user.click(open());
     expect(await screen.findByText(/It didn't exist yet, so the launcher created it empty/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
@@ -268,8 +263,7 @@ describe("Folders and plugins", () => {
     const { user } = await openSettings("ready", (a) => {
       a.openFolder = () => Promise.resolve(false);
     });
-    await user.click(tab("Folders and plugins"));
-    const pd2r = within(panel()).getByRole("region", { name: "PD2R" });
+    const pd2r = within(panel()).getByRole("region", { name: "PD2R folders" });
     await user.click(within(pd2r).getByRole("button", { name: "Open plugins folder" }));
     expect(await screen.findByText("Opened the PD2R plugins folder in File Explorer.")).toBeTruthy();
     expect(screen.queryByText(/created it/)).toBeNull();
@@ -279,8 +273,7 @@ describe("Folders and plugins", () => {
     const { user } = await openSettings("ready", (a) => {
       a.openFolder = reject("access_denied");
     });
-    await user.click(tab("Folders and plugins"));
-    const pd2r = within(panel()).getByRole("region", { name: "PD2R" });
+    const pd2r = within(panel()).getByRole("region", { name: "PD2R folders" });
     await user.click(within(pd2r).getByRole("button", { name: "Open plugins folder" }));
     const alert = await screen.findByRole("alert");
     expect(alert.closest(".toast")?.classList.contains("error")).toBe(true);
@@ -288,12 +281,39 @@ describe("Folders and plugins", () => {
     expect(alert.textContent).not.toMatch(/admin/i);
   });
 
-  it("has no buttons for products that aren't installed", async () => {
-    const { user } = await openSettings("install");
-    await user.click(tab("Folders and plugins"));
-    expect(within(panel()).queryByRole("region", { name: "PD2R" })).toBeNull();
-    expect(within(panel()).getAllByRole("button").map((b) => b.textContent)).toEqual(["Open plugins folder"]);
-    expect(within(panel()).getByText(/PD2R and 09 aren't installed/)).toBeTruthy();
+  it("offers only the global plugins folder until the product is installed", async () => {
+    await openSettings("install");
+    const folders = within(panel()).getByRole("region", { name: "PD2R folders" });
+    expect(within(folders).getAllByRole("button").map((b) => b.textContent)).toEqual(["Open global plugins"]);
+    expect(within(panel()).getByText(/PD2R isn't installed/)).toBeTruthy();
+  });
+});
+
+describe("product isolation", () => {
+  it("changes and opens only the product whose section is shown", async () => {
+    const { api, user } = await openSettings("09-ready", undefined, /· build 3\.4/);
+    expect(tab("09").getAttribute("aria-selected")).toBe("true");
+    await user.click(screen.getByRole("button", { name: "Change…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Choose 09's D2R installation" });
+    const radios = await within(dialog).findAllByRole("radio");
+    await user.click(radios.find((r) => r.getAttribute("aria-checked") !== "true" && !(r as HTMLInputElement).checked)!);
+    await user.click(within(dialog).getByRole("button", { name: "Use this installation" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(within(within(panel()).getByRole("region", { name: "09 folders" })).getAllByRole("button")[0]);
+    for (const name of ["detectGameLocations", "selectGameLocation", "openFolder"]) {
+      const calls = api.calls.filter((c) => c.name === name);
+      expect(calls.length, name).toBeGreaterThan(0);
+      expect(calls.every((c) => c.args[0] === "project-09"), name).toBe(true);
+    }
+  });
+
+  it("keeps the shared preferences out of every product section", async () => {
+    const { user } = await openSettings("ready");
+    for (const name of ["PD2R", "09", "Classic"]) {
+      await user.click(tab(name));
+      expect(within(panel()).queryByRole("switch")).toBeNull();
+      expect(within(panel()).getByRole("region", { name: `${name} game` })).toBeTruthy();
+    }
   });
 });
 
@@ -311,7 +331,7 @@ describe("Troubleshooting", () => {
   it("reviews the full report, re-previews with the log, and saves with Show in folder", async () => {
     const { api, user } = await openSettings("ready");
     await user.click(tab("Troubleshooting"));
-    expect(within(panel()).getByText(/Repair is in PD2R's ⋯ Manage menu/)).toBeTruthy();
+    expect(within(panel()).getByText(/Repair is in the product's ⋯ Manage menu/)).toBeTruthy();
     const exportButton = within(panel()).getByRole("button", { name: "Export diagnostics…" });
     await user.click(exportButton);
     const dialog = await screen.findByRole("dialog", { name: "Review diagnostics before saving" });

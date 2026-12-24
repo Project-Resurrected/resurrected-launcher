@@ -35,7 +35,7 @@ pub fn download_page(compatibility: &Compatibility) -> String {
 /// `loader_unsupported` or `loader_modified`. `manifest` is the one the readiness was assessed against
 /// (installed, else recommended); `allowed` is its [`crate::catalog::Compatibility::allowed_loaders`],
 /// `found` the unsupported or modified file's version (`None` when missing), and `download_page`
-/// is [`download_page`].
+/// is [`download_page`]. `needed_by` is the caller's: this module knows one product.
 pub fn guidance(readiness: &Readiness, manifest: &ReleaseManifest) -> Option<LoaderGuidance> {
     let found = match readiness {
         Readiness::LoaderMissing => None,
@@ -47,6 +47,7 @@ pub fn guidance(readiness: &Readiness, manifest: &ReleaseManifest) -> Option<Loa
         found,
         allowed: manifest.compatibility.allowed_loaders(),
         download_page: download_page(&manifest.compatibility),
+        needed_by: Vec::new(),
     })
 }
 

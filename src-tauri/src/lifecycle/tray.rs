@@ -17,6 +17,7 @@ use tauri::{AppHandle, Emitter, Listener, Manager, Runtime};
 
 use super::icon::{self, Overlay};
 use super::{request, show_main};
+use crate::alpha::STANDARD_PRODUCT;
 use crate::app::{
     self, Launcher, ProductState, Refusal, OUTCOME_EVENT, PROGRESS_EVENT, STATE_EVENT,
 };
@@ -86,12 +87,6 @@ pub fn play<R: Runtime>(app: &AppHandle<R>, product: ProductId) {
     }
 }
 
-/// shortcut: the upper-cased product id ("pd2r" → "PD2R"); use a catalog display
-/// name once a second product gets a release.
-fn short_name(product: &ProductId) -> String {
-    product.0.to_uppercase()
-}
-
 /// The running step's measured % (#307); a step without one shows an empty bar
 /// before the download ends and a full one after it.
 fn percent(p: &ProgressEvent) -> u8 {
@@ -110,7 +105,7 @@ pub fn view(
     progress: Option<&ProgressEvent>,
     failed: Option<OperationKind>,
 ) -> ProductView {
-    let name = short_name(&state.product_id);
+    let name = app::short_name(&state.product_id);
     let action = |act: &str, label: String| Item::Action {
         id: format!("{act}:{}", state.product_id.0),
         label,
@@ -156,7 +151,7 @@ pub fn view(
                 format!("Downloading{target} · {pct}%"),
                 vec![
                     Item::Disabled(format!("Downloading {name} · {pct}%")),
-                    action("cancel", "Cancel download".into()),
+                    action("cancel", format!("Cancel {name} download")),
                 ],
             )
         } else {
@@ -165,7 +160,7 @@ pub fn view(
                 format!("{verb}{target}"),
                 vec![
                     Item::Disabled(format!("{verb} {name}…")),
-                    action("cancel", "Cancel safely".into()),
+                    action("cancel", format!("Cancel {name} safely")),
                 ],
             )
         };
@@ -175,8 +170,8 @@ pub fn view(
             Overlay::Error,
             status.into(),
             vec![
-                action("retry", "Try again".into()),
-                action("show", "Show what happened".into()),
+                action("retry", format!("Try {name} again")),
+                action("show", format!("Show what happened to {name}")),
             ],
         )
     };
@@ -193,6 +188,19 @@ pub fn view(
         .as_ref()
         .map_or("", |r| r.display_version.as_str());
     match &state.readiness {
+        // Another product's game in the same D2R folder: that product shows it.
+        Readiness::Running { .. }
+            if state
+                .running_product
+                .as_ref()
+                .is_some_and(|p| *p != state.product_id) =>
+        {
+            shown(
+                Overlay::Idle,
+                "Waiting for the game to close".into(),
+                vec![],
+            )
+        }
         Readiness::Running { .. } => shown(
             Overlay::Running,
             "Running".into(),
@@ -230,7 +238,7 @@ pub fn view(
                 format!("Update available · {newer}"),
                 [
                     Some(action("update", format!("Update {name}"))),
-                    can_play.then(|| action("play", format!("Play {installed}"))),
+                    can_play.then(|| action("play", format!("Play {name} {installed}"))),
                 ]
                 .into_iter()
                 .flatten()
@@ -241,9 +249,9 @@ pub fn view(
             Overlay::Error,
             "Repair didn't finish".into(),
             [
-                Some(action("show", "Show what happened".into())),
+                Some(action("show", format!("Show what happened to {name}"))),
                 // The mod folder is gone: the backend refuses Play until Repair restores it.
-                (!state.mod_missing).then(|| action("play", format!("Play {installed}"))),
+                (!state.mod_missing).then(|| action("play", format!("Play {name} {installed}"))),
             ]
             .into_iter()
             .flatten()
@@ -300,9 +308,31 @@ fn tooltip(views: &[ProductView]) -> String {
         .join("\n")
 }
 
-/// Products without a release don't appear in the tray.
-fn has_release(state: &ProductState) -> bool {
-    state.installed.is_some() || state.recommended.is_some()
+/// The tray shows a product the player has, or is getting: one they never installed
+/// must not raise its own loader or D2R notes there. With none installed, `alone`
+/// shows the default product as before.
+fn in_tray(state: &ProductState, failed: bool, alone: bool) -> bool {
+    state.installed.is_some()
+        || state.running.is_some()
+        || failed
+        || (alone && state.recommended.is_some() && state.product_id.0 == STANDARD_PRODUCT)
+}
+
+/// The most urgent overlay: an operation's progress, then a problem, a running game
+/// and an update.
+fn overlay(views: &[ProductView]) -> Overlay {
+    let rank = |o: &Overlay| match o {
+        Overlay::Progress(_) => 0,
+        Overlay::Error => 1,
+        Overlay::Running => 2,
+        Overlay::Update => 3,
+        Overlay::Idle => 4,
+    };
+    views
+        .iter()
+        .map(|v| v.overlay)
+        .min_by_key(rank)
+        .unwrap_or(Overlay::Idle)
 }
 
 enum Msg {
@@ -429,8 +459,10 @@ impl Model {
             .into_iter()
             .filter_map(|id| block_on(app::get_product_state(app.state(), id)).ok())
             .map(|v| v.data)
-            .filter(has_release)
             .collect();
+        let alone = self.states.iter().all(|s| s.installed.is_none());
+        self.states
+            .retain(|s| in_tray(s, self.failed.contains_key(&s.product_id), alone));
         clear_stale(&mut self.failed, &self.states);
     }
 
@@ -544,10 +576,7 @@ fn apply<R: Runtime>(
     if shown.as_ref().is_some_and(|s| s.views == views) {
         return;
     }
-    // shortcut: the icon follows the first product (only PD2R has a release);
-    // pick the most urgent overlay once a second product ships.
-    let overlay = views.first().map_or(Overlay::Idle, |v| v.overlay);
-    let _ = tray.set_icon(Some(icon::draw(overlay)));
+    let _ = tray.set_icon(Some(icon::draw(overlay(&views))));
     let _ = tray.set_tooltip(Some(tooltip(&views)));
     match shown {
         // Same items (e.g. only the % changed): update their text in place, so a
@@ -650,6 +679,8 @@ mod tests {
             cancelling: false,
             startup_failed: None,
             mod_missing: false,
+            coming_soon: false,
+            running_product: None,
         }
     }
 
@@ -681,7 +712,10 @@ mod tests {
         assert_eq!(v.overlay, Overlay::Update);
         assert_eq!(
             labels(&v),
-            ["Update PD2R [update:pd2r]", "Play 0.4.1 alpha [play:pd2r]"]
+            [
+                "Update PD2R [update:pd2r]",
+                "Play PD2R 0.4.1 alpha [play:pd2r]"
+            ]
         );
     }
 
@@ -777,7 +811,7 @@ mod tests {
             labels(&v),
             [
                 "Downloading PD2R · 52% (disabled)",
-                "Cancel download [cancel:pd2r]"
+                "Cancel PD2R download [cancel:pd2r]"
             ]
         );
     }
@@ -792,7 +826,10 @@ mod tests {
         assert_eq!(v.overlay, Overlay::Error);
         assert_eq!(
             labels(&v),
-            ["Try again [retry:pd2r]", "Show what happened [show:pd2r]"]
+            [
+                "Try PD2R again [retry:pd2r]",
+                "Show what happened to PD2R [show:pd2r]"
+            ]
         );
     }
 
@@ -846,10 +883,41 @@ mod tests {
     }
 
     #[test]
-    fn products_without_a_release_are_left_out() {
-        let mut s = state(Readiness::NotInstalled, None, "x");
-        s.recommended = None;
-        assert!(!has_release(&s));
+    fn only_products_the_player_has_are_shown() {
+        let mut classic = state(Readiness::LoaderMissing, None, "0.1.0");
+        classic.product_id = ProductId("project-classic".into());
+        assert!(!in_tray(&classic, false, false));
+        assert!(!in_tray(&classic, false, true));
+        assert!(in_tray(&classic, true, false), "its install failed");
+        let mut pd2r = state(Readiness::NotInstalled, None, "x");
+        assert!(in_tray(&pd2r, false, true));
+        assert!(!in_tray(&pd2r, false, false));
+        pd2r.recommended = None;
+        assert!(!in_tray(&pd2r, false, true));
+    }
+
+    #[test]
+    fn each_product_has_its_own_items_and_the_icon_shows_the_most_urgent() {
+        let pd2r = state(Readiness::Ready, Some("0.9.0"), "0.9.0");
+        let mut classic = state(Readiness::UpdateAvailable, Some("0.1.0"), "0.2.0");
+        classic.product_id = ProductId("project-classic".into());
+        let views = [view(&pd2r, None, None), view(&classic, None, None)];
+        assert_eq!(overlay(&views), Overlay::Update);
+        assert_eq!(
+            labels(&views[1]),
+            [
+                "Update Classic [update:project-classic]",
+                "Play Classic 0.1.0 alpha [play:project-classic]"
+            ]
+        );
+
+        // One game folder: only the product being played says it runs.
+        classic.readiness = Readiness::Running { since: 1 };
+        classic.running_product = Some(classic.product_id.clone());
+        let mut nine = classic.clone();
+        nine.product_id = ProductId("project-09".into());
+        assert_eq!(view(&classic, None, None).overlay, Overlay::Running);
+        assert_eq!(view(&nine, None, None).overlay, Overlay::Idle);
     }
 
     fn running(kind: OperationKind, phase: Option<Phase>) -> ProductView {
@@ -875,7 +943,7 @@ mod tests {
             labels(&v),
             [
                 "Uninstalling PD2R… (disabled)",
-                "Cancel safely [cancel:pd2r]"
+                "Cancel PD2R safely [cancel:pd2r]"
             ]
         );
         let v = running(OperationKind::Repair, Some(Phase::Planning));

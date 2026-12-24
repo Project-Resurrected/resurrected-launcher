@@ -44,7 +44,7 @@ Not yet proven: compatibility with real PD2R release archives (slice 3 gate in #
 
 ## Cinzel Regular (bundled font)
 
-The product page logo lockup sets its "Project" and "09" lines in Cinzel Regular (#262).
+The product page logo lockup sets its "Project" line in Cinzel Regular (#262).
 
 | | |
 | --- | --- |

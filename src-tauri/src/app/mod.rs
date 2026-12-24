@@ -52,6 +52,7 @@ use crate::contract::{PingResponse, Versioned, UMBRELLA_DISPLAY_NAME};
 pub use game::{
     CatalogState, Desktop, LocationView, ProductState, StartupFailed, SystemDesktop, STATE_EVENT,
 };
+pub(crate) use news::short_name;
 pub use news::{product_pages, NewsItem, NewsState, COMMUNITY_URL, DEFAULT_NEWS_URL};
 pub use operations::{
     CachedReleases, ConflictView, InspectionView, Launcher, RecoveryView, Refusal, Release,

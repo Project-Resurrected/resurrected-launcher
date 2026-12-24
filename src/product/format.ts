@@ -184,7 +184,8 @@ export function operationFailureText(error: unknown, short: string): string {
       return `Not enough free disk space: ${spaceText(e.message)}Free up space, then try again.`;
     case "operation_in_progress":
       // The same code means the launcher is quitting, so the copy fits both.
-      return `${short} is busy with another change, or the launcher is closing. Wait a moment, then try again.`;
+      // Another product's operation refuses Play and location changes too.
+      return "The launcher is busy with another change, or is closing. Wait for it to finish, then try again.";
     case "recovery_required":
       if (e.message.startsWith("Alpha League refused: HeldExtensions(")) {
         return heldExtensionsText(e.message);
@@ -207,7 +208,7 @@ export function operationFailureText(error: unknown, short: string): string {
     case "product_not_installed":
       return `${short} isn't installed at this D2R location.`;
     case "d2r_not_found":
-      return "Diablo II: Resurrected wasn't found. Choose its folder in Settings → Game.";
+      return `Diablo II: Resurrected wasn't found. Choose its folder in Settings → ${short}.`;
     case "game_build_unsupported":
     case "loader_not_ready":
       return `${short} can't be played yet. Its page says what to do.`;

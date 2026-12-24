@@ -8,7 +8,11 @@ Resurrected Launcher installs, updates and starts Diablo II: Resurrected mods. I
 ## Products
 
 - **Project Diablo 2: Resurrected**: alpha, available now.
-- **Diablo II: Resurrected 09**: coming soon.
+- **Resurrected 09**: Lord of Destruction as it played in 1.09d.
+- **Resurrected Classic**: Diablo II as it played in 1.06b, before the expansion.
+
+PD2R and the other two need different D2RLoader versions, and one Diablo II: Resurrected folder holds one
+D2RLoader. To play both, keep a second copy of the game folder and choose it under Settings → 09 or Classic.
 
 ## Features
 

@@ -322,7 +322,10 @@ impl Launcher {
 
         let cancel = Arc::new(AtomicBool::new(false));
         let _reserved = self.reserve_alpha(&product, &cancel)?;
-        let d2r = self.d2r_root(&*locked(&self.state)?)?;
+        let d2r = self.d2r_root(
+            &*locked(&self.state)?,
+            &ProductId(STANDARD_PRODUCT.to_owned()),
+        )?;
         alpha::check_game_build(&d2r, &alpha_manifest).map_err(refused)?;
         self.refuse_running_game(&d2r)?;
         let host = GameAware {

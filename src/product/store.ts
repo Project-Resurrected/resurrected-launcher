@@ -16,7 +16,6 @@ export interface ProductData {
 export type ProductMap = Record<string, ProductData>;
 
 const empty: ProductData = { state: null, error: null, samples: [], backups: [] };
-const withRelease = PRODUCTS.filter((p) => p.hasRelease);
 
 const asError = (e: unknown): LauncherError =>
   isLauncherError(e) ? e : { code: "internal", message: e instanceof Error ? e.message : String(e) };
@@ -31,7 +30,7 @@ const startups = new WeakMap<LauncherApi, Promise<void>>();
 export function startup(api: LauncherApi): Promise<void> {
   let done = startups.get(api);
   if (!done) {
-    done = Promise.all(withRelease.map((p) => api.recoverProduct(p.id).catch(() => undefined))).then(() => {
+    done = Promise.all(PRODUCTS.map((p) => api.recoverProduct(p.id).catch(() => undefined))).then(() => {
       // A failed refresh is reported in state: every product's `catalog` says `failed`.
       api.refreshCatalog().catch(() => undefined);
     });
@@ -167,19 +166,19 @@ export interface Products {
 }
 
 /**
- * Product state and progress for every product with a release. After startup recovery, re-reads
+ * Product state and progress for every product. After startup recovery, re-reads
  * state on `product-state-changed`, `operation-progress` and `operation-outcome`, collects
  * progress events while an operation runs, and keeps clean-install backup locations until dismissed.
  */
 export function useProducts(api: LauncherApi): Products {
   const [products, setProducts] = useState<ProductMap>(() =>
-    Object.fromEntries(withRelease.map((p) => [p.id, empty])),
+    Object.fromEntries(PRODUCTS.map((p) => [p.id, empty])),
   );
 
   const refresh = useMemo(() => {
     const readAll = async () => {
       await Promise.all(
-        withRelease.map(async (p) => {
+        PRODUCTS.map(async (p) => {
           try {
             const state = await api.getProductState(p.id);
             setProducts((m) => ({
@@ -208,7 +207,7 @@ export function useProducts(api: LauncherApi): Products {
     const sub = subscribe(
       api.onStateChanged(reread),
       api.onProgress((event) => {
-        if (!withRelease.some((p) => p.id === event.product_id)) return;
+        if (!PRODUCTS.some((p) => p.id === event.product_id)) return;
         setProducts((m) => {
           const cur = m[event.product_id];
           if (!cur) return m;
@@ -218,7 +217,7 @@ export function useProducts(api: LauncherApi): Products {
         reread();
       }),
       api.onOutcome((o) => {
-        if (!withRelease.some((p) => p.id === o.product_id)) return;
+        if (!PRODUCTS.some((p) => p.id === o.product_id)) return;
         if (o.status === "succeeded" && o.report.clean_install_backups.length > 0) {
           const backups = o.report.clean_install_backups;
           setProducts((m) => (m[o.product_id] ? { ...m, [o.product_id]: { ...m[o.product_id], backups } } : m));

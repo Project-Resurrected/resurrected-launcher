@@ -81,7 +81,7 @@ pub enum Folder {
     Settings,
     /// `<product root>\d2rloader\plugins`: loads only with that product.
     ProductPlugins,
-    /// `<D2R>\d2rloader\plugins`: loads with every product.
+    /// `<D2R>\d2rloader\plugins`: loads with every product in the product's D2R folder.
     GlobalPlugins,
     /// The newest clean-install backup beside the product root (#156).
     CleanInstallBackup,
@@ -93,20 +93,12 @@ fn not_installed(why: String) -> LauncherError {
 
 impl Launcher {
     /// The D2R root and the folder `folder` names, built from native state only.
-    fn folder(
-        &self,
-        product: Option<&ProductId>,
-        folder: Folder,
-    ) -> Result<(PathBuf, PathBuf), LauncherError> {
+    fn folder(&self, p: &ProductId, folder: Folder) -> Result<(PathBuf, PathBuf), LauncherError> {
         let mut state = locked(&self.state)?;
-        let d2r = self.d2r_root(&state)?;
-        let release = match (folder, product) {
-            (Folder::GlobalPlugins, None) => None,
-            (Folder::GlobalPlugins, Some(_)) => {
-                return Err(invalid("global plugins belong to no product"))
-            }
-            (_, None) => return Err(invalid("this folder needs a product")),
-            (_, Some(p)) => match state.installed_release(p).cloned() {
+        let d2r = self.d2r_root(&state, p)?;
+        let release = match folder {
+            Folder::GlobalPlugins => None,
+            _ => match state.installed_release(p).cloned() {
                 Some(record) => Some(self.releases.installed(&mut state, &record)?),
                 // Uninstalled (#156): saves, files the launcher didn't install and
                 // backups stay where the offered release puts them. Plugins don't:
@@ -218,15 +210,15 @@ pub async fn get_release_notes(
 
 /// `open_folder`: opens one of the [`Folder`]s in Explorer. A missing plugins
 /// folder is created first; a missing saves or settings folder is
-/// `ProductNotInstalled`. `product_id` is `None` for global plugins only.
+/// `ProductNotInstalled`.
 /// `true` when this call created the folder.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn open_folder(
     launcher: State<'_, Arc<Launcher>>,
-    product_id: Option<ProductId>,
+    product_id: ProductId,
     folder: Folder,
 ) -> Result<Versioned<bool>, LauncherError> {
-    let (d2r, dir) = launcher.folder(product_id.as_ref(), folder)?;
+    let (d2r, dir) = launcher.folder(&product_id, folder)?;
     let created = !dir.is_dir();
     if created {
         match folder {

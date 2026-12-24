@@ -31,7 +31,7 @@ The product page's news feed (bottom right, `docs/specs/launcher-ui.md`) reads o
 | --- | --- |
 | `schema_version` | `1`. Any other value rejects the file. |
 | `items` | At most 50 items, across all products and kinds. |
-| `product_id` | A catalog product id (`pd2r`, `project-forever`, `project-09`), by the catalog's rule: 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or digit. Items for other products are ignored. |
+| `product_id` | A catalog product id (`pd2r`, `project-09`, `project-classic`), by the catalog's rule: 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or digit. Items for other products are ignored. |
 | `kind` | `announcement` (tag "Announcement") or `guide` (tag "Guide") are shown. `release_notes` and any other kind are dropped, because Patch Notes owns release notes. |
 | `title` | Plain text, 1 to 120 characters after trimming. No control or bidirectional-override characters. It is never parsed as HTML. |
 | `summary` | Optional short description shown under the title ([#139](https://github.com/Project-Resurrected/resurrected-launcher/issues/139)). When present, the same rule as `title` with 1 to 200 characters. The feed shows two lines at most. |
@@ -44,4 +44,4 @@ The feed shows a product's first three items, newest first. A date-only `publish
 
 ## "About <product>"
 
-`open_product_page(product_id)` opens a page from `src/product-pages.json`, which Rust bundles at build time (`include_str!`) and the frontend imports, so there is one table. It is never fetched. Today only `pd2r` has one (its public GitHub repo). The button appears on every product without a release that has an entry. A product without an entry shows **Follow for updates on Discord ↗** instead, which calls `open_community_page()` directly: it takes nothing and opens the project Discord bundled in Rust (`COMMUNITY_URL`, `https://discord.com/invite/KWGqVxmpDR`, checked by the link rule) (#135). Forever and 09 get a page when their repositories are public.
+`open_product_page(product_id)` opens a page from `src/products.json`, which Rust bundles at build time (`include_str!`) and the frontend imports, so there is one table. It is never fetched. Every listed product has one, its GitHub repository. No page shows the button today. A product without a release shows **Follow for updates on Discord ↗**, which calls `open_community_page()` directly: it takes nothing and opens the project Discord bundled in Rust (`COMMUNITY_URL`, `https://discord.com/invite/KWGqVxmpDR`, checked by the link rule) (#135).

@@ -30,20 +30,20 @@ export function LocationDialog({ product, onClose }: { product: Product; onClose
 
   useEffect(() => {
     let live = true;
-    api.detectGameLocations().then(
+    api.detectGameLocations(product.id).then(
       (l) => live && setLocations(l),
       () => live && setLocations([]),
     );
     return () => {
       live = false;
     };
-  }, [api]);
+  }, [api, product.id]);
 
   const use = async () => {
     setUsing(true);
     setError(null);
     try {
-      await api.selectGameLocation(picked);
+      await api.selectGameLocation(product.id, picked);
       onClose(true);
     } catch (e) {
       const code = isLauncherError(e) ? e.code : null;
@@ -63,7 +63,7 @@ export function LocationDialog({ product, onClose }: { product: Product; onClose
     setBrowsing(true);
     setError(null);
     try {
-      if (await api.chooseGameLocation()) return onClose(true);
+      if (await api.chooseGameLocation(product.id)) return onClose(true);
     } catch (e) {
       setError(
         isLauncherError(e) && e.code === "d2r_not_found"
@@ -77,7 +77,7 @@ export function LocationDialog({ product, onClose }: { product: Product; onClose
   const count = locations?.length ?? 0;
   return (
     <Dialog
-      title="Choose your D2R installation"
+      title={`Choose ${product.short}'s D2R installation`}
       onClose={() => onClose(false)}
       actions={
         <>
@@ -101,7 +101,7 @@ export function LocationDialog({ product, onClose }: { product: Product; onClose
           ? "Looking for installations…"
           : count === 0
             ? "No installations were found. Browse for the folder that contains D2R.exe."
-            : `${count === 1 ? "One installation was" : `${count} installations were`} found. The launcher remembers the one you pick, and you can change it later in Settings. Nothing is moved or copied.`}
+            : `${count === 1 ? "One installation was" : `${count} installations were`} found. ${product.short} uses the one you pick, and you can change it later in Settings. Nothing is moved or copied.`}
       </p>
       {count > 0 && (
         <div className="choices" role="radiogroup" aria-label="D2R installations">

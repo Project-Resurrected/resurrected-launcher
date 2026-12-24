@@ -110,6 +110,47 @@ const LOCATIONS: GameLocation[] = [
   { path: "D:\\Games\\Diablo II Resurrected", build: "3.3.0", store: "unknown", installed_products: [] },
 ];
 
+/** 09 and Classic need an older D2RLoader than PD2R, so they live in their own copy of D2R. */
+const SIBLING_LOCATION: GameLocation = {
+  path: "D:\\Games\\Diablo II Resurrected (1.3.1)",
+  build: "3.4.95032",
+  store: "unknown",
+  installed_products: ["project-09", "project-classic"],
+};
+const siblingRelease = (id: string) => ({ release_id: `${id}-0.1.0`, display_version: "0.1.0" });
+const siblingNotes = (id: string, notes: string): ReleaseNotes => ({
+  ...siblingRelease(id),
+  release_date: iso(1),
+  status: "alpha",
+  notes,
+});
+const SIBLING_NOTES = {
+  "project-09": siblingNotes(
+    "project-09",
+    `Lord of Destruction 1.09d on Diablo II: Resurrected.
+
+#### Items and drops
+
+- Uniques, sets, runewords, affixes, cube recipes and treasure classes come from 1.09d.
+
+#### Skills
+
+- Skill values from 1.09d, with no synergies.`,
+  ),
+  "project-classic": siblingNotes(
+    "project-classic",
+    `Diablo II before the expansion, as it played in 1.06b.
+
+#### Characters
+
+- Five classes and four acts, with 1.06b's skills and no synergies.
+
+#### Monsters
+
+- No monster is immune, and each extra player adds a full life bar.`,
+  ),
+};
+
 const NEWS: Record<string, NewsState> = {
   pd2r: {
     status: "ok",
@@ -130,6 +171,7 @@ const NEWS: Record<string, NewsState> = {
     ],
   },
   "project-09": { status: "ok", items: [] },
+  "project-classic": { status: "ok", items: [] },
 };
 
 const OFFLINE_NEWS: Record<string, NewsState> = {
@@ -207,7 +249,7 @@ export const SCENES: readonly Scene[] = [
     label: "Loader not ready",
     state: base({
       readiness: { status: "loader_missing" },
-      loader_guidance: { found: null, allowed: ["1.3.1-beta"], download_page: "https://d2rloader.net/download.html" },
+      loader_guidance: { found: null, allowed: ["1.3.1-beta"], download_page: "https://d2rloader.net/download.html", needed_by: [] },
     }),
   }),
   scene({
@@ -215,7 +257,7 @@ export const SCENES: readonly Scene[] = [
     label: "Loader not official",
     state: base({
       readiness: { status: "loader_modified", file: "D2RLoader.exe", version: "1.3.1-beta" },
-      loader_guidance: { found: "1.3.1-beta", allowed: ["1.3.1-beta"], download_page: "https://d2rloader.net/download.html" },
+      loader_guidance: { found: "1.3.1-beta", allowed: ["1.3.1-beta"], download_page: "https://d2rloader.net/download.html", needed_by: [] },
     }),
   }),
   scene({ key: "install", label: "Ready to install", state: base(notInstalled), notes: [r("0.4.2", 3, NOTES_042)] }),
@@ -338,7 +380,7 @@ export const SCENES: readonly Scene[] = [
     state: base({
       installed: installed("0.4.1"),
       readiness: { status: "loader_unsupported", found: "1.4.0", allowed: ["1.3.1-beta"], update_fixes: true },
-      loader_guidance: { found: "1.4.0", allowed: ["1.3.1-beta"], download_page: "https://d2rloader.net/download.html" },
+      loader_guidance: { found: "1.4.0", allowed: ["1.3.1-beta"], download_page: "https://d2rloader.net/download.html", needed_by: [] },
     }),
     notes: NOTES_UPDATE,
   }),
@@ -393,7 +435,45 @@ export const SCENES: readonly Scene[] = [
     notes: [],
     news: OFFLINE_NEWS,
   }),
-  scene({ key: "coming-soon", label: "Coming soon", product: "project-09", state: base() }),
+  scene({
+    key: "coming-soon",
+    label: "Coming soon",
+    product: "project-09",
+    state: base({ ...notInstalled, product_id: "project-09", recommended: null, coming_soon: true }),
+  }),
+  ...(["project-09", "project-classic"] as const).flatMap((id) => {
+    const key = id === "project-09" ? "09" : "classic";
+    const own = { product_id: id, location: SIBLING_LOCATION, recommended: siblingRelease(id) };
+    const notes = [SIBLING_NOTES[id]];
+    return [
+      scene({
+        key: `${key}-ready`,
+        label: `${key} ready`,
+        product: id,
+        notes,
+        state: base({ ...own, installed: { ...installed("0.1.0"), ...siblingRelease(id), product_id: id } }),
+      }),
+      scene({ key: `${key}-install`, label: `${key} ready to install`, product: id, notes, state: base({ ...own, ...notInstalled }) }),
+      scene({
+        key: `${key}-shared-loader`,
+        label: `${key} needs its own D2R folder`,
+        product: id,
+        notes,
+        state: base({
+          ...own,
+          installed: null,
+          location: LOCATION,
+          readiness: { status: "loader_unsupported", found: "1.4.0-beta", allowed: ["1.3.1-beta"], update_fixes: false },
+          loader_guidance: {
+            found: "1.4.0-beta",
+            allowed: ["1.3.1-beta"],
+            download_page: "https://d2rloader.net/download.html",
+            needed_by: ["pd2r"],
+          },
+        }),
+      }),
+    ];
+  }),
   scene({
     key: "quit-busy",
     label: "Quit while busy",
@@ -763,21 +843,21 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
       return Promise.resolve();
     },
 
-    detectGameLocations() {
-      record("detectGameLocations");
+    detectGameLocations(id) {
+      record("detectGameLocations", id);
       detected = structuredClone(s.locations);
       return Promise.resolve(structuredClone(detected));
     },
-    selectGameLocation(index) {
-      record("selectGameLocation", index);
+    selectGameLocation(id, index) {
+      record("selectGameLocation", id, index);
       if (state.readiness.status === "running") return refuse("game_running", "Quit the game first.");
       const chosen = detected[index];
       if (!chosen) return refuse("invalid_request", "No such detected location.");
       set({ location: chosen, readiness: state.installed ? { status: "ready" } : { status: "not_installed" } });
       return Promise.resolve(structuredClone(chosen));
     },
-    chooseGameLocation() {
-      record("chooseGameLocation");
+    chooseGameLocation(id) {
+      record("chooseGameLocation", id);
       if (state.readiness.status === "running") return refuse("game_running", "Quit the game first.");
       const chosen = api.picked;
       if (!chosen) return Promise.resolve(null);

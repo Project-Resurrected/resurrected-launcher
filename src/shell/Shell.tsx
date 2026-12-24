@@ -90,8 +90,10 @@ function Window({ product, open, tab }: ShellProps) {
         out[p.id] = null;
         continue;
       }
+      // A game in a shared D2R folder is only the badge of the product being played.
+      const other = d.state.running_product && d.state.running_product !== p.id;
       const j = journeyOf(d.state, d.samples.at(-1)?.event ?? null);
-      out[p.id] = badgeOf(j, progressStats(d.samples).percent);
+      out[p.id] = other ? null : badgeOf(j, progressStats(d.samples).percent);
     }
     return out;
   }, [products]);
@@ -113,7 +115,7 @@ function Window({ product, open, tab }: ShellProps) {
     <div className="window">
       <TitleBar />
       <div className="launcher-header">
-        <AccountControl settingsOpen={view.kind === "settings"} onOpenSettings={() => select({ kind: "settings" })} />
+        <AccountControl settingsOpen={view.kind === "settings"} onOpenSettings={() => select({ kind: "settings", tab: view.kind === "product" ? view.id : view.tab })} />
       </div>
       <Sidebar view={view} badges={badges} onSelect={select} />
       <main className="main" aria-label={current ? current.name : "Settings"}>

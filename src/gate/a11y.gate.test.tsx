@@ -91,7 +91,7 @@ describe("axe-core: every journey state, Patch Notes", () => {
   });
 });
 
-const PANELS = ["Game", "Launcher", "Folders and plugins", "Troubleshooting"];
+const PANELS = ["PD2R", "09", "Classic", "Launcher", "Troubleshooting"];
 
 describe("axe-core: every Settings panel", () => {
   it.each(PANELS)("%s", async (panel) => {
@@ -100,7 +100,7 @@ describe("axe-core: every Settings panel", () => {
     await openSettings(user);
     await user.click(screen.getByRole("tab", { name: panel }));
     expect(screen.getByRole("tabpanel")).toBeTruthy();
-    await screen.findByText(/build 3\.3\.0|Start with Windows|PD2R plugins|Export diagnostics…/);
+    await screen.findByText(/Diablo II: Resurrected location|Start with Windows|Export diagnostics…/);
     expect(await violations()).toEqual([]);
   });
 

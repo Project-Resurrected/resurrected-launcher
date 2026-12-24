@@ -51,7 +51,7 @@ describe("startup", () => {
     let finish!: () => void;
     api = createFixtureApi("ready");
     const recover = api.recoverProduct;
-    api.recoverProduct = (id) => new Promise((ok) => (finish = () => ok(recover(id))));
+    api.recoverProduct = (id) => (id === "pd2r" ? new Promise((ok) => (finish = () => ok(recover(id)))) : recover(id));
     render(
       <ApiContext.Provider value={api}>
         <ToastProvider>
@@ -70,7 +70,7 @@ describe("startup", () => {
     let finish!: () => void;
     api = createFixtureApi("blocked");
     const recover = api.recoverProduct;
-    api.recoverProduct = (id) => new Promise((ok) => (finish = () => ok(recover(id))));
+    api.recoverProduct = (id) => (id === "pd2r" ? new Promise((ok) => (finish = () => ok(recover(id)))) : recover(id));
     render(
       <ApiContext.Provider value={api}>
         <ToastProvider>
@@ -127,15 +127,16 @@ describe("state re-reads", () => {
   });
 
   it("coalesces a burst of events into at most two reads", async () => {
+    const reads = (a: FixtureApi) => a.calls.filter((c) => c.name === "getProductState" && c.args[0] === "pd2r").length;
     const { api } = mount("downloading");
     await loaded();
-    await waitFor(() => expect(count(api, "getProductState")).toBeGreaterThan(0));
-    const before = count(api, "getProductState");
+    await waitFor(() => expect(reads(api)).toBeGreaterThan(0));
+    const before = reads(api);
     await act(async () => {
       for (let i = 0; i < 20; i++) api.emitProgress(api.scene.progress![0]);
     });
-    await waitFor(() => expect(count(api, "getProductState")).toBeGreaterThan(before));
-    expect(count(api, "getProductState") - before).toBeLessThanOrEqual(2);
+    await waitFor(() => expect(reads(api)).toBeGreaterThan(before));
+    expect(reads(api) - before).toBeLessThanOrEqual(2);
   });
 });
 

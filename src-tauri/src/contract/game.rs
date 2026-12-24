@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::ErrorCode;
+use super::{ErrorCode, ProductId};
 
 /// Where a D2R installation was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +137,9 @@ pub struct LoaderGuidance {
     /// Resolved natively from the release's loader pin
     /// (`game::loader_setup::download_page`); never supplied by the frontend.
     pub download_page: String,
+    /// Other installed products that use this D2R folder and allow the loader found:
+    /// replacing it would stop them, so the player gives this product its own folder.
+    pub needed_by: Vec<ProductId>,
 }
 
 /// D2RLoader's website, for pins older than its GitHub releases (before 1.4).
@@ -291,13 +294,15 @@ mod tests {
             found: None,
             allowed: vec!["1.3.1-beta".into()],
             download_page: LOADER_DOWNLOAD_PAGE.into(),
+            needed_by: vec![ProductId("pd2r".into())],
         };
         round_trip(
             &guidance,
             json!({
                 "found": null,
                 "allowed": ["1.3.1-beta"],
-                "download_page": "https://d2rloader.net/download.html"
+                "download_page": "https://d2rloader.net/download.html",
+                "needed_by": ["pd2r"]
             }),
         );
         let game = RunningGame {

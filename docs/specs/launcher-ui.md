@@ -57,7 +57,7 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 
 **Sidebar** (220px, `--rail`):
 - Umbrella branding at the top: `/` glyph in accent at 44px, plus **Project Resurrected** in uppercase, 16px, weight 900. The label is provisional and lives in one swappable place.
-- A text-only product list in this order: Project Diablo 2: Resurrected, Diablo II: Resurrected Forever, Diablo II: Resurrected 09. The active product is white with a 2px accent inset, and the others are muted. Items are 16px apart vertically (16px padding each side of the name; #135).
+- A text-only product list in this order: Project Diablo 2: Resurrected, Resurrected 09, Resurrected Classic. The active product is white with a 2px accent inset, and the others are muted. Items are 16px apart vertically (16px padding each side of the name; #135).
 - Community links (GitHub, Discord, Ko-fi) sit at the bottom of the sidebar, 34px from the bottom edge.
 - There is no Home entry; the launcher opens on a product. D2R Tools does not appear.
 
@@ -92,24 +92,22 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 - The installed release's notes ship with it and display offline. Newer releases offline show "Patch notes for newer releases need a connection. Retry".
 
 **Rules for both tabs:**
-- **Products without a release** (Forever and 09 today) show no tabs. They get only the Coming soon ribbon, the description and one outlined link button, with no install, date, signup or account. A product with a bundled public page shows **About <product>**, which opens it (#80, `docs/specs/news-feed.md`). A product without one shows **Follow for updates on Discord ↗**, which opens the bundled project Discord directly, with no dialog. Forever and 09 show Follow today (#135).
+- **A product the cached feed offers no release of, and that isn't installed** (`ProductState.coming_soon`) shows no tabs. It gets only the Coming soon ribbon, the description and **Follow for updates on Discord ↗**, which opens the bundled project Discord directly (#135), with no install, date, signup or account. The page appears by itself once the feed offers a release.
 - **Default tab**: Overview. The first launch after an update installs opens Patch Notes once, on the new release.
 
 **Settings** (layout B, approved in [#19](https://github.com/Project-Resurrected/resurrected-launcher/issues/19)):
 - Type scale and contrast (#135): body 16px in `--text`; row labels 18px; sub-nav tabs 17px in `--hero-copy` (selected `--text`), 14px vertical padding with 4px between tabs; hints, notes and notices 15px in `--hero-copy`; section labels 13px uppercase in `--hero-copy`; the heading 30px; rows have 20px vertical padding.
-- Opens in the main area. A 220px sub-nav holds the tabs **Game · Launcher · Folders and plugins · Troubleshooting**. One panel shows at a time, and each row has a label, a hint and a right-hand control.
-- **Game**:
-  - The D2R location with its store and build, and "Change…", which opens the location dialog. Choosing a location moves nothing.
+- Opens in the main area. A 220px sub-nav holds the tabs **PD2R · 09 · Classic · Launcher · Troubleshooting**, and opens on the product last shown. One panel shows at a time, and each row has a label, a hint and a right-hand control.
+- **One tab per product**. Nothing in it changes another product.
+  - **Game**: the D2R location with its store and build, and "Change…", which opens the location dialog for that product. Choosing a location moves nothing. When other products use the same folder, the row names them and says only this product moves.
   - Browsing to a folder without `D2R.exe` shows an inline error, and a notice reports the recheck result.
   - While the game runs, the control is disabled with "Quit the game to change this"; while an operation runs, with "Wait for the update to finish" ([#272](https://github.com/Project-Resurrected/resurrected-launcher/issues/272)).
+  - **Folders**: saves, settings and filters, the product's plugins ("Loads only with PD2R"), and **Global plugins** of its D2R folder ("Loads for every product in this D2R folder"). Before the product is installed only Global plugins has a button.
+  - Opening a missing plugins folder for the first time creates it. A failure shows a red toast and never asks for administrator rights.
+  - A note says the launcher doesn't list, enable or disable plugins.
 - **Launcher**: **Start with Windows** switch, off by default, which opens to the tray.
 - **Launcher → Launcher version** (#28): the version and its update status, with **Check for updates**. When an update is ready or has failed, the control becomes Restart to update or Try again (see [Launcher self-update](#launcher-self-update)).
 - **Launcher → Download launcher updates automatically** (#28): switch, on by default. Hint when on: "Updates download in the background and install when you restart or Quit." Hint when off: "You'll be told when an update is available. Nothing downloads until you choose Download."
-- **Folders and plugins**:
-  - A PD2R group: saves, settings and filters, and **PD2R plugins** ("Loads only with PD2R", with the `core-*` note).
-  - An All products group: **Global plugins** ("Loads for every product").
-  - Opening a missing plugins folder for the first time creates it. A failure shows a red toast and never asks for administrator rights.
-  - There are no buttons for products that aren't installed. A note says the launcher doesn't list, enable or disable plugins.
 - **Troubleshooting**:
   - "Export diagnostics" on a product page opens Settings on this tab ([#272](https://github.com/Project-Resurrected/resurrected-launcher/issues/272)).
   - "Export diagnostics…" opens a review dialog: the full report text, a never-included list, the Windows user name replaced by `<you>`, and an optional launcher-log checkbox.
@@ -137,15 +135,14 @@ Variant A (plain menu), approved in [#27](https://github.com/Project-Resurrected
   - Progress: a bar along the bottom edge in accent over `--line`, filled to the %.
   - Error: `!` on a `--button` square, bottom-right.
   The icon sits on its own dark square, so it reads on both dark and light taskbars. Windows 11 puts new icons in the ⌃ overflow by default, and the launcher does not try to change that.
-- **Tooltip**: "Project Resurrected", then "PD2R: <status>" (for example "Ready · alpha 0.4.2 (latest)" or "Downloading alpha 0.4.2 · 52%").
+- **Tooltip**: "Project Resurrected", then one line per listed product, "PD2R: <status>" (for example "Ready · alpha 0.4.2 (latest)" or "Downloading alpha 0.4.2 · 52%").
 - **Left-click**: opens the window, restoring and focusing it if it is hidden or minimised. It never hides the window.
 - **Right-click**: a native Windows menu that follows the system theme:
   1. **Open Project Resurrected** (bold, the default item)
   2. separator
-  3. The PD2R action for the state: Play PD2R · Update PD2R and Play 0.4.1 · a disabled "PD2R is running" · a disabled "Downloading PD2R · 52%" and Cancel download · Try again and Show what happened (opens the window).
+  3. For each installed product, or PD2R when none is installed, the action for the state, naming the product: Play PD2R · Update PD2R and Play 0.4.1 · a disabled "PD2R is running" · a disabled "Downloading PD2R · 52%" and Cancel download · Try again and Show what happened (opens the window).
   4. separator
   5. **Quit**
-- Products without a release (Forever and 09 today) don't appear in the menu.
 - Tray actions don't open the window, except Show what happened.
 - **Closing the window** hides it to the tray. The first close ever shows one Windows notification: "Still running in the tray. Downloads and update checks carry on here. To exit, right-click the icon and choose Quit." There are no other tray notifications in v1.
 - **Start with Windows** starts in the tray only: no window and no notification.
@@ -178,8 +175,9 @@ Every state keeps the hero, ribbon, title and description. The state appears in 
 | State | Key | Treatment |
 | --- | --- | --- |
 | D2R not found | `d2r-missing` | "Locate D2R", a red dot with "wasn't found on this PC", and a notice to choose the folder with `D2R.exe`. Nothing is moved or copied. |
-| Choose D2R location | `d2r-choose` | Dialog with a radio list of detected installations (path, store, build, support, whether PD2R is there) and "Browse for another folder…". The choice is remembered and can be changed in Settings. |
+| Choose D2R location | `d2r-choose` | Dialog with a radio list of detected installations (path, store, build, and the products installed there) and "Browse for another folder…". The choice is remembered and can be changed in Settings. |
 | Loader not ready | `loader-missing` | "Get D2RLoader" opens the official page for the release's loader pin in the system browser (see below), plus "Check again". The notice says D2RLoader is missing, or names the found version, and lists the versions this release allows. When an allowed version's bytes don't match the release's pinned official file (`loader_modified`, [#148](https://github.com/Project-Resurrected/resurrected-launcher/issues/148)), it says "D2RLoader.exe doesn't match the official D2RLoader 1.3.1-beta download, so it may be damaged or changed" and asks the player to reinstall it from the official page. The launcher never downloads or runs the loader installer ([#60](https://github.com/Project-Resurrected/resurrected-launcher/issues/60)). |
+| Loader another product needs | `loader-missing` | The D2R folder's loader is not one this product allows, but another installed product there needs it (`loader_guidance.needed_by`): "Choose another D2R folder…" is primary and "Get D2RLoader <version>" is outlined. The notice says to keep this folder for the other product and use a second copy of the D2R folder. One D2R folder holds one D2RLoader. |
 | Ready to install | `install` | "Install", plus the release, download size and free space needed. When some of the release's files are already in the product folder and none differ, the line also says how many are missing; Install adds only those ([#126](https://github.com/Project-Resurrected/resurrected-launcher/issues/126)). |
 | Existing install to adopt | `adopt` | Nothing installed by the launcher, but the product folder already holds every file of the offered release: "Adopt" replaces Install, with "alpha 0.4.2 is already in your game folder · Adopt uses it without downloading". Adopt writes only the launcher's record ([#126](https://github.com/Project-Resurrected/resurrected-launcher/issues/126)). |
 | Clean install finished | — | After a clean install, a notice above the action row: "**Clean install finished.** Your previous files were backed up." with **Open backup** (opens the newest backup folder) and **Dismiss**. No path is shown. It clears when another operation on the product starts ([#156](https://github.com/Project-Resurrected/resurrected-launcher/issues/156)). |
@@ -191,6 +189,7 @@ Every state keeps the hero, ribbon, title and description. The state appears in 
 | Ready | `ready` | Play, `⋯`, and the readiness line. |
 | Update vs play installed | `update` | "Update" (primary) next to "Play 0.4.1" (outlined), plus an `↑` badge. |
 | Blocked prerequisites | `blocked` | Play disabled, "Check again", and an error notice with the reason, recovery steps and "How to fix". `!` badge. When a loader the installed release doesn't allow is allowed by the recommended release, the `update` row shows instead (Update, `⋯`, a notice). While recovery is pending (`recovery_required`), Check again reports why recovery failed (Explorer windows open in the folder, or the game running), "Export diagnostics" is offered, and `⋯` Repair, Clean install… and Uninstall… are disabled ([#267](https://github.com/Project-Resurrected/resurrected-launcher/issues/267)). |
+| Running, another product | `running` | The launcher started another product from the same D2R folder: Play is disabled with "PD2R is running from the same D2R folder · Quit it to play 09", and this product has no `●` badge. |
 | Running | `running` | Disabled panel-coloured "Playing" with a pulsing dot, `⋯`, "Started 12 min ago · Repair and updates wait until you quit", and a `●` badge. When the start time is unknown (the process listing failed) the line reads "Can't tell whether D2R is running · Check again" ([#272](https://github.com/Project-Resurrected/resurrected-launcher/issues/272)). The `⋯` menu stays: the folder items work, and Repair, Clean install… and Uninstall… are `aria-disabled` (still focusable) with "Quit PD2R first" under each ([#156](https://github.com/Project-Resurrected/resurrected-launcher/issues/156)). |
 | Startup failure | `startup-failed` | "Try again", "Repair", "Export diagnostics" and `⋯`, with an error notice giving the exit code and next steps. When an update is available, the `update` row shows instead, with the same notice above it ([#267](https://github.com/Project-Resurrected/resurrected-launcher/issues/267)). |
 | Repair | `repair` | Progress with files checked and to restore, and "saves and edited filters are kept". |
@@ -199,7 +198,7 @@ Every state keeps the hero, ribbon, title and description. The state appears in 
 | Uninstall | `uninstall` | Accent-topped dialog: removes PD2R's files only; when changed release files exist it says "N changed files move to a backup folder next to the PD2R folder." **Kept:** saves and settings with path and Open. **Not touched:** D2R, D2RLoader and other products. Once it succeeds, the dialog becomes a short result: "PD2R was uninstalled" and "Your saves and settings were kept.", plus "N files stayed in the PD2R folder: your edited settings and files the launcher didn't install." when any stayed, with **Done**, **Open saves folder**, **Open PD2R folder** (the product folder) when files stayed and **Open backup folder** when this uninstall made one. Managed files that differ from the release are not left behind: they move to a labelled backup beside the product folder (the clean-install backup naming); only edited shipped defaults and files the release doesn't list stay (#266). No file lists ([#156](https://github.com/Project-Resurrected/resurrected-launcher/issues/156)). |
 | Offline | `offline` | Play still works: "Offline · alpha 0.4.1 verified · can't check for updates". The news feed reads "News needs a connection. Retry". When the catalog failed for another reason the line says that instead of Offline ([#272](https://github.com/Project-Resurrected/resurrected-launcher/issues/272)): "A launcher update is needed for the latest PD2R · Settings → Launcher → Check for updates", or "The latest PD2R release information couldn't be read · Try again later". |
 | Offline, never installed | `offline-empty` | No release to offer: Install is replaced by "Can't reach the release catalog" (or the same launcher-update and unreadable-release lines as Offline) with "Try again" (refreshes the catalog). Nothing is downloaded or installed until it loads. |
-| Coming soon | `coming-soon` | Ribbon, description and "Follow for updates on Discord ↗"; no tabs. It becomes "About Forever" once Forever has a public page. |
+| Coming soon | `coming-soon` | Ribbon, description and "Follow for updates on Discord ↗"; no tabs. |
 
 **Loader page** ([#320](https://github.com/Project-Resurrected/resurrected-launcher/issues/320)). `game::loader_setup::download_page` picks it from the `compatibility` pin of the installed (else offered) release, so a new pin needs no launcher change. The frontend sends only the product ID, never a URL.
 
@@ -244,8 +243,8 @@ Official D2R promotional art, © Blizzard Entertainment, **never presented as mo
 | Product | Image | Framing |
 | --- | --- | --- |
 | PD2R | Reign of the Warlock key art | `55% center`, cover |
-| Forever | Paladin promotional art, 2600×906 (swapped from 09 by [#240](https://github.com/Project-Resurrected/resurrected-launcher/issues/240)) | `74% 22%`, `auto 135%` |
 | 09 | Assassin and Druid art, 2048×863 ([#262](https://github.com/Project-Resurrected/resurrected-launcher/issues/262)) | `10% 0%`, `cover` |
+| Classic | The five original classes around the portal, set at 88% to the right of a 1660×1080 black canvas | `100% 45%`, cover |
 
 Source URLs are in the prototype's `src/data.js`. The real app **bundles or caches** the art instead of hotlinking it, so heroes still show offline.
 

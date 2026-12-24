@@ -2,12 +2,14 @@
 // (the CSP is `img-src 'self'`).
 // `?no-inline` keeps files bundled: the CSP blocks data: URLs.
 import pd2r from "./pd2r.webp?no-inline";
-import forever from "./forever.webp?no-inline";
+import classic from "./classic.webp?no-inline";
 import nine from "./09.webp?no-inline";
 import mark from "./mark.svg?no-inline";
 import logo from "./d2r-logo.webp?no-inline";
+import nineSubtitle from "./09-subtitle.webp?no-inline";
+import classicSubtitle from "./classic-subtitle.webp?no-inline";
 
-export type HeroProductId = "pd2r" | "forever" | "09";
+export type HeroProductId = "pd2r" | "09" | "classic";
 
 export interface HeroArt {
   src: string; // a bundled module import, never a remote URL
@@ -30,11 +32,11 @@ export const HERO_ART: Record<HeroProductId, HeroArt> = {
     "The Warlock seated on a throne in official Diablo II: Resurrected artwork",
     "55% center",
   ),
-  forever: official(
-    forever,
-    "Official Diablo II: Resurrected Paladin promotional artwork",
-    "74% 22%",
-    "auto 135%",
+  // The whole picture at 88% on its own black, moved right so the party stays clear of the title.
+  classic: official(
+    classic,
+    "The Barbarian, Necromancer, Amazon, Sorceress and Paladin around a blue portal in official Diablo II: Resurrected artwork",
+    "100% 45%",
   ),
   "09": { ...official(nine, "Official Diablo II: Resurrected Assassin and Druid artwork", "10% 0%"), scrim: true },
 };
@@ -42,3 +44,6 @@ export const HERO_ART: Record<HeroProductId, HeroArt> = {
 export const MARK_SRC: string = mark;
 
 export const LOGO_SRC: string = logo;
+
+/** The lines under the logo, cut from the selected concepts: 09's 10I and Classic's 05D. */
+export const SUBTITLE_SRC = { "09": nineSubtitle, classic: classicSubtitle } satisfies Partial<Record<HeroProductId, string>>;

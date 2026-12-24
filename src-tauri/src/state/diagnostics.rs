@@ -359,6 +359,9 @@ impl StateStore {
             "D2R location: {}",
             location.map_or("not set".into(), |l| l.display().to_string())
         );
+        for (product, l) in &p.product_locations {
+            let _ = writeln!(t, "D2R location for {}: {}", product.0, l.display());
+        }
         let _ = writeln!(t, "Start with Windows: {}", on_off(ctx.start_with_windows));
         let _ = writeln!(
             t,
