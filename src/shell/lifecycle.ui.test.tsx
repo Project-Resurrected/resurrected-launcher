@@ -224,6 +224,40 @@ describe("quit while busy", () => {
   });
 });
 
+describe("quit while two products are busy", () => {
+  async function twoBusy() {
+    const { api, user } = mount("downloading");
+    const read = api.getProductState;
+    const busy = new Set(["pd2r", "project-09"]);
+    api.getProductState = async (id) => ({ ...(await read("pd2r")), product_id: id, running: busy.has(id) ? "install" : null });
+    api.cancelOperation = () => Promise.resolve();
+    api.quitLauncher = () =>
+      busy.size ? Promise.reject({ code: "operation_in_progress", message: "busy" } satisfies LauncherError) : Promise.resolve();
+    await loaded();
+    await act(async () => api.emitTrayRequest({ action: "quit_while_busy", product_id: "pd2r", error: null }));
+    await screen.findByRole("dialog", { name: "Quit while PD2R is downloading?" });
+    return { api, user, busy };
+  }
+
+  it("asks about the second once the first has stopped, without an error", async () => {
+    const { api, user, busy } = await twoBusy();
+    await user.click(screen.getByRole("button", { name: "Cancel download and quit" }));
+    await act(async () => {
+      busy.delete("pd2r");
+      api.emitOutcome({ status: "cancelled", product_id: "pd2r", kind: "install" });
+    });
+    await screen.findByRole("dialog", { name: "Quit while 09 is downloading?" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("leaves one page when a tray item switches product behind the dialog", async () => {
+    const { api } = await twoBusy();
+    await act(async () => api.emitTrayRequest({ action: "show_what_happened", product_id: "project-09", error: null }));
+    await waitFor(() => expect(screen.getByRole("main", { name: "Resurrected 09" })).toBeTruthy());
+    expect(document.querySelectorAll(".main > .view")).toHaveLength(1);
+  });
+});
+
 describe("quit when the operation already ended", () => {
   const refused = () => Promise.reject({ code: "invalid_request", message: "pd2r has no operation running" } satisfies LauncherError);
 

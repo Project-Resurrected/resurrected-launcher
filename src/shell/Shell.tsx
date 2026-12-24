@@ -141,8 +141,9 @@ function Window({ product, open, tab }: ShellProps) {
         <RestartingScreen />
         {quit && busy && (
           <QuitDialog
-            key={busy.id}
+            key={`quit-${busy.id}`}
             product={busy}
+            othersBusy={running.some((p) => p.id !== busy.id)}
             hasInstalled={Boolean(products[busy.id]?.state?.installed)}
             onClose={closeQuit}
           />
