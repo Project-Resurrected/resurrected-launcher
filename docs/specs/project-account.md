@@ -78,13 +78,13 @@ A grant is the service's signed list of an account's looks, title and badge, mad
 
 ### Withdrawn entries
 
-The new grant covers the stored one when every look, title and badge the stored one still holds is in it, in the same place, with an equal or later `until`. An entry that ran out by itself is not missed. "Now" is the new grant's `issued_at`, so this computer's clock plays no part.
+The new grant covers the stored one when every look the stored one still holds is in it with an equal or later `until`, and when a title or badge it still holds has any title or badge in its place that lasts as long. So a changed badge keeps the key; the older one can then show from an old copy on that one PC until it ends. An entry that ran out by itself is not missed. "Now" is the new grant's `issued_at`, so this computer's clock plays no part.
 
 When the new grant does not cover the stored one, the launcher deletes the device key, drops every stored grant (all were for that key, whichever account they belong to), makes a new key and asks again. Copies of the old grant are then worth nothing on this device. If the second request fails there is no grant until the next answer.
 
 - **Cut short**: the key is deleted before anything else changes. Stopped before that, the stored grant still shows the difference next time; stopped after, only grants for a deleted key are left, which count as absent. A key that cannot be deleted leaves the stored grant in place, so the next answer tries again.
 - **One at a time**: one lock covers the key, the file and the request. A launch behind a running game's request takes what that one stored; a running game's request behind another is a failed call.
-- **Device limit**: the service takes at most 5 new device keys per account in 30 days, and each replacement uses one. Its refusal (429) can last up to 30 days and is a failure like any other: the stored grant is used and nothing is retried until the next launch or the game's next request. A badge replaced by another id while it still held also counts.
+- **Device limit**: the service takes at most 5 new device keys per account in 30 days, and each replacement uses one. Its refusal (429) can last up to 30 days and is a failure like any other: the stored grant is used and nothing is retried until the next launch or the game's next request.
 - **Limits**: a former owner who deliberately restores old local files keeps the last grant on that device; other players never see it. For example, removing `grants.json` before connecting leaves nothing to compare, so the key stays. A device that never connects again keeps its last grant too.
 
 ### Handoff

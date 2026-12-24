@@ -83,25 +83,24 @@ impl Grant {
     }
 }
 
-/// Every entry `old` still holds at `now` is in `new`, in the same place, for at
-/// least as long. An entry that ran out by itself is not missed.
+/// Every look `old` still holds at `now` is in `new` for at least as long, and so
+/// is some title and some badge. Which one does not count: a changed badge must not
+/// cost a device place. An entry that ran out by itself is not missed.
 fn covers(old: &Grant, new: &Grant, now: u64) -> bool {
     let holds = |e: &&Entry| {
         e.until
             .is_none_or(|u| old.issued_at.saturating_sub(CLOCK_SKEW) <= now && now < u)
     };
     let end = |e: &Entry| e.until.unwrap_or(u64::MAX);
-    [
-        (&old.looks[..], &new.looks[..]),
-        (old.title.as_slice(), new.title.as_slice()),
-        (old.badge.as_slice(), new.badge.as_slice()),
-    ]
-    .iter()
-    .all(|(old, new)| {
+    let slot = |old: &Option<Entry>, new: &Option<Entry>| {
         old.iter()
             .filter(holds)
-            .all(|o| new.iter().any(|n| n.id == o.id && end(n) >= end(o)))
-    })
+            .all(|o| new.iter().any(|n| end(n) >= end(o)))
+    };
+    let look = |o: &Entry| new.looks.iter().any(|n| n.id == o.id && end(n) >= end(o));
+    old.looks.iter().filter(holds).all(look)
+        && slot(&old.title, &new.title)
+        && slot(&old.badge, &new.badge)
 }
 
 /// The device key and the last grant of each account, in one plain JSON file of
@@ -413,7 +412,13 @@ pub(crate) mod tests {
         assert!(!check(&|g| g["badge"] = json!(null), T + 299));
         assert!(check(&|g| g["badge"] = json!(null), T + 300));
         assert!(!check(&|g| g["badge"]["until"] = json!(T + 299), T));
-        assert!(!check(&|g| g["badge"]["id"] = json!("member_3"), T));
+        // Another badge in its place covers it when it lasts as long.
+        let other =
+            |until| move |g: &mut Value| g["badge"] = json!({"id": "member_3", "until": until});
+        assert!(check(&other(Some(T + 300)), T));
+        assert!(check(&other(None), T));
+        assert!(!check(&other(Some(T + 299)), T));
+        assert!(!check(&|g| g["looks"][0]["id"] = json!("another_look"), T));
         // A permanent entry holds whatever the clock says; a timed one does not
         // count long before its grant was issued.
         assert!(!check(&|g| g["title"] = json!(null), 0));
@@ -558,6 +563,50 @@ pub(crate) mod tests {
         w.force(ROUTE, Answer::new(503, "{}"));
         assert_eq!(a.launch_grant("a"), NONE);
         assert!(!w.grants().exists());
+    }
+
+    /// Another badge that lasts as long keeps the key, one that ends earlier does not.
+    #[test]
+    fn a_changed_badge_keeps_the_key() {
+        let w = World::new();
+        let a = w.account("a");
+        let badge = |n: u8, id: &str, until: u64| {
+            with(&device(n), |g| {
+                g["badge"] = json!({"id": id, "until": until})
+            })
+        };
+        for (id, until) in [("member_2", 300), ("member_3", 300), ("member_1", 400)] {
+            let next = badge(0, id, T + until);
+            give(&w, &next);
+            assert_eq!(value(&a.launch_grant("a")), next);
+        }
+        assert_eq!(w.mock.hits(PATH).len(), 3);
+        assert_eq!(w.key.public().unwrap(), device(0));
+        give(&w, &badge(0, "member_3", T + 399));
+        give(&w, &badge(1, "member_3", T + 399));
+        a.launch_grant("a");
+        assert_eq!(w.key.public().unwrap(), device(1));
+    }
+
+    /// The service says what still holds: a badge withdrawn before its end counts
+    /// even when this computer's clock is long past that end.
+    #[test]
+    fn a_withdrawal_is_judged_by_the_services_clock() {
+        let w = World::new();
+        let a = w.account("a");
+        let at = |n: u8, issued: u64, badge: Value| {
+            with(&device(n), |g| {
+                g["issued_at"] = json!(issued);
+                g["badge"] = badge;
+            })
+        };
+        // 1970: ended by any real clock.
+        give(&w, &at(0, 1_000, json!({"id": "member_2", "until": 2_000})));
+        a.launch_grant("a");
+        give(&w, &at(0, 1_999, json!(null)));
+        give(&w, &at(1, 1_999, json!(null)));
+        a.launch_grant("a");
+        assert_eq!(w.key.public().unwrap(), device(1));
     }
 
     #[test]
