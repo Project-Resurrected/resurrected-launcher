@@ -39,12 +39,13 @@ mod cng {
 
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
-    use windows_sys::core::HRESULT;
+    use windows_sys::core::{HRESULT, PCWSTR};
     use windows_sys::Win32::Foundation::NTE_BAD_KEYSET;
     use windows_sys::Win32::Security::Cryptography::{
         NCryptCreatePersistedKey, NCryptDeleteKey, NCryptExportKey, NCryptFinalizeKey,
-        NCryptFreeObject, NCryptOpenKey, NCryptOpenStorageProvider, BCRYPT_ECCPUBLIC_BLOB,
-        BCRYPT_ECDSA_PUBLIC_P256_MAGIC, MS_KEY_STORAGE_PROVIDER, NCRYPT_ECDSA_P256_ALGORITHM,
+        NCryptFreeObject, NCryptGetProperty, NCryptOpenKey, NCryptOpenStorageProvider,
+        BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_PUBLIC_P256_MAGIC, MS_KEY_STORAGE_PROVIDER,
+        NCRYPT_ALGORITHM_PROPERTY, NCRYPT_ECDSA_P256_ALGORITHM, NCRYPT_EXPORT_POLICY_PROPERTY,
         NCRYPT_SILENT_FLAG,
     };
 
@@ -64,6 +65,40 @@ mod cng {
         if result < 0 {
             return Err(io::Error::from_raw_os_error(result));
         }
+        Ok(())
+    }
+
+    fn property(key: &Handle, name: PCWSTR) -> io::Result<Vec<u8>> {
+        let (mut value, mut len) = (vec![0u8; 128], 0);
+        // SAFETY: a live key, a static name and a buffer of the stated size.
+        ok(unsafe {
+            NCryptGetProperty(
+                key.0,
+                name,
+                value.as_mut_ptr(),
+                value.len() as u32,
+                &mut len,
+                NCRYPT_SILENT_FLAG,
+            )
+        })?;
+        value.truncate(len as usize);
+        Ok(value)
+    }
+
+    /// An ECDSA P-256 key that Windows never exports.
+    fn stays_here(key: &Handle) -> io::Result<bool> {
+        let p256: Vec<u8> = "ECDSA_P256\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        Ok(property(key, NCRYPT_ALGORITHM_PROPERTY)? == p256
+            && property(key, NCRYPT_EXPORT_POLICY_PROPERTY)? == 0u32.to_le_bytes())
+    }
+
+    fn remove(key: Handle) -> io::Result<()> {
+        // SAFETY: a live key; a successful delete frees the handle itself.
+        ok(unsafe { NCryptDeleteKey(key.0, NCRYPT_SILENT_FLAG) })?;
+        std::mem::forget(key);
         Ok(())
     }
 
@@ -123,7 +158,12 @@ mod cng {
         fn public(&self) -> io::Result<String> {
             let provider = Self::provider()?;
             let key = match self.open(&provider)? {
-                Some(key) => key,
+                Some(key) if stays_here(&key)? => key,
+                // One made beforehand could have been copied elsewhere.
+                Some(key) => {
+                    remove(key)?;
+                    self.create(&provider)?
+                }
                 None => self.create(&provider)?,
             };
             // BCRYPT_ECCKEY_BLOB: the magic, the coordinate size, X, Y.
@@ -153,26 +193,23 @@ mod cng {
 
         fn delete(&self) -> io::Result<()> {
             let provider = Self::provider()?;
-            let Some(key) = self.open(&provider)? else {
-                return Ok(());
-            };
-            // SAFETY: a live key; a successful delete frees the handle itself.
-            ok(unsafe { NCryptDeleteKey(key.0, NCRYPT_SILENT_FLAG) })?;
-            std::mem::forget(key);
-            Ok(())
+            self.open(&provider)?.map_or(Ok(()), remove)
         }
     }
 
     /// The real key store, under a name of this test process only: the key keeps
     /// its identity, signs what its public half verifies, never leaves the store,
-    /// and is another one after a delete.
+    /// and is another one after a delete. One made beforehand that is exportable or
+    /// of another kind is replaced.
     #[cfg(test)]
     #[test]
     fn the_real_key_signs_for_its_public_half_until_deleted() {
         use std::ptr::null_mut;
         use windows_sys::Win32::Security::Cryptography::{
-            BCryptDestroyKey, BCryptImportKeyPair, BCryptVerifySignature, NCryptSignHash,
-            BCRYPT_ECCPRIVATE_BLOB, BCRYPT_ECDSA_P256_ALG_HANDLE,
+            BCryptDestroyKey, BCryptImportKeyPair, BCryptVerifySignature, NCryptSetProperty,
+            NCryptSignHash, BCRYPT_ECCPRIVATE_BLOB, BCRYPT_ECDSA_P256_ALG_HANDLE,
+            NCRYPT_ALLOW_EXPORT_FLAG, NCRYPT_ALLOW_PLAINTEXT_EXPORT_FLAG,
+            NCRYPT_ECDSA_P384_ALGORITHM,
         };
         struct Gone(CngKey);
         impl Drop for Gone {
@@ -245,5 +282,37 @@ mod cng {
         assert!(key.open(&provider).unwrap().is_none());
         let second = key.public().unwrap();
         assert_ne!(second, first);
+
+        let exportable = NCRYPT_ALLOW_EXPORT_FLAG | NCRYPT_ALLOW_PLAINTEXT_EXPORT_FLAG;
+        for (algorithm, policy) in [
+            (NCRYPT_ECDSA_P256_ALGORITHM, exportable),
+            (NCRYPT_ECDSA_P384_ALGORITHM, 0),
+        ] {
+            key.delete().unwrap();
+            let mut made = 0;
+            // SAFETY: live handles, a NUL-terminated name and a 4-byte value.
+            unsafe {
+                let name = key.name();
+                let created =
+                    NCryptCreatePersistedKey(provider.0, &mut made, algorithm, name.as_ptr(), 0, 0);
+                assert_eq!(created, 0);
+                let set = NCryptSetProperty(
+                    made,
+                    NCRYPT_EXPORT_POLICY_PROPERTY,
+                    policy.to_le_bytes().as_ptr(),
+                    4,
+                    0,
+                );
+                assert_eq!(set, 0);
+                assert_eq!(NCryptFinalizeKey(made, NCRYPT_SILENT_FLAG), 0);
+            }
+            let made = Handle(made);
+            assert!(!stays_here(&made).unwrap());
+            drop(made);
+            let fresh = key.public().unwrap();
+            let open = key.open(&provider).unwrap().unwrap();
+            assert!(stays_here(&open).unwrap());
+            assert_eq!(key.public().unwrap(), fresh, "replaced once");
+        }
     }
 }
