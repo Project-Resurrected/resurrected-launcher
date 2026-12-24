@@ -41,7 +41,8 @@ tauri-winrt-notification = "0.8.1"
 # WebView2 settings Tauri does not expose (#185); the versions wry already uses.
 webview2-com = "0.39"
 windows-core = "0.62"
-# DPAPI for the Project account session at rest (#327); the appearance companion pipe (#400).
+# DPAPI for the Project account session at rest (#327); the account companion pipe
+# (#400); the device key of account grants (#432).
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [dev-dependencies]

@@ -304,11 +304,6 @@ fn identity(
             let (status, body) = *alpha.lock().unwrap();
             (status, body.to_owned())
         }
-        // The first access token is refused, so a renewal and retry come first.
-        "/v1/account/cosmetics" if hit.auth.as_deref() == Some("Bearer access-1") => {
-            (401, "{}".into())
-        }
-        "/v1/account/cosmetics" => (200, V1.to_owned()),
         _ => (404, "{}".into()),
     })
 }
@@ -747,11 +742,7 @@ fn without_a_service_standard_needs_no_account() {
         Box::new(|_| Ok(())),
     );
     assert_eq!(account.status(), AccountStatus::Unavailable);
-    assert!(!account.genesis_footsteps("a"));
-    assert_eq!(
-        account.appearance_with("a", || ISSUED),
-        Appearance::default()
-    );
+    assert_eq!(account.launch_grant("a"), grant::NONE);
     assert_eq!(account.alpha_access(), AlphaAccess::SignedOut);
     assert_eq!(
         account.sign_in().unwrap_err().code,
@@ -1368,347 +1359,6 @@ fn unusable_display_names_are_dropped_but_the_sign_in_stands() {
     );
 }
 
-// Approved #398 fixtures. Signed out, the launcher has no response at all.
-const LEGACY: &str = r#"{"genesis_footsteps":true}"#;
-const V1: &str = r#"{"genesis_footsteps":true,"appearance":{"version":1,"revision":12,"issued_at":1797789600,"valid_until":1797790500,"looks":[{"id":"genesis_footsteps","until":null},{"id":"angelic_footprints","until":null},{"id":"angelic_wings","until":null},{"id":"archangels_wake","until":null}],"title":{"id":"genesis_founder","until":null},"badge":{"id":"member_2","until":1800381600}}}"#;
-const ISSUED: u64 = 1_797_789_600;
-const UNTIL: u64 = 1_797_790_500;
-
-use super::appearance::{parse, Appearance};
-
-fn full() -> Appearance {
-    Appearance {
-        looks: vec![
-            "genesis_footsteps",
-            "angelic_footprints",
-            "angelic_wings",
-            "archangels_wake",
-        ],
-        title: Some("genesis_founder"),
-        badge: Some("member_2"),
-    }
-}
-
-fn genesis_only() -> Appearance {
-    Appearance {
-        looks: vec!["genesis_footsteps"],
-        ..Appearance::default()
-    }
-}
-
-/// The V1 fixture with `edit` applied to its `appearance`.
-fn v1(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
-    let mut v: Value = serde_json::from_str(V1).unwrap();
-    edit(&mut v["appearance"]);
-    serde_json::to_vec(&v).unwrap()
-}
-
-#[test]
-fn appearance_reads_the_legacy_flag_and_the_v1_snapshot() {
-    assert_eq!(parse(LEGACY.as_bytes(), ISSUED), genesis_only());
-    assert_eq!(
-        parse(br#"{"genesis_footsteps":false}"#, ISSUED),
-        Appearance::default()
-    );
-    assert_eq!(parse(V1.as_bytes(), ISSUED), full());
-    assert_eq!(parse(V1.as_bytes(), UNTIL - 1), full());
-}
-
-#[test]
-fn appearance_outside_its_window_grants_nothing_not_even_the_legacy_flag() {
-    for now in [0, ISSUED - 1, UNTIL, UNTIL + 1, u64::MAX] {
-        assert_eq!(parse(V1.as_bytes(), now), Appearance::default(), "{now}");
-    }
-}
-
-#[test]
-fn appearance_entries_end_at_their_exclusive_until() {
-    let body = v1(|a| {
-        a["valid_until"] = json!(2_000_000_000u64);
-        a["looks"][1]["until"] = json!(ISSUED + 10);
-        a["title"]["until"] = json!(ISSUED + 10);
-    });
-    assert_eq!(parse(&body, ISSUED + 9), full());
-    let later = parse(&body, ISSUED + 10);
-    assert_eq!(
-        later.looks,
-        ["genesis_footsteps", "angelic_wings", "archangels_wake"]
-    );
-    assert_eq!(later.title, None);
-    assert_eq!(later.badge, Some("member_2"));
-    // Title and badge are independent of each other.
-    assert_eq!(parse(&body, 1_800_381_600).badge, None);
-    let no_title = v1(|a| a["title"] = Value::Null);
-    assert_eq!(parse(&no_title, ISSUED).badge, Some("member_2"));
-    // A timed genesis look is a right of its own; the legacy flag then says false.
-    let timed = br#"{"genesis_footsteps":false,"appearance":{"version":1,"revision":0,"issued_at":0,"valid_until":10,"looks":[{"id":"genesis_footsteps","until":5}],"title":null,"badge":null}}"#;
-    assert_eq!(parse(timed, 4), genesis_only());
-    assert_eq!(parse(timed, 5), Appearance::default());
-}
-
-#[test]
-fn appearance_ignores_unknown_identifiers() {
-    let body = v1(|a| {
-        a["looks"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({ "id": "halo_2", "until": null }));
-        a["title"]["id"] = json!("future_title");
-        a["badge"]["id"] = json!("member_4");
-    });
-    let seen = parse(&body, ISSUED);
-    assert_eq!(seen.looks, full().looks);
-    assert_eq!((seen.title, seen.badge), (None, None));
-}
-
-/// #414: members the service adds are ignored and never reach the game.
-#[test]
-fn appearance_ignores_unknown_members() {
-    let mut v: Value = serde_json::from_str(V1).unwrap();
-    v["extra"] = json!(1);
-    let a = &mut v["appearance"];
-    a["extra"] = json!({ "id": 1 });
-    a["looks"][2]["extra"] = json!(1);
-    a["title"]["extra"] = json!(1);
-    a["badge"]["extra"] = json!(1);
-    let body = v.to_string();
-    assert_eq!(parse(body.as_bytes(), ISSUED), full());
-    let handed = super::appearance::handoff(body.as_bytes(), ISSUED);
-    assert_eq!(
-        serde_json::from_str::<Value>(&handed).unwrap(),
-        serde_json::from_str::<Value>(V1).unwrap()
-    );
-}
-
-#[test]
-fn malformed_or_unsupported_appearance_falls_back_to_the_legacy_flag() {
-    let edits: Vec<fn(&mut Value)> = vec![
-        |a| *a = Value::Null,
-        |a| *a = json!("v1"),
-        |a| a["version"] = json!(2),
-        |a| a["version"] = json!(1.0),
-        |a| a["revision"] = json!(-1),
-        |a| a["revision"] = json!(12.5),
-        |a| a["issued_at"] = json!("1797789600"),
-        |a| a["valid_until"] = a["issued_at"].clone(),
-        |a| a["valid_until"] = json!(ISSUED - 1),
-        // Every v1 member is required; title and badge may be null, never omitted.
-        |a| drop(a.as_object_mut().unwrap().remove("version")),
-        |a| drop(a.as_object_mut().unwrap().remove("revision")),
-        |a| drop(a.as_object_mut().unwrap().remove("issued_at")),
-        |a| drop(a.as_object_mut().unwrap().remove("valid_until")),
-        |a| drop(a.as_object_mut().unwrap().remove("looks")),
-        |a| drop(a.as_object_mut().unwrap().remove("title")),
-        |a| drop(a.as_object_mut().unwrap().remove("badge")),
-        |a| drop(a["looks"][1].as_object_mut().unwrap().remove("id")),
-        |a| drop(a["badge"].as_object_mut().unwrap().remove("until")),
-        // Positional arrays are not objects.
-        |a| *a = Value::Array(a.as_object().unwrap().values().cloned().collect()),
-        |a| a["looks"][2] = json!(["angelic_wings", null]),
-        |a| {
-            a["looks"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!(["angelic_wings", null]))
-        },
-        |a| a["title"] = json!(["genesis_founder", null]),
-        |a| a["badge"] = json!(["member_2", null]),
-        |a| a["looks"] = json!({ "id": "angelic_wings", "until": null }),
-        // Ids: unique and well formed.
-        |a| a["looks"][1]["id"] = json!("angelic_wings"),
-        |a| a["looks"][1]["id"] = json!("Angelic"),
-        |a| a["looks"][1]["id"] = json!("9lives"),
-        |a| a["looks"][1]["id"] = json!(""),
-        |a| a["looks"][1]["id"] = json!("a".repeat(33)),
-        |a| a["title"]["id"] = json!("bad-id"),
-        |a| a["badge"]["until"] = json!(-1),
-        |a| a["badge"]["until"] = json!(1.5),
-        // The legacy flag must agree with a permanent genesis look.
-        |a| a["looks"][0]["until"] = json!(UNTIL),
-        |a| drop(a["looks"].as_array_mut().unwrap().remove(0)),
-    ];
-    let mut bodies: Vec<Vec<u8>> = edits.into_iter().map(v1).collect();
-    let raw = [
-        // Duplicate keys inside the appearance block.
-        V1.replacen(r#""revision":12"#, r#""revision":12,"revision":13"#, 1),
-        V1.replacen(r#""looks":"#, r#""looks":[],"looks":"#, 1),
-        V1.replacen(
-            r#"{"id":"angelic_wings""#,
-            r#"{"id":"angelic_wings","id":"angelic_wings""#,
-            1,
-        ),
-        V1.replacen(
-            r#""badge":{"id":"member_2""#,
-            r#""badge":{"id":"member_1","id":"member_2""#,
-            1,
-        ),
-    ];
-    bodies.extend(raw.map(String::into_bytes));
-    for (i, body) in bodies.iter().enumerate() {
-        // Malformed falls back to the strict legacy flag even when stale or early.
-        for now in [ISSUED, ISSUED - 1, UNTIL] {
-            assert_eq!(parse(body, now), genesis_only(), "body {i} at {now}");
-        }
-    }
-    // A legacy-false body that claims a permanent genesis look gets nothing.
-    let lying = V1.replacen("true", "false", 1);
-    assert_eq!(parse(lying.as_bytes(), ISSUED), Appearance::default());
-}
-
-#[test]
-fn appearance_needs_a_strict_legacy_flag() {
-    for body in [
-        "",
-        "{",
-        "[true]",
-        "{}",
-        r#"{"appearance":{}}"#,
-        r#"{"genesis_footsteps":"true"}"#,
-        r#"{"genesis_footsteps":false,"genesis_footsteps":true}"#,
-    ] {
-        assert_eq!(
-            parse(body.as_bytes(), ISSUED),
-            Appearance::default(),
-            "{body}"
-        );
-    }
-    let stringly = V1.replacen("true", r#""true""#, 1);
-    assert_eq!(parse(stringly.as_bytes(), ISSUED), Appearance::default());
-}
-
-#[test]
-fn appearance_is_bound_to_the_signed_in_account() {
-    let w = signed_in();
-    assert_eq!(w.account.appearance_with("acct-1", || ISSUED), full());
-    assert_eq!(w.mock.hits("/v1/account/cosmetics").len(), 2);
-    assert_eq!(
-        w.account.appearance_with("acct-2", || ISSUED),
-        Appearance::default()
-    );
-    w.account.sign_out().unwrap();
-    assert_eq!(
-        w.account.appearance_with("acct-1", || ISSUED),
-        Appearance::default()
-    );
-    assert_eq!(w.mock.hits("/v1/account/cosmetics").len(), 2);
-}
-
-#[test]
-fn appearance_is_judged_when_the_reply_arrives() {
-    let w = signed_in();
-    let seen = || {
-        (
-            w.mock.hits("/v1/auth/refresh").len(),
-            w.mock.hits("/v1/account/cosmetics").len(),
-        )
-    };
-    // The clock is read after the refused token, its renewal and the retry.
-    let at = |want, now| {
-        move || {
-            assert_eq!(seen(), want);
-            now
-        }
-    };
-    assert_eq!(
-        w.account.appearance_with("acct-1", at((1, 2), UNTIL - 1)),
-        full()
-    );
-    // Asked inside the window, but the reply arrives at valid_until.
-    assert_eq!(
-        w.account.appearance_with("acct-1", at((1, 3), UNTIL)),
-        Appearance::default()
-    );
-}
-
-/// The launch handoff (#399) carries only what the #398 reader accepts: a valid
-/// version 1 reply in its window, else the legacy flag alone, else `null`.
-/// Nothing else in the body reaches the game; stale snapshots never widen.
-#[test]
-fn launch_handoff_forwards_only_a_checked_appearance() {
-    use super::appearance::handoff;
-    let value = |s: &str| serde_json::from_str::<Value>(s).unwrap();
-    // A valid v1 passes whole, compacted; padding never reaches the game.
-    assert_eq!(value(&handoff(V1.as_bytes(), ISSUED)), value(V1));
-    let padded = format!("{}{V1}", " ".repeat(40_000));
-    assert_eq!(handoff(padded.as_bytes(), ISSUED), value(V1).to_string());
-    assert!(handoff(padded.as_bytes(), ISSUED).len() < 1_000);
-    // Stale or future v1: nothing, not even the legacy flag.
-    assert_eq!(handoff(V1.as_bytes(), UNTIL), "null");
-    assert_eq!(handoff(V1.as_bytes(), ISSUED - 1), "null");
-
-    // A repeated envelope field invalidates even the legacy grant.
-    let repeated = format!(
-        r#"{},"appearance":{}}}"#,
-        &V1[..V1.len() - 1],
-        &V1[V1.find(r#""appearance":"#).unwrap() + 13..V1.len() - 1]
-    );
-    for now in [ISSUED, ISSUED - 1, UNTIL] {
-        assert_eq!(parse(repeated.as_bytes(), now), Appearance::default());
-        assert_eq!(handoff(repeated.as_bytes(), now), "null");
-    }
-    // Unknown or private members never reach the game; the known ones still do (#414).
-    for body in [
-        V1.replacen('{', r#"{"account_id":"acct-1","#, 1),
-        V1.replace(r#""revision":12"#, r#""revision":12,"account_id":"acct-1""#),
-    ] {
-        assert_eq!(
-            handoff(body.as_bytes(), ISSUED),
-            handoff(V1.as_bytes(), ISSUED),
-            "{body}"
-        );
-    }
-    // Anything invalid drops the body to the legacy flag alone.
-    let legacy_true = r#"{"genesis_footsteps":true}"#;
-    for body in [
-        r#"{"genesis_footsteps":true,"account_id":"acct-1"}"#.to_owned(),
-        V1.replace(r#""revision":12"#, r#""revision":12,"revision":13"#),
-        V1.replace(r#""version":1"#, r#""version":2"#),
-    ] {
-        assert_eq!(handoff(body.as_bytes(), ISSUED), legacy_true, "{body}");
-    }
-    // More than 256 looks is not a valid v1 (the game's limit).
-    let many: Vec<String> = (0..257)
-        .map(|i| format!(r#"{{"id":"look_{i}","until":null}}"#))
-        .collect();
-    let big = V1.replacen(
-        r#""looks":["#,
-        &format!(r#""looks":[{},"#, many.join(",")),
-        1,
-    );
-    assert_eq!(handoff(big.as_bytes(), ISSUED), legacy_true);
-    assert_eq!(parse(big.as_bytes(), ISSUED).looks, ["genesis_footsteps"]);
-    // Not a reply at all: nothing.
-    for body in [
-        &b"{"[..],
-        b"",
-        b"null",
-        b"[true]",
-        b"{}",
-        b"{\"x\":1}",
-        b"{\"genesis_footsteps\":\"true\"}",
-        b"{\"genesis_footsteps\":false,\"genesis_footsteps\":true}",
-        b"{\"genesis\\u005ffootsteps\":true}",
-        b"{\"genesis_footsteps\":true,\"n\":\"\\u0000\"}",
-        b"{\"genesis_footsteps\":true,\"appearance\":null,\"appearance\":{}}",
-        b"{\"genesis_footsteps\":true,\"appearance\":{},\"appearance\":null}",
-        b"{\"genesis_footsteps\":true,\"x\":\"\xff\"}",
-        b"\xff",
-    ] {
-        assert_eq!(handoff(body, ISSUED), "null", "{body:?}");
-        assert_eq!(parse(body, ISSUED), Appearance::default());
-    }
-    let account = Account::new(
-        None,
-        Box::new(Memory::default()),
-        Box::new(Memory::default()),
-        Box::new(|_| Ok(())),
-    );
-    assert_eq!(
-        account.launch_appearance("a"),
-        (Appearance::default(), "null".to_owned())
-    );
-}
-
 // The League service's contract samples (#423), `fixtures/league-service/`: its real
 // answers, with invented data. `SOURCE` names the service commit they were copied from.
 
@@ -1869,28 +1519,11 @@ fn the_account_service_samples_are_read() {
         );
 
         let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
-        let cosmetics = |s: &Sample| {
-            let w = LeagueWorld::new();
-            w.sample(s);
-            let got = w.account(id).launch_appearance_with(id, || SAMPLE_TIME);
-            w.all_sent();
-            got
-        };
-        let none = Appearance::default();
+        // Older launchers read these; this one asks for a signed grant (#432).
         let all = s.take("cosmetics");
-        let (got, handed) = cosmetics(&all);
-        assert_eq!(got.looks.len(), 4);
-        assert_eq!((got.title, got.badge), (Some("genesis_founder"), None));
-        assert_eq!(json(&handed), all.body);
-        for name in ["cosmetics-none", "cosmetics-legacy"] {
-            let s = s.take(name);
-            let (got, handed) = cosmetics(&s);
-            let versioned = s.body["appearance"].is_object();
-            assert_eq!(versioned, name == "cosmetics-none");
-            assert_eq!((&got, json(&handed)), (&none, s.body), "{name}");
+        for name in ["none", "legacy", "unauthenticated"] {
+            s.take(&format!("cosmetics-{name}"));
         }
-        let refused = s.take("cosmetics-unauthenticated");
-        assert_eq!(cosmetics(&refused), (none, "null".into()));
 
         // The stored session is renewed, then ended by the service or the player.
         let stored = |w: &LeagueWorld, s: &Sample| {
@@ -1901,7 +1534,8 @@ fn the_account_service_samples_are_read() {
         let a = stored(&w, &refreshed);
         w.sample(&refreshed);
         w.sample(&all);
-        assert!(a.appearance_with(id, || SAMPLE_TIME).has("angelic_wings"));
+        let got = a.send_as(id, Method::Get, all.path(), None, Limit::Json);
+        assert_eq!(got.unwrap().status, 200);
         w.all_sent();
         assert_eq!(w.mock.hits(refreshed.path())[0].body, refreshed.sent);
         assert_eq!(
@@ -1940,7 +1574,7 @@ fn the_account_service_samples_are_read() {
             let mut ask = s.sent.clone();
             ask["op"] = json!(op);
             ask["version"] = json!(1);
-            let got = companion::answer(&a, id, ask.to_string().as_bytes(), || SAMPLE_TIME);
+            let got = companion::answer(&a, id, ask.to_string().as_bytes());
             w.all_sent();
             assert_eq!(w.mock.hits(s.path()).last().unwrap().body, s.sent);
             let want = match s.status {

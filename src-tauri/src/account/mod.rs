@@ -18,8 +18,9 @@
 //! use [`Service::with_tls`], which adds trust roots but never disables
 //! certificate verification.
 
-pub mod appearance;
 pub mod companion;
+pub mod device;
+pub mod grant;
 pub mod loopback;
 mod notices;
 mod revoke;
@@ -29,6 +30,7 @@ pub(crate) mod tests;
 pub mod whispers;
 
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -42,6 +44,7 @@ use ureq::tls::TlsConfig;
 
 use crate::alpha::LEAGUE;
 use crate::contract::{ErrorCode, LauncherError};
+pub use device::{CngKey, DeviceKey, DEVICE_KEY};
 pub use loopback::Callback;
 pub use store::{DpapiFile, SecretStore};
 
@@ -415,6 +418,9 @@ pub struct Account {
     /// signed in, and held only to copy it, so status never waits for a renewal (#413).
     identity: Mutex<Option<Identity>>,
     sign_in_timeout: Duration,
+    /// This device's key and signed grants (#432); its lock is held across a
+    /// request, and taken before `session`.
+    grants: Option<Mutex<grant::Grants>>,
 }
 
 impl Account {
@@ -460,7 +466,15 @@ impl Account {
             revocations,
             epoch: Mutex::new(0),
             sign_in_timeout: SIGN_IN_TIMEOUT,
+            grants: None,
         }
+    }
+
+    /// Lets this account's games get signed grants (#432): made out to `key` and
+    /// kept in `file`. Without it they get none.
+    pub fn with_grants(mut self, file: PathBuf, key: Box<dyn DeviceKey>) -> Self {
+        self.grants = Some(Mutex::new(grant::Grants { file, key }));
+        self
     }
 
     #[cfg(test)]
@@ -886,57 +900,6 @@ impl Account {
             None,
             REPLY_LIMIT,
         )
-    }
-
-    /// A fresh, account-bound decision for one launch. Independent of Alpha access.
-    pub fn genesis_footsteps(&self, account_id: &str) -> bool {
-        self.appearance(account_id).has("genesis_footsteps")
-    }
-
-    /// The account's known appearance rights now (#398); empty when signed out,
-    /// for another account or on any failed request. Never cached.
-    pub fn appearance(&self, account_id: &str) -> appearance::Appearance {
-        self.appearance_with(account_id, revoke::now)
-    }
-
-    /// `clock` is read only once the reply is in, after any renewal and retry,
-    /// so a slow reply is judged at its arrival.
-    pub(crate) fn appearance_with(
-        &self,
-        account_id: &str,
-        clock: impl FnOnce() -> u64,
-    ) -> appearance::Appearance {
-        self.launch_appearance_with(account_id, clock).0
-    }
-
-    /// One cosmetics read for one launch (#399): the rights active now and the
-    /// game's `PD2R_ACCOUNT_APPEARANCE` value ([`appearance::handoff`]), or
-    /// [`appearance::NONE`] on a failed request or a non-200 reply.
-    pub fn launch_appearance(&self, account_id: &str) -> (appearance::Appearance, String) {
-        self.launch_appearance_with(account_id, revoke::now)
-    }
-
-    pub(crate) fn launch_appearance_with(
-        &self,
-        account_id: &str,
-        clock: impl FnOnce() -> u64,
-    ) -> (appearance::Appearance, String) {
-        match self.send_as(
-            account_id,
-            Method::Get,
-            "/v1/account/cosmetics",
-            None,
-            Limit::Json,
-        ) {
-            Ok(reply) if reply.status == 200 => {
-                let now = clock();
-                (
-                    appearance::parse(&reply.body, now),
-                    appearance::handoff(&reply.body, now),
-                )
-            }
-            _ => (appearance::Appearance::default(), appearance::NONE.into()),
-        }
     }
 
     /// The Alpha Tester role check. Never changes the global sign-in except when the

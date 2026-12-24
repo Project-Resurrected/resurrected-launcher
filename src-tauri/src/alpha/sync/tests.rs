@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use super::wire::*;
 use super::*;
+use crate::account::grant::tests::{no_looks, FakeKey};
 use crate::account::tests::{browser, samples, Answer, Hit, Memory, Mock, Sample};
 use crate::account::AlphaAccess;
 
@@ -122,8 +123,8 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
     if hit.path.starts_with("/v1/projects/pd2r/market/") {
         return Answer::new(503, r#"{"error":"unavailable"}"#);
     }
-    if hit.path == "/v1/account/cosmetics" {
-        return Answer::new(200, r#"{"genesis_footsteps":false}"#);
+    if hit.path == "/v1/account/grant" {
+        return Answer::new(200, no_looks(hit.body["device"].as_str().unwrap()));
     }
     if hit.path == "/v1/projects/pd2r/access" {
         let body = if l.eligible.contains(&acct) {
@@ -222,6 +223,8 @@ pub(crate) struct World {
     logged: Arc<Mutex<Vec<String>>>,
     pub(crate) redirect: Arc<Mutex<String>>,
     gate: Arc<Mutex<Option<Gate>>>,
+    /// The device key of every [`World::account`].
+    pub(crate) key: FakeKey,
 }
 
 impl World {
@@ -256,6 +259,7 @@ impl World {
             logged: Arc::default(),
             redirect,
             gate,
+            key: FakeKey::default(),
         }
     }
 
@@ -266,6 +270,11 @@ impl World {
         let (release, released) = channel();
         *self.gate.lock().unwrap() = Some((path.into(), entered_tx, released));
         (entered, release)
+    }
+
+    /// Where every [`World::account`] keeps its signed grants (#432).
+    pub(crate) fn grants(&self) -> PathBuf {
+        self.dir.path().join("grants.json")
     }
 
     /// `id`'s stored device session; a browser sign-in signs in as
@@ -281,6 +290,7 @@ impl World {
                 Arc::default(),
             ),
         )
+        .with_grants(self.grants(), Box::new(self.key.clone()))
     }
 
     pub(crate) fn sync_for(&self, season: &str) -> AlphaSync {

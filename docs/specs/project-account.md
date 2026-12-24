@@ -34,7 +34,7 @@ Sign-out, a cancelled late exchange and a session that could not be sealed all q
 - **Retries**: a background worker, started only when the build has a service, sends due entries without holding the session or sign-in locks. Only 204 confirms: the service answers 204 for an ended or unknown session, so any other answer (outage, lost answer, 429, 5xx, other 2xx, 400/401/403) is no proof and is retried. It waits `Retry-After` when given, else 30 s doubling per failure, never more than 1 hour; a clock set back cannot push a due time or the worker's sleep past that hour. Entries survive restarts and are dropped only after 30 days by the local clock, a client-side cap since the service does not state refresh lifetimes (a clock set far ahead drops them early).
 - **Bound**: nothing is evicted. With 32 or more pending, sign-in answers `unavailable` before it starts a new session, so the file stays at about 32 entries (a sign-out, a renewal and an open exchange can each add one).
 - **Durability**: a pending entry is written before `session.bin` is removed. If that write fails, sign-out still clears the session at once; the entry is retried from memory and the worker rewrites the file every 30 s until it succeeds. A crash before then loses the retry, and the session then lives at the service until it expires. A write that fails after a 204 can leave a confirmed entry on disk; it is only re-sent.
-- **Contention**: sign-out never waits for a renewal in flight. It queues the sealed token and forgets the session at once; the renewal, seeing the sign-out, never stores its rotated token and queues it (or the old one, if the renewal failed) instead. During Alpha handoff or a Standard launch with confirmed footsteps, `while_signed_in_as` holds the session and then the sign-out lock through local handoff and spawn only. Sign-out during this step completes after spawn. Network requests run outside the handoff.
+- **Contention**: sign-out never waits for a renewal in flight. It queues the sealed token and forgets the session at once; the renewal, seeing the sign-out, never stores its rotated token and queues it (or the old one, if the renewal failed) instead. During Alpha handoff or a signed-in Standard launch, `while_signed_in_as` holds the session and then the sign-out lock through local handoff and spawn only. Sign-out during this step completes after spawn. Network requests run outside the handoff.
 
 ## Alpha access
 
@@ -66,50 +66,43 @@ New error codes: `account_unavailable` (no service in this build, or it did not 
 - **HTTP**: native `ureq` with rustls and WebPKI roots, HTTPS only, no redirects followed, 15 s connect and 30 s whole-request timeouts.
 - **Local TLS fixture (#330)**: `Service::with_tls("https://127.0.0.1:<port>", tls)` adds the fixture's own root certificate. Certificate verification stays on; the shipped launcher never builds it.
 
-## Genesis footsteps
+## Signed account grant (#432)
 
-On PD2R Standard and League Play the launcher asks `GET /v1/account/cosmetics` with the current account bearer.
-Only an active `genesis_footsteps` look (below) grants `PD2R_GENESIS_FOOTSTEPS=1` to that game.
-The launcher strips inherited values, checks the account again at spawn and never caches ownership.
-No identity or token accompanies the flag. Standard remains playable offline and needs no Alpha eligibility.
-League retains its usual access and save checks.
+A grant is the service's signed list of an account's looks, title and badge, made out to one device key. Code: `account/grant.rs`, `account/device.rs`. The launcher asks for it, keeps the last one and hands it to the game. The game alone checks the signature and the device key: the environment, the pipe and every file here can be edited by the player, so nothing the launcher says is trusted.
 
-### Appearance snapshot (#398)
+- **Device key**: an ECDSA P-256 key of the current Windows user, named `Project Resurrected account device`, in the Microsoft software key storage provider, not exportable. The launcher makes it when it is missing; the game only opens it. A grant copied to another computer or Windows user has no matching key. Without a key store (or off Windows) nothing is asked and there is no grant.
+- **Request**: `POST /v1/account/grant` with `{"device"}`, the public key `X || Y` as 86 characters of unpadded base64url, as the account that starts the game (`Account::send_as`).
+- **Reply**: exactly `version` (1), `device`, `revision`, `issued_at`, `looks` (at most 16, unique ids), `title`, `badge` and `proof`, at most 2048 bytes, no escapes. An entry is `{"id","until"}`: `until` is an exclusive Unix-second end, or null for permanent; `title` and `badge` are an entry or null. The device must be ours and the proof `<key_id>.<86 characters>`. It is stored and passed on compact. A repeated, missing or unknown member makes it a failed call: the proof covers the whole object, so unlike other replies (#414) it cannot gain a member.
+- **Stored**: `<app local data>/account/grants.json`, account id to grant text, written atomically. An unreadable file, a grant that no longer passes the check above and one for another device key all count as absent. Sign-out keeps it.
+- **Launch**: signed in, both launch paths (Standard Play and League Play) ask once. A good reply is stored and handed off. Any failure except "not signed in" hands off the stored grant of that same account, so an offline start keeps its looks and waits for one failed request, as before. No failure ever blocks Standard.
 
-`Account::appearance(account_id)` reads the same response into the known rights active now: looks, one title and one badge. Signed out, for another account, or on a failed request or a non-200 reply it grants nothing. The clock is read when the reply arrives, after any renewal and retry.
+### Withdrawn entries
 
-- The body must be a JSON object with a boolean `genesis_footsteps` (the legacy flag) and no backslash escape anywhere, or nothing is granted.
-- An optional `appearance` object, version 1, with the members `version`, `revision`, `issued_at`, `valid_until` (Unix seconds, nonnegative integers, `issued_at < valid_until`), `looks` (an array of at most 256 entries), `title` and `badge` (an entry or null, never omitted). An entry is `{"id", "until"}`: `until` is an exclusive Unix-second end, or null for permanent. Every level must be an object (no positional arrays) with no repeated known member. Unknown members are ignored at every level, so the service can add some (#414).
-- Ids match `[a-z][a-z0-9_]{0,31}` and look ids are unique. The legacy flag must equal "a permanent `genesis_footsteps` look exists".
-- Invalid UTF-8 or a repeated top-level `genesis_footsteps` or `appearance` grants nothing. The whole snapshot is validated before its window. Anything short of a fully valid version 1 snapshot (missing, null, malformed, or another version) falls back to the legacy flag alone, whatever its window.
-- A fully valid version 1 snapshot outside `issued_at <= now < valid_until` grants nothing, not even the legacy flag.
-- Known ids: looks `genesis_footsteps`, `angelic_footprints`, `angelic_wings`, `archangels_wake`; title `genesis_founder`; badges `member_1` to `member_3`. Unknown ids are ignored, and the rest of the snapshot still counts.
-- `Account::launch_appearance(account_id)` reads the same reply once per launch and also returns the game's handoff value (below).
+The new grant covers the stored one when every look, title and badge the stored one still holds is in it, in the same place, with an equal or later `until`. An entry that ran out by itself is not missed. "Now" is the new grant's `issued_at`, so this computer's clock plays no part.
 
-### Appearance handoff (#399)
+When the new grant does not cover the stored one, the launcher deletes the device key, drops every stored grant (all were for that key, whichever account they belong to), makes a new key and asks again. Copies of the old grant are then worth nothing on this device. If the second request fails there is no grant until the next answer.
 
-Both PD2R launch paths (Standard Play and League Play) hand the game exactly one cosmetics reply, read for the account that starts it, following the game's account appearance handoff contract:
+- **Cut short**: the key is deleted before anything else changes. Stopped before that, the stored grant still shows the difference next time; stopped after, only grants for a deleted key are left, which count as absent. A key that cannot be deleted leaves the stored grant in place, so the next answer tries again.
+- **One at a time**: one lock covers the key, the file and the request. A launch behind a running game's request takes what that one stored; a running game's request behind another is a failed call.
+- **Device limit**: the service takes at most 5 new device keys per account in 30 days, and each replacement uses one. A badge replaced by another id while it still held also counts.
+- **Limits**: a device that never connects again keeps its last grant. Someone who removes `grants.json` before connecting leaves nothing to compare, so the key stays.
 
-- `PD2R_ACCOUNT_APPEARANCE`: only what the snapshot reader above accepts, rebuilt from its checked members so nothing else in the reply (no identifier or unknown member) reaches the game:
-  - a fully valid version 1 reply inside its window: all its known members, compact (at most 256 looks, so it always fits one environment variable);
-  - a fully valid version 1 reply outside its window: `null`, never the legacy flag;
-  - otherwise a valid legacy flag: `{"genesis_footsteps":<bool>}` alone;
-  - anything else (not an object, a missing or ill-typed flag, a repeated flag or top-level `appearance`, any backslash escape, not UTF-8), a failed request or a non-200 reply: `null`.
-- `PD2R_GENESIS_FOOTSTEPS=1` beside it only when that reply grants an active `genesis_footsteps` look, for game builds that predate the handoff. Builds that read both ignore it once `PD2R_ACCOUNT_APPEARANCE` is set.
-- Standard signed out gets `PD2R_ACCOUNT_APPEARANCE=null`. Standard spawns with the reply only while the same account is still signed in; a sign-out or switch during the read starts it with `null` instead. League keeps its usual signed-in, access and save checks.
-- Inherited `PD2R_ACCOUNT_APPEARANCE`, `PD2R_GENESIS_FOOTSTEPS`, `PD2R_PRESENTATION_PIPE` and `PD2R_CHAT_PIPE` values are stripped from every game, so nothing stale reaches it. Other products get none of these.
-- The reply carries no identity or token, and the launcher logs neither the body nor any credential. Nothing is cached between launches.
-- A signed-in launch also gets its appearance companion (below) as `PD2R_PRESENTATION_PIPE`. Signed out, or when the pipe cannot be created, there is none and the game keeps its launch handoff only.
+### Handoff
 
-### Appearance companion (#400)
+- `PD2R_ACCOUNT_GRANT`: the grant text, or `null`: signed out, or no grant. No token or account id accompanies it, and the launcher logs neither.
+- Standard spawns with the grant only while the same account is still signed in; a sign-out or switch during the request starts it with `null` instead. League keeps its usual signed-in, access and save checks.
+- Inherited `PD2R_ACCOUNT_GRANT`, `PD2R_PRESENTATION_PIPE` and `PD2R_CHAT_PIPE` values are stripped from every game, and so are `PD2R_ACCOUNT_APPEARANCE` and `PD2R_GENESIS_FOOTSTEPS`, which older games read and no launcher sets any more. Other products get none of these.
+- A signed-in launch also gets its account companion (below) as `PD2R_PRESENTATION_PIPE`. Signed out, or when the pipe cannot be created, there is none and the game keeps its launch handoff only.
+
+### Account companion (#400)
 
 `account::companion::Companion` is the launcher end of the game's presentation pipe (version 1), one per signed-in PD2R launch, Standard or League:
 
-- **Pipe**: `\\.\pipe\pd2r-presentation-<32 random hex>`, created as the first and only instance, message mode, local clients only, with a protected DACL for the current Windows user alone. One request (at most 256 bytes; a larger one gets no reply) and one reply (at most 1024 bytes) per connection; each read and write waits at most 2 s, and an answer not ready within 1.5 s is a failed call.
+- **Pipe**: `\\.\pipe\pd2r-presentation-<32 random hex>`, created as the first and only instance, message mode, local clients only, with a protected DACL for the current Windows user alone. One request (at most 256 bytes; a larger one gets no reply) and one reply (at most 2048 bytes) per connection; each read and write waits at most 2 s, and an answer not ready within 1.5 s is a failed call. A late grant is still stored, and a replacement it started still ends.
 - **Lifetime**: started before the spawn, its name passed only to that game. It stops when that game's exit watch ends, when the spawn fails, and when an account change makes Standard start without the handoff.
-- **Account binding**: it holds no credential. Every answer is one `Account::send_as` call for the account that started the game, with the existing project bearer, renewal and limits. The account is checked again when the reply arrives, outside any lock during the request: a reply that lands after a sign-out or switch becomes `null` for `account` and a failed call otherwise. No token, account id or reply body goes into the environment or the log.
+- **Account binding**: it holds no credential. Every answer comes from `Account::send_as` for the account that started the game, with the existing project bearer, renewal and limits. The account is checked again when the reply arrives, outside any lock during the request: a reply that lands after a sign-out or switch becomes `null` for `grant` and a failed call otherwise. No token, account id or reply body goes into the environment or the log.
 - **Requests**: exactly the contract's members, no escapes or repeats, version 1, tokens `[A-Za-z0-9_-]{16,64}`, character names `[A-Za-z][A-Za-z_-]{1,14}`. Anything else gets `{"error":"bad_request"}`.
-  - `account`: `GET /v1/account/cosmetics`. A current, fully valid version 1 snapshot (`appearance::snapshot`) passes with all its grants, so the game follows each entry's own `until`: an ended badge goes while a permanent title stays. Signed out or another account signed in: `null`, so the game owns nothing. Anything else, including a legacy-only, stale or oversized reply, or a failed request, is `{"error":"unavailable"}`: the game keeps its own snapshot until that lapses at its own `valid_until`.
+  - `grant`: a new signed grant (above), stored and compared like a launch's. Signed out or another account signed in: `null`, so the game owns nothing. Any failure is `{"error":"unavailable"}`: the game keeps the grant it has.
   - `game_open`: `POST /v1/account/games` with `{}`; only `{game, expires_at}` with a valid token passes; other members are dropped.
   - `game_close`: `POST /v1/account/games/close` with `{game}`; `{}` on success.
   - `presentation`: `POST /v1/account/presentation` with `{game, character[, player]}`. Only a presentation with all the contract's members, bound to that game, character and (on renewal) join token, lasting at most 600 s, with at most 16 unique look ids and a well-formed proof passes, rebuilt from those members. The game verifies the proof itself.
