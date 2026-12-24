@@ -475,7 +475,9 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   const recovering = state.readiness.status === "recovery_required";
   // Another product's game in the same D2R folder (the launcher started it, so it knows which).
   const otherId = state.running_product && state.running_product !== product.id ? state.running_product : null;
-  const playing = (otherId && productById(otherId)?.short) || product.short;
+  // A game started outside the launcher, in a folder this product isn't installed in, isn't this product either.
+  const notMine = Boolean(otherId) || (!state.running_product && !installed);
+  const playing = (otherId && productById(otherId)?.short) || (notMine ? "the game" : product.short);
   const quitFirst = journey === "running" ? `Quit ${playing} first` : recovering ? "Choose Check again first" : undefined;
   const manageItems: MenuItem[] = [
     { label: "Repair", disabledReason: quitFirst, onSelect: () => void runAction("repair") },
@@ -875,8 +877,8 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
         return (
           <>
             <button type="button" className="btn primary playing" disabled aria-describedby={compact ? undefined : ids.line}>
-              {!otherId && <span className="pulse" aria-hidden="true" />}
-              {otherId ? "Play" : "Playing"}
+              {!notMine && <span className="pulse" aria-hidden="true" />}
+              {!notMine ? "Playing" : installed ? "Play" : "Install"}
             </button>
             {!compact && manage}
             {!compact &&
@@ -885,8 +887,8 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                 "none",
                 // since 0: the process listing failed, so the start time is unknown (app/game.rs).
                 state.readiness.since > 0 ? (
-                  otherId ? (
-                    `${playing} is running from the same D2R folder · Quit it to play ${product.short}`
+                  notMine ? (
+                    `${otherId ? playing : "Diablo II: Resurrected"} is running from the same D2R folder · Quit it to ${installed ? "play" : "install"} ${product.short}`
                   ) : (
                     `Started ${startedAgo(state.readiness.since)} · Repair and updates wait until you quit`
                   )

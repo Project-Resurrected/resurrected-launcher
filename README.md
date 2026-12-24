@@ -40,7 +40,7 @@ Download `Project-Resurrected_<version>_x64-setup.exe` from the [Releases page](
 ## Updates
 
 - The launcher updates itself.
-- Back up your saves before you update. Use Settings → Folders and plugins → Open folder.
+- Back up your saves before you update. Use Settings → PD2R, 09 or Classic → Open folder.
 - A new game version can still reject or change saves. Going back to an older version does not restore them.
 
 ## Troubleshooting

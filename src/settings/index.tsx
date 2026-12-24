@@ -57,6 +57,11 @@ export function Settings({ initialTab = PRODUCTS[0].id }: { initialTab?: Setting
             product={product}
             state={products[product.id]?.state ?? null}
             stateFailed={Boolean(products[product.id]?.error)}
+            sharedWith={PRODUCTS.filter((p) => {
+              const other = products[p.id]?.state;
+              const here = products[product.id]?.state?.location?.path;
+              return p.id !== product.id && other?.installed && here && other.location?.path === here;
+            }).map((p) => p.short)}
             refresh={refresh}
           />
         )}

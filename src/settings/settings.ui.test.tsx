@@ -307,6 +307,13 @@ describe("product isolation", () => {
     }
   });
 
+  it("says why a folder can't be chosen while another product is busy", async () => {
+    const { user } = await openSettings("09-ready", (a) => (a.chooseGameLocation = reject("operation_in_progress")), /· build 3\.4/);
+    await user.click(screen.getByRole("button", { name: "Change…" }));
+    await user.click(await screen.findByRole("button", { name: "Browse for another folder…" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Wait for the running operation to finish, then try again.");
+  });
+
   it("keeps the shared preferences out of every product section", async () => {
     const { user } = await openSettings("ready");
     for (const name of ["PD2R", "09", "Classic"]) {

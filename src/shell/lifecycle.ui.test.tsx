@@ -140,6 +140,24 @@ describe("state re-reads", () => {
   });
 });
 
+describe("a game the launcher didn't start", () => {
+  it("is not the badge or the Play of a product that isn't installed", async () => {
+    api = createFixtureApi("09-install");
+    const read = api.getProductState;
+    api.getProductState = async (id) => ({ ...(await read(id)), readiness: { status: "running", since: 1_700_000_000 }, running_product: null });
+    render(
+      <ApiContext.Provider value={api}>
+        <ToastProvider>
+          <Shell product="project-09" />
+        </ToastProvider>
+      </ApiContext.Provider>,
+    );
+    expect(await screen.findByText(/^Diablo II: Resurrected is running from the same D2R folder · Quit it to install 09$/)).toBeTruthy();
+    expect(screen.queryByText("Playing")).toBeNull();
+    expect(screen.getByRole("button", { name: "Resurrected 09" })).toBeTruthy();
+  });
+});
+
 describe("tray requests", () => {
   it("show_what_happened opens the product's Overview with its notice and the refusal", async () => {
     const { api, user } = mount("blocked");

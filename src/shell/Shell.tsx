@@ -91,9 +91,9 @@ function Window({ product, open, tab }: ShellProps) {
         continue;
       }
       // A game in a shared D2R folder is only the badge of the product being played.
-      const other = d.state.running_product && d.state.running_product !== p.id;
+      const other = d.state.running_product ? d.state.running_product !== p.id : !d.state.installed;
       const j = journeyOf(d.state, d.samples.at(-1)?.event ?? null);
-      out[p.id] = other ? null : badgeOf(j, progressStats(d.samples).percent);
+      out[p.id] = other && j === "running" ? null : badgeOf(j, progressStats(d.samples).percent);
     }
     return out;
   }, [products]);
@@ -109,8 +109,10 @@ function Window({ product, open, tab }: ShellProps) {
   const closeQuit = useCallback(() => setQuit(null), []);
 
   const current = view.kind === "product" ? productById(view.id)! : null;
-  const busy =
-    (quit?.productId ? productById(quit.productId) : undefined) ?? PRODUCTS.find((p) => products[p.id]?.state?.running);
+  // The product tray Quit asked about while it is busy, then any other busy one: each needs its own answer.
+  const running = PRODUCTS.filter((p) => products[p.id]?.state?.running);
+  const asked = quit?.productId ? productById(quit.productId) : undefined;
+  const busy = running.find((p) => p.id === asked?.id) ?? running[0] ?? asked;
   return (
     <div className="window">
       <TitleBar />
@@ -139,6 +141,7 @@ function Window({ product, open, tab }: ShellProps) {
         <RestartingScreen />
         {quit && busy && (
           <QuitDialog
+            key={busy.id}
             product={busy}
             hasInstalled={Boolean(products[busy.id]?.state?.installed)}
             onClose={closeQuit}

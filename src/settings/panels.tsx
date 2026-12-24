@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import type { Folder, ProductState } from "../api/types";
 import { isLauncherError } from "../api/types";
 import { LocationDialog } from "../product/dialogs";
-import { PRODUCTS, type Product } from "../products";
+import type { Product } from "../products";
 import { Notice } from "../ui/Notice";
 import { BusyButton, usePending } from "../ui/pending";
 import { Switch } from "../ui/Switch";
@@ -27,6 +27,8 @@ export interface ProductPanelProps {
   product: Product;
   state: ProductState | null;
   stateFailed?: boolean;
+  /** Short names of the other installed products that use this product's D2R folder. */
+  sharedWith: string[];
   /** Rereads Settings' product state, so the location row shows the new choice (issue 123). */
   refresh: () => Promise<void>;
 }
@@ -41,7 +43,7 @@ export function ProductPanel(props: ProductPanelProps) {
   );
 }
 
-function GameSection({ product, state, stateFailed = false, refresh }: ProductPanelProps) {
+function GameSection({ product, state, stateFailed = false, sharedWith, refresh }: ProductPanelProps) {
   const api = useApi();
   const [choosing, setChoosing] = useState(false);
   const [recheck, setRecheck] = useState<ProductState | null>(null);
@@ -57,9 +59,6 @@ function GameSection({ product, state, stateFailed = false, refresh }: ProductPa
         ? STATE_FAILED_REASON
         : null;
   const why = useId();
-  const sharedWith = joinNames(
-    PRODUCTS.filter((p) => p.id !== product.id && location?.installed_products.includes(p.id)).map((p) => p.short),
-  );
 
   const closed = async (chosen: boolean) => {
     setChoosing(false);
@@ -85,10 +84,10 @@ function GameSection({ product, state, stateFailed = false, refresh }: ProductPa
               <code className="path">{location.path}</code>
               <br />
               {STORE_NAME[location.store]} · build {location.build}
-              {sharedWith && (
+              {sharedWith.length > 0 && (
                 <>
                   <br />
-                  {sharedWith} uses this folder too. Changing it here moves {product.short} only.
+                  {joinNames(sharedWith)} {sharedWith.length > 1 ? "use" : "uses"} this folder too. Changing it here moves {product.short} only.
                 </>
               )}
             </>

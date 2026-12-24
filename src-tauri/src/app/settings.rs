@@ -71,7 +71,7 @@ impl ReleaseNotes {
     }
 }
 
-/// A folder the Folders and plugins tab (and the Manage menu) opens.
+/// A folder a product's Settings tab (and the Manage menu) opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Folder {

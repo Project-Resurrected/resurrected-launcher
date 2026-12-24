@@ -39,6 +39,14 @@ export function LocationDialog({ product, onClose }: { product: Product; onClose
     };
   }, [api, product.id]);
 
+  /** Why the location can't change now, or `other`. */
+  const refusal = (e: unknown, other: string) => {
+    const code = isLauncherError(e) ? e.code : null;
+    if (code === "game_running") return "Quit the game to change this.";
+    if (code === "operation_in_progress") return "Wait for the running operation to finish, then try again.";
+    return other;
+  };
+
   const use = async () => {
     setUsing(true);
     setError(null);
@@ -46,14 +54,7 @@ export function LocationDialog({ product, onClose }: { product: Product; onClose
       await api.selectGameLocation(product.id, picked);
       onClose(true);
     } catch (e) {
-      const code = isLauncherError(e) ? e.code : null;
-      setError(
-        code === "game_running"
-          ? "Quit the game to change this."
-          : code === "operation_in_progress"
-            ? "Wait for the running operation to finish, then try again."
-            : "That installation can't be used any more. Pick another, or browse for one.",
-      );
+      setError(refusal(e, "That installation can't be used any more. Pick another, or browse for one."));
       setUsing(false);
     }
   };
@@ -68,7 +69,7 @@ export function LocationDialog({ product, onClose }: { product: Product; onClose
       setError(
         isLauncherError(e) && e.code === "d2r_not_found"
           ? "That folder doesn't contain D2R.exe. Choose the folder Diablo II: Resurrected is installed in."
-          : "That folder can't be used.",
+          : refusal(e, "That folder can't be used."),
       );
     }
     setBrowsing(false);
