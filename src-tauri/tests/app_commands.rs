@@ -2166,3 +2166,159 @@ fn a_record_only_update_inspection_needs_the_installed_file_record() {
     assert_eq!(code(err), "invalid_request");
     assert_eq!(rig.run("update", json!({}))["status"], "succeeded");
 }
+
+/// A staged sibling release: `<STAGED_RELEASES>/<product id>/<which>/` holds its
+/// `release-manifest.json` and the archive that manifest names. Returns its files.
+fn stage(rig: &Rig, dir: &Path) -> ReleaseManifest {
+    let bytes = fs::read(dir.join("release-manifest.json")).unwrap();
+    let mut manifest = ReleaseManifest::parse(&bytes).unwrap();
+    let archive = manifest.archive.as_mut().unwrap();
+    let name = archive.url.rsplit('/').next().unwrap().to_owned();
+    let path = format!("/{}/{name}", manifest.release_id);
+    rig.server.route(&path, Reply::File(dir.join(name)));
+    archive.url = rig.server.url(&path);
+    rig.releases.0.lock().unwrap().push(Release {
+        manifest: manifest.clone(),
+        sha256: sha256(&bytes),
+    });
+    manifest
+}
+
+/// Every file under `dir` with its hash.
+fn hashes(dir: &Path) -> std::collections::BTreeMap<PathBuf, String> {
+    let (mut found, mut dirs) = (std::collections::BTreeMap::new(), vec![dir.to_owned()]);
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(d).unwrap().map(Result::unwrap) {
+            if e.file_type().unwrap().is_dir() {
+                dirs.push(e.path());
+            } else {
+                let hash = sha256(&fs::read(e.path()).unwrap());
+                found.insert(e.path(), format!("{hash:?}"));
+            }
+        }
+    }
+    found
+}
+
+/// The release gate for staged 09 and Classic packages. `STAGED_RELEASES` is a folder
+/// laid out as [`stage`] reads it, with `old` and `new` per product; `STAGED_D2R` is a
+/// D2R folder with the tested game build and D2RLoader 1.3.1, of which only
+/// `D2R.exe`, `D2RLoader.exe` and `D2RCore.dll` are copied. No game starts.
+#[test]
+#[ignore = "needs staged releases: set STAGED_RELEASES and STAGED_D2R"]
+fn staged_siblings_install_update_repair_play_and_uninstall_beside_pd2r() {
+    let var = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
+    let (staged, source) = (var("STAGED_RELEASES"), var("STAGED_D2R"));
+    let rig = Rig::new();
+    let pd2r = rig.install(PD2R_1);
+    rig.start_up();
+    let pd2r_files = hashes(rig.game.d2r());
+    let state = |product: &str| -> ProductState {
+        let id = json!({ "product_id": product });
+        data(rig.invoke("get_product_state", id).unwrap())
+    };
+
+    // Both share one second D2R folder: they need the same loader.
+    let copy = tempfile::tempdir().unwrap();
+    for file in ["D2R.exe", "D2RLoader.exe", "D2RCore.dll"] {
+        if source.join(file).is_file() {
+            fs::copy(source.join(file), copy.path().join(file)).unwrap();
+        }
+    }
+    *rig.desktop.pick.lock().unwrap() = Some(copy.path().to_owned());
+    let mut roots = Vec::new();
+    for product in ["project-09", "project-classic"] {
+        let id = json!({ "product_id": product });
+        rig.invoke("choose_game_location", id.clone()).unwrap();
+        let old = stage(&rig, &staged.join(product).join("old"));
+        let root = copy.path().join(old.install_root.as_str());
+        let neighbours: Vec<_> = roots.iter().map(|r: &PathBuf| hashes(r)).collect();
+        assert_eq!(rig.run("install", id.clone())["status"], "succeeded");
+        assert_eq!(state(product).readiness, Readiness::Ready, "{product}");
+
+        // Update: the player's settings and own plugin stay, a dropped file goes.
+        let settings = root.join("d2rloader/config/d2rloader.toml");
+        let edited = format!(
+            "{}\n# edited by the player\n",
+            fs::read_to_string(&settings).unwrap()
+        );
+        fs::write(&settings, &edited).unwrap();
+        let own = root.join("d2rloader/plugins/players-own.dll");
+        fs::write(&own, b"own").unwrap();
+        let new = stage(&rig, &staged.join(product).join("new"));
+        assert_ne!(new.release_id, old.release_id);
+        assert_eq!(rig.run("update", id.clone())["status"], "succeeded");
+        let s = state(product);
+        assert_eq!(s.installed.unwrap().release_id, new.release_id);
+        assert_eq!(s.readiness, Readiness::Ready, "{product}");
+
+        // Repair puts back a deleted and a damaged file.
+        let shipped: Vec<_> = new.inventory.files().iter().collect();
+        let (gone, damaged) = (
+            root.join(shipped[0].path.as_str()),
+            root.join(shipped.last().unwrap().path.as_str()),
+        );
+        fs::remove_file(&gone).unwrap();
+        fs::write(&damaged, b"damaged").unwrap();
+        assert_eq!(rig.run("repair", id.clone())["status"], "succeeded");
+        assert_eq!(fs::read_to_string(&settings).unwrap(), edited);
+        assert_eq!(fs::read(&own).unwrap(), b"own");
+        for f in shipped
+            .iter()
+            .filter(|f| root.join(f.path.as_str()) != settings)
+        {
+            let bytes = fs::read(root.join(f.path.as_str())).unwrap();
+            assert_eq!(sha256(&bytes), f.sha256, "{product} {}", f.path.as_str());
+        }
+        assert_eq!(
+            hashes(&root).len(),
+            shipped.len() + 1,
+            "{product}: only shipped files"
+        );
+
+        // Play starts this mod from this folder.
+        rig.invoke("play_product", id.clone()).unwrap();
+        let spawned = rig.host.spawned.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(spawned.0, copy.path().join("D2RLoader.exe"));
+        assert_eq!(spawned.1, ["-mod", new.mod_folder()]);
+        assert_eq!(
+            state(product).running_product,
+            Some(ProductId(product.into()))
+        );
+        assert_eq!(
+            rig.state().readiness,
+            Readiness::Ready,
+            "PD2R is another game"
+        );
+        rig.host.exit_all();
+        wait_until("the exit", || state(product).readiness == Readiness::Ready);
+
+        for (root, before) in roots.iter().zip(neighbours) {
+            assert_eq!(hashes(root), before, "{product} touched its neighbour");
+        }
+        roots.push(root);
+    }
+
+    // Another game build: neither starts.
+    let exe = copy.path().join("D2R.exe");
+    let tested = fs::read(&exe).unwrap();
+    let mut other = tested.clone();
+    let header = u32::from_le_bytes(other[0x3c..0x40].try_into().unwrap()) as usize;
+    other[header + 8] ^= 1;
+    fs::write(&exe, &other).unwrap();
+    for product in ["project-09", "project-classic"] {
+        let id = json!({ "product_id": product });
+        let refused = rig.invoke("play_product", id).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::GameBuildUnsupported, "{product}");
+    }
+    fs::write(&exe, &tested).unwrap();
+
+    let classic = hashes(&roots[1]);
+    let id = json!({ "product_id": "project-09" });
+    assert_eq!(rig.run("uninstall", id)["status"], "succeeded");
+    assert!(state("project-09").installed.is_none());
+    assert_eq!(hashes(&roots[1]), classic);
+    assert_eq!(state("project-classic").readiness, Readiness::Ready);
+    assert!(pd2r.is_dir());
+    assert_eq!(hashes(rig.game.d2r()), pd2r_files, "PD2R's folder changed");
+}
