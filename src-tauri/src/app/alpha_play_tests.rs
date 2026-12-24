@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use tauri::test::{mock_app, MockRuntime};
 
 use super::*;
+use crate::account::grant::tests::{device, grant, no_looks};
 use crate::account::AccountStatus;
 use crate::alpha::sync::tests::{session, World};
 use crate::alpha::tests::{playable, snapshot, trusted, Install};
@@ -338,7 +339,7 @@ fn alpha_play_spawns_the_isolated_profile_and_syncs_on_departure_and_exit() {
     assert_eq!(args, &["-mod", ALPHA_FOLDER_NAME]);
     assert_eq!(env.len(), 4);
     assert_eq!(env[0].0, "PD2R_ALPHA_RUN");
-    assert_eq!(env[1], (APPEARANCE.into(), NO_LOOKS.into()));
+    assert_eq!(env[1], (GRANT.into(), no_looks(&device(0))));
     assert_eq!(env[2].0, PIPE);
     assert_eq!(env[3].0, CHAT);
     let run = env[0].1.clone();
@@ -1921,10 +1922,7 @@ impl Rig {
     }
 }
 
-const APPEARANCE: &str = "PD2R_ACCOUNT_APPEARANCE";
-/// The rig service's cosmetics reply.
-const NO_LOOKS: &str = r#"{"genesis_footsteps":false}"#;
-
+const GRANT: &str = "RESURRECTED_ACCOUNT_GRANT";
 const PIPE: &str = "PD2R_PRESENTATION_PIPE";
 const CHAT: &str = "PD2R_CHAT_PIPE";
 
@@ -1941,51 +1939,24 @@ fn env_of(env: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Both launch paths hand the game only the checked appearance of the current
-/// account's reply (#399), with the older Genesis flag beside it: a valid
-/// snapshot with all its grants, else the legacy flag alone, never an extra
-/// member (#414); a stale snapshot hands off nothing.
+/// Both launch paths hand the game the current account's signed grant (#432), and
+/// nothing else about the account. Standard starts with the last one offline.
 #[test]
-fn appearance_is_account_wide_and_reaches_both_launch_paths() {
+fn a_signed_grant_reaches_both_launch_paths_and_offline_standard() {
     use crate::account::tests::Answer;
-    let v1 = |until: u64| {
-        format!(
-            r#"{{"genesis_footsteps":true,"appearance":{{"version":1,"revision":1,"issued_at":1,"valid_until":{until},"looks":[{{"id":"genesis_footsteps","until":null}}],"title":null,"badge":null}}}}"#
-        )
-    };
-    let current = v1(99_999_999_999);
-    let legacy = r#"{"genesis_footsteps":true}"#;
-    let cases = [
-        (current.clone(), Some(current.as_str())),
-        (
-            r#"{"genesis_footsteps":true,"account_id":"a","token":"at-a"}"#.to_owned(),
-            Some(legacy),
-        ),
-        (
-            current.replacen('{', r#"{"account_id":"a","token":"at-a","#, 1),
-            Some(current.as_str()),
-        ),
-        (v1(2), None),
-    ];
-    for (league, (body, handed)) in [false, true]
-        .into_iter()
-        .flat_map(|l| cases.iter().map(move |c| (l, c)))
-    {
+    for league in [false, true] {
         let r = rig();
+        let body = grant(&device(0));
         r.world
-            .force("GET /v1/account/cosmetics", Answer::new(200, body.clone()));
+            .force("POST /v1/account/grant", Answer::new(200, body.to_string()));
         if league {
             r.play().unwrap();
         } else {
             r.play_standard().unwrap();
             assert!(r.world.mock.hits("/v1/projects/pd2r/access").is_empty());
         }
-        assert_eq!(
-            r.world.mock.hits("/v1/account/cosmetics")[0]
-                .auth
-                .as_deref(),
-            Some("Bearer at-a")
-        );
+        let hit = &r.world.mock.hits("/v1/account/grant")[0];
+        assert_eq!(hit.auth.as_deref(), Some("Bearer at-a"));
         let (mut env, pipe) = split_pipe(r.host.spawned.lock().unwrap()[0].2.clone());
         assert!(pipe.is_some(), "a signed-in launch gets its companion");
         // Whispers are League only (#405).
@@ -1996,14 +1967,18 @@ fn appearance_is_account_wide_and_reaches_both_launch_paths() {
             assert_eq!(env.remove(0).0, "PD2R_ALPHA_RUN");
         }
         let (name, value) = env.remove(0);
-        assert_eq!(name, APPEARANCE);
-        for private in ["account_id", "token", "at-a"] {
-            assert!(!value.contains(private), "{private} reached the game");
-        }
-        let parsed = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
-        assert_eq!(parsed(&value), parsed(handed.unwrap_or("null")), "{body}");
-        let genesis = env_of(&[("PD2R_GENESIS_FOOTSTEPS", "1")]);
-        assert_eq!(env, if handed.is_some() { genesis } else { vec![] });
+        assert_eq!(name, GRANT);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&value).unwrap(),
+            body
+        );
+        assert!(env.is_empty(), "nothing else: {env:?}");
+        r.end_game();
+        r.world
+            .force("POST /v1/account/grant", Answer::new(503, "{}"));
+        r.play_standard().unwrap();
+        let (env, _) = split_pipe(r.host.spawned.lock().unwrap()[1].2.clone());
+        assert_eq!(env, env_of(&[(GRANT, &value)]));
         r.end_game();
     }
 }
@@ -2013,9 +1988,9 @@ fn appearance_is_account_wide_and_reaches_both_launch_paths() {
 #[cfg(windows)]
 #[test]
 fn the_companion_lives_with_its_game_and_its_account() {
-    use crate::account::companion::tests::{over_pipe, snapshot_body};
+    use crate::account::companion::tests::over_pipe;
     use crate::account::tests::Answer;
-    const ACCOUNT: &[u8] = br#"{"op":"account","version":1}"#;
+    const ASK: &[u8] = br#"{"op":"grant","version":1}"#;
     for league in [false, true] {
         let r = rig();
         if league {
@@ -2025,33 +2000,29 @@ fn the_companion_lives_with_its_game_and_its_account() {
         }
         let (_, pipe) = split_pipe(r.host.spawned.lock().unwrap()[0].2.clone());
         let pipe = pipe.unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let body = snapshot_body(now - 1, now + 900);
+        let body = grant(&device(0));
         r.world
-            .force("GET /v1/account/cosmetics", Answer::new(200, body.clone()));
-        let got = over_pipe(&pipe, ACCOUNT).unwrap();
+            .force("POST /v1/account/grant", Answer::new(200, body.to_string()));
+        let got = over_pipe(&pipe, ASK).unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&got).unwrap(),
-            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+            body
         );
         if !league {
             // Another account signs in mid-game: this game owns nothing now.
             r.account.sign_out().unwrap();
             r.account.sign_in().unwrap();
-            assert_eq!(over_pipe(&pipe, ACCOUNT).unwrap(), b"null");
+            assert_eq!(over_pipe(&pipe, ASK).unwrap(), b"null");
         }
         r.end_game();
-        assert!(over_pipe(&pipe, ACCOUNT).is_err(), "stopped with its game");
+        assert!(over_pipe(&pipe, ASK).is_err(), "stopped with its game");
     }
     let r = rig();
     r.host.fail_spawn.store(true, Ordering::SeqCst);
     r.play_standard().unwrap_err();
     let (_, pipe) = split_pipe(r.host.refused.lock().unwrap()[0].clone());
     assert!(
-        over_pipe(&pipe.unwrap(), ACCOUNT).is_err(),
+        over_pipe(&pipe.unwrap(), ASK).is_err(),
         "stopped with its failed start"
     );
     // Signed out: no companion at all.
@@ -2066,55 +2037,42 @@ fn the_companion_lives_with_its_game_and_its_account() {
 }
 
 #[test]
-fn genesis_fails_closed_without_blocking_standard() {
+fn standard_starts_without_a_grant() {
     use crate::account::tests::Answer;
     let r = rig();
-    for (status, body) in [
-        (200, r#"{"genesis_footsteps":false}"#),
-        (200, r#"{"genesis_footsteps":"true"}"#),
-        (200, "{}"),
-        (200, "[true]"),
-        (
-            200,
-            r#"{"genesis_footsteps":false,"genesis_footsteps":true}"#,
-        ),
-        (200, "{"),
-        (503, r#"{"genesis_footsteps":true}"#),
-    ] {
+    for (status, body) in [(200, "{}"), (404, "{}"), (429, "{}"), (503, "{}")] {
         r.world
-            .force("GET /v1/account/cosmetics", Answer::new(status, body));
+            .force("POST /v1/account/grant", Answer::new(status, body));
         r.play_standard().unwrap();
-        // Only a checked reply reaches the game; anything else owns nothing.
-        let handed = if status == 200 && body == NO_LOOKS {
-            body
-        } else {
-            "null"
-        };
         let (env, pipe) = split_pipe(r.host.spawned.lock().unwrap().last().unwrap().2.clone());
-        assert_eq!(env, env_of(&[(APPEARANCE, handed)]));
+        assert_eq!(env, env_of(&[(GRANT, "null")]));
         assert!(pipe.is_some());
         r.end_game();
     }
+    // Signed out: none either, though the last one stays stored.
+    r.play_standard().unwrap();
+    r.end_game();
     r.account.sign_out().unwrap();
     r.play_standard().unwrap();
     assert_eq!(
         r.host.spawned.lock().unwrap().last().unwrap().2,
-        env_of(&[(APPEARANCE, "null")])
+        env_of(&[(GRANT, "null")])
     );
-    assert_eq!(r.world.mock.hits("/v1/account/cosmetics").len(), 7);
+    assert_eq!(r.world.mock.hits("/v1/account/grant").len(), 5);
+    assert!(r.world.grants().exists());
     r.end_game();
 }
 
 #[test]
-fn genesis_reply_after_sign_out_or_switch_cannot_grant_standard_footsteps() {
+fn a_grant_after_sign_out_or_switch_never_reaches_standard() {
     use crate::account::tests::Answer;
     for switch in [false, true] {
         let r = rig();
         r.world.force(
-            "GET /v1/account/cosmetics",
-            Answer::new(200, r#"{"genesis_footsteps":true}"#),
+            "POST /v1/account/grant",
+            Answer::new(200, grant(&device(0)).to_string()),
         );
-        let (entered, release) = r.world.hold("/v1/account/cosmetics");
+        let (entered, release) = r.world.hold("/v1/account/grant");
         let launcher = r.launcher.clone();
         let account = r.account.clone();
         let app = r.app.handle().clone();
@@ -2131,7 +2089,7 @@ fn genesis_reply_after_sign_out_or_switch_cannot_grant_standard_footsteps() {
         // Never the earlier account's reply: signed out, or another account now.
         assert_eq!(
             r.host.spawned.lock().unwrap()[0].2,
-            env_of(&[(APPEARANCE, "null")])
+            env_of(&[(GRANT, "null")])
         );
         r.end_game();
     }
@@ -2201,7 +2159,7 @@ fn extensions_left_aside_are_put_back_on_every_path() {
             "standard" => {
                 r.play_standard().unwrap();
                 let (env, _) = split_pipe(r.host.spawned.lock().unwrap()[0].2.clone());
-                assert_eq!(env, env_of(&[(APPEARANCE, NO_LOOKS)]));
+                assert_eq!(env, env_of(&[(GRANT, &no_looks(&device(0)))]));
             }
             _ => {
                 r.play().unwrap();

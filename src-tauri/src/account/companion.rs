@@ -1,10 +1,10 @@
-//! The per-launch appearance companion (#400): the local end of the game's
+//! The per-launch account companion (#400): the local end of the game's
 //! presentation pipe, version 1. It holds no credential of its own: each
 //! answer is one [`Account::send_as`] call for the account that started the
 //! game, so a sign-out or switch can never lend another account's rights. The
 //! game only ever sees checked, rebuilt values, never a service reply as is.
 //!
-//! Requests: `account`, `game_open`, `game_close` and `presentation` (see the
+//! Requests: `grant`, `game_open`, `game_close` and `presentation` (see the
 //! game's verified presentation contract). One request (at most
 //! [`MAX_REQUEST`] bytes) and one reply (at most [`MAX_REPLY`]) per connection.
 
@@ -17,11 +17,11 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{appearance, revoke, Account, Limit, Method};
+use super::{grant, Account, Limit, Method};
 use crate::contract::{ErrorCode, LauncherError};
 
 pub const MAX_REQUEST: usize = 256;
-pub const MAX_REPLY: usize = 1024;
+pub const MAX_REPLY: usize = grant::MAX_GRANT;
 /// The game waits 2 s for a reply; answer within this or not at all.
 const ANSWER_WITHIN: Duration = Duration::from_millis(1_500);
 const MAX_LOOKS: usize = 16;
@@ -44,7 +44,7 @@ fn character(s: &str) -> bool {
 }
 
 /// `[a-z][a-z0-9_]{0,31}`: look, title and badge ids.
-fn id(s: &str) -> bool {
+pub(super) fn id(s: &str) -> bool {
     let b = s.as_bytes();
     (1..=32).contains(&b.len())
         && b[0].is_ascii_lowercase()
@@ -53,7 +53,7 @@ fn id(s: &str) -> bool {
 }
 
 /// `<key_id>.<signature>`: a key id and unpadded base64url, nothing else.
-fn proof(s: &str) -> bool {
+pub(super) fn proof(s: &str) -> bool {
     let b64 = |p: &str| {
         !p.is_empty()
             && p.bytes()
@@ -79,7 +79,7 @@ fn strict<T: for<'de> Deserialize<'de>>(body: &[u8], want: &[&str]) -> Option<T>
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Request {
-    Account,
+    Grant,
     GameOpen,
     GameClose {
         game: String,
@@ -119,7 +119,7 @@ fn request(body: &[u8]) -> Option<Request> {
         have == want
     };
     match (w.op.as_str(), w.game, w.character, w.player) {
-        ("account", ..) if only(&["op", "version"]) => Some(Request::Account),
+        ("grant", ..) if only(&["op", "version"]) => Some(Request::Grant),
         ("game_open", ..) if only(&["op", "version"]) => Some(Request::GameOpen),
         ("game_close", Some(game), None, None)
             if only(&["op", "version", "game"]) && token(&game) =>
@@ -152,18 +152,13 @@ fn failed() -> String {
     FAILED.to_owned()
 }
 
-/// The reply for one request `body`, as `account_id`, read at `now()`.
-pub(crate) fn answer(
-    account: &Account,
-    account_id: &str,
-    body: &[u8],
-    now: impl FnOnce() -> u64,
-) -> String {
+/// The reply for one request `body`, as `account_id`.
+pub(crate) fn answer(account: &Account, account_id: &str, body: &[u8]) -> String {
     let Some(req) = request(body) else {
         return r#"{"error":"bad_request"}"#.to_owned();
     };
-    let stale = if req == Request::Account {
-        appearance::NONE
+    let stale = if req == Request::Grant {
+        grant::NONE
     } else {
         FAILED
     };
@@ -171,19 +166,12 @@ pub(crate) fn answer(
         account.send_as(account_id, Method::Post, path, Some(&body), Limit::Json)
     };
     let out = match req {
-        Request::Account => match account.send_as(
-            account_id,
-            Method::Get,
-            "/v1/account/cosmetics",
-            None,
-            Limit::Json,
-        ) {
+        Request::Grant => match account.fresh_grant(account_id) {
             // Signed out, or another account now: this game owns nothing any more.
-            Err(e) if e.code == ErrorCode::NotSignedIn => appearance::NONE.to_owned(),
-            // Only a current version 1 snapshot replaces the game's; anything
-            // else is a failed call, so it keeps its own until that lapses.
-            Ok(r) if r.status == 200 => appearance::snapshot(&r.body, now()).unwrap_or_else(failed),
-            _ => failed(),
+            Err(e) if e.code == ErrorCode::NotSignedIn => grant::NONE.to_owned(),
+            // A failed call: the game keeps the grant it has.
+            Err(_) => failed(),
+            Ok(text) => text,
         },
         Request::GameOpen => match post("/v1/account/games", json!({})) {
             Ok(r) if r.status == 200 => game_opened(&r.body).unwrap_or_else(failed),
@@ -312,7 +300,7 @@ fn answer_in_time(account: &Arc<Account>, account_id: &str, body: Vec<u8>) -> St
     let (tx, rx) = mpsc::channel();
     let (account, account_id) = (Arc::clone(account), account_id.to_owned());
     std::thread::spawn(move || {
-        let _ = tx.send(answer(&account, &account_id, &body, revoke::now));
+        let _ = tx.send(answer(&account, &account_id, &body));
     });
     rx.recv_timeout(ANSWER_WITHIN).unwrap_or_else(|_| failed())
 }
@@ -617,7 +605,7 @@ pub(super) mod pipe {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::account::appearance::{parse, Appearance};
+    use crate::account::grant::tests::{device, grant};
     use crate::account::tests::Answer;
     use crate::alpha::sync::tests::World;
 
@@ -627,29 +615,20 @@ pub(crate) mod tests {
     const PROOF: &str =
         "test-1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
-    /// A current snapshot: the title is permanent, the badge ends at `T + 300`.
-    pub(crate) fn snapshot_body(issued: u64, until: u64) -> String {
-        json!({"genesis_footsteps": false, "appearance": {"version": 1, "revision": 3,
-            "issued_at": issued, "valid_until": until, "looks": [{"id": "angelic_wings", "until": null}],
-            "title": {"id": "genesis_founder", "until": null},
-            "badge": {"id": "member_2", "until": issued + 300}}})
-        .to_string()
-    }
-
     fn presentation(game: &str, player: &str, name: &str, life: u64) -> Value {
         json!({"version": 1, "binding": {"game": game, "player": player}, "character": name,
             "issued_at": T, "expires_at": T + life, "looks": ["angelic_wings"],
             "title": "genesis_founder", "badge": null, "proof": PROOF})
     }
 
-    fn ask(account: &Account, id: &str, req: &Value, now: u64) -> String {
-        answer(account, id, req.to_string().as_bytes(), || now)
+    fn ask(account: &Account, id: &str, req: &Value) -> String {
+        answer(account, id, req.to_string().as_bytes())
     }
 
     #[test]
     fn only_the_contract_requests_are_read() {
         for good in [
-            json!({"op": "account", "version": 1}),
+            json!({"op": "grant", "version": 1}),
             json!({"op": "game_open", "version": 1}),
             json!({"op": "game_close", "version": 1, "game": GAME}),
             json!({"op": "presentation", "version": 1, "game": GAME, "character": "Example"}),
@@ -657,17 +636,15 @@ pub(crate) mod tests {
         ] {
             assert!(request(good.to_string().as_bytes()).is_some(), "{good}");
         }
-        let long = format!(
-            r#"{{"op":"account","version":1}}{}"#,
-            " ".repeat(MAX_REQUEST)
-        );
+        let long = format!(r#"{{"op":"grant","version":1}}{}"#, " ".repeat(MAX_REQUEST));
         for bad in [
-            r#"{"op":"account","version":2}"#.to_owned(),
-            r#"{"op":"account","version":1,"x":1}"#.to_owned(),
-            r#"{"op":"account","version":1,"version":1}"#.to_owned(),
-            r#"{"op":"account","version":1,"game":null}"#.to_owned(),
-            r#"{"op":"acc\u006funt","version":1}"#.to_owned(),
-            r#"["account",1]"#.to_owned(),
+            r#"{"op":"account","version":1}"#.to_owned(),
+            r#"{"op":"grant","version":2}"#.to_owned(),
+            r#"{"op":"grant","version":1,"x":1}"#.to_owned(),
+            r#"{"op":"grant","version":1,"version":1}"#.to_owned(),
+            r#"{"op":"grant","version":1,"game":null}"#.to_owned(),
+            r#"{"op":"gr\u0061nt","version":1}"#.to_owned(),
+            r#"["grant",1]"#.to_owned(),
             r#"{"op":"game_close","version":1,"game":"short"}"#.to_owned(),
             format!(r#"{{"op":"game_open","version":1,"game":"{GAME}"}}"#),
             format!(r#"{{"op":"presentation","version":1,"game":"{GAME}","character":"1abc"}}"#),
@@ -683,48 +660,35 @@ pub(crate) mod tests {
         }
         let w = World::new();
         assert_eq!(
-            answer(&w.account("a"), "a", b"{", || T),
+            answer(&w.account("a"), "a", b"{"),
             r#"{"error":"bad_request"}"#
         );
     }
 
-    /// The running refresh: a current snapshot replaces the game's; a lapsed
-    /// badge ends on its own `until` while the permanent title stays.
+    /// The running refresh: a signed grant replaces the game's; anything else is a
+    /// failed call, never `null`, so the game keeps the one it has.
     #[test]
-    fn account_refresh_passes_a_current_snapshot_and_its_expiry() {
+    fn a_running_game_gets_a_new_grant_or_a_failed_call() {
         let w = World::new();
         let a = w.account("a");
-        let req = json!({"op": "account", "version": 1});
-        w.force(
-            "GET /v1/account/cosmetics",
-            Answer::new(200, snapshot_body(T, T + 900)),
-        );
-        let got = ask(&a, "a", &req, T);
+        let req = json!({"op": "grant", "version": 1});
+        let good = grant(&device(0));
+        w.force("POST /v1/account/grant", Answer::new(200, good.to_string()));
         assert_eq!(
-            serde_json::from_str::<Value>(&got).unwrap(),
-            serde_json::from_str::<Value>(&snapshot_body(T, T + 900)).unwrap()
+            serde_json::from_str::<Value>(&ask(&a, "a", &req)).unwrap(),
+            good
         );
         assert_eq!(
-            w.mock.hits("/v1/account/cosmetics")[0].auth.as_deref(),
+            w.mock.hits("/v1/account/grant")[0].auth.as_deref(),
             Some("Bearer at-a")
         );
-        let before = parse(got.as_bytes(), T + 299);
-        assert_eq!(
-            (before.title, before.badge),
-            (Some("genesis_founder"), Some("member_2"))
-        );
-        let after = parse(got.as_bytes(), T + 300);
-        assert_eq!((after.title, after.badge), (Some("genesis_founder"), None));
-        assert_eq!(after.looks, ["angelic_wings"]);
-        // Anything short of a current snapshot is a failed call, never `null`:
-        // the game keeps its own snapshot until that lapses.
         for answer in [
-            Answer::new(200, snapshot_body(T, T + 900)),
-            Answer::new(200, r#"{"genesis_footsteps":true}"#),
-            Answer::new(503, snapshot_body(T, T + 900)),
+            Answer::new(503, good.to_string()),
+            Answer::new(429, r#"{"error":"too_many_devices"}"#),
+            Answer::new(200, grant(&device(1)).to_string()),
         ] {
-            w.force("GET /v1/account/cosmetics", answer);
-            assert_eq!(ask(&a, "a", &req, T + 900), FAILED);
+            w.force("POST /v1/account/grant", answer);
+            assert_eq!(ask(&a, "a", &req), FAILED);
         }
     }
 
@@ -734,23 +698,23 @@ pub(crate) mod tests {
     fn sign_out_or_switch_hands_off_nothing() {
         let w = World::new();
         let account = w.account("a");
-        let req = json!({"op": "account", "version": 1});
+        let req = json!({"op": "grant", "version": 1});
         let other = w.account("b");
         w.force(
-            "GET /v1/account/cosmetics",
-            Answer::new(200, snapshot_body(T, T + 900)),
+            "POST /v1/account/grant",
+            Answer::new(200, grant(&device(0)).to_string()),
         );
-        assert_eq!(ask(&other, "a", &req, T), "null");
+        assert_eq!(ask(&other, "a", &req), "null");
         account.sign_out().unwrap();
-        assert_eq!(ask(&account, "a", &req, T), "null");
+        assert_eq!(ask(&account, "a", &req), "null");
         let present =
             json!({"op": "presentation", "version": 1, "game": GAME, "character": "Example"});
-        assert_eq!(ask(&account, "a", &present, T), FAILED);
+        assert_eq!(ask(&account, "a", &present), FAILED);
         let open = json!({"op": "game_open", "version": 1});
-        assert_eq!(ask(&account, "a", &open, T), FAILED);
+        assert_eq!(ask(&account, "a", &open), FAILED);
         assert!(w.mock.hits("/v1/account/presentation").is_empty());
         assert!(w.mock.hits("/v1/account/games").is_empty());
-        assert!(w.mock.hits("/v1/account/cosmetics").is_empty());
+        assert!(w.mock.hits("/v1/account/grant").is_empty());
     }
 
     #[test]
@@ -765,7 +729,7 @@ pub(crate) mod tests {
         ] {
             w.force("POST /v1/account/games", Answer::new(200, good.to_string()));
             assert_eq!(
-                ask(&a, "a", &open, T),
+                ask(&a, "a", &open),
                 json!({"game": GAME, "expires_at": T}).to_string()
             );
         }
@@ -775,11 +739,11 @@ pub(crate) mod tests {
             json!({"game": GAME}),
         ] {
             w.force("POST /v1/account/games", Answer::new(200, bad.to_string()));
-            assert_eq!(ask(&a, "a", &open, T), FAILED, "{bad}");
+            assert_eq!(ask(&a, "a", &open), FAILED, "{bad}");
         }
         w.force("POST /v1/account/games/close", Answer::new(204, ""));
         let close = json!({"op": "game_close", "version": 1, "game": GAME});
-        assert_eq!(ask(&a, "a", &close, T), "{}");
+        assert_eq!(ask(&a, "a", &close), "{}");
         assert_eq!(
             w.mock.hits("/v1/account/games/close")[0].body,
             json!({"game": GAME})
@@ -801,7 +765,7 @@ pub(crate) mod tests {
             "POST /v1/account/presentation",
             Answer::new(200, good.to_string()),
         );
-        let got = ask(&a, "a", &first, T);
+        let got = ask(&a, "a", &first);
         assert_eq!(serde_json::from_str::<Value>(&got).unwrap(), good);
         assert!(got.len() <= MAX_REPLY);
         assert_eq!(
@@ -815,7 +779,7 @@ pub(crate) mod tests {
             Answer::new(200, good.to_string()),
         );
         assert_eq!(
-            serde_json::from_str::<Value>(&ask(&a, "a", &renew, T)).unwrap(),
+            serde_json::from_str::<Value>(&ask(&a, "a", &renew)).unwrap(),
             good
         );
         assert_eq!(
@@ -831,7 +795,7 @@ pub(crate) mod tests {
             Answer::new(200, extra.to_string()),
         );
         assert_eq!(
-            serde_json::from_str::<Value>(&ask(&a, "a", &first, T)).unwrap(),
+            serde_json::from_str::<Value>(&ask(&a, "a", &first)).unwrap(),
             good
         );
         let mut untitled = good.clone();
@@ -859,13 +823,13 @@ pub(crate) mod tests {
                 "POST /v1/account/presentation",
                 Answer::new(200, bad.to_string()),
             );
-            assert_eq!(ask(&a, "a", req, T), FAILED, "{bad}");
+            assert_eq!(ask(&a, "a", req), FAILED, "{bad}");
         }
         w.force(
             "POST /v1/account/presentation",
             Answer::new(404, r#"{"error":"unknown_game"}"#),
         );
-        assert_eq!(ask(&a, "a", &first, T), FAILED);
+        assert_eq!(ask(&a, "a", &first), FAILED);
     }
 
     /// A reply that arrives after a sign-out or switch never reaches the game:
@@ -876,10 +840,10 @@ pub(crate) mod tests {
             json!({"op": "presentation", "version": 1, "game": GAME, "character": "Example"});
         let cases = [
             (
-                "/v1/account/cosmetics",
-                "GET /v1/account/cosmetics",
-                snapshot_body(T, T + 900),
-                json!({"op": "account", "version": 1}),
+                "/v1/account/grant",
+                "POST /v1/account/grant",
+                grant(&device(0)).to_string(),
+                json!({"op": "grant", "version": 1}),
                 "null",
             ),
             (
@@ -904,7 +868,7 @@ pub(crate) mod tests {
                 w.force(route, Answer::new(200, reply.clone()));
                 let (entered, release) = w.hold(path);
                 let (a, body) = (Arc::clone(&account), req.to_string());
-                let asked = std::thread::spawn(move || answer(&a, "a", body.as_bytes(), || T));
+                let asked = std::thread::spawn(move || answer(&a, "a", body.as_bytes()));
                 entered.recv_timeout(Duration::from_secs(30)).unwrap();
                 account.sign_out().unwrap();
                 if switch {
@@ -915,42 +879,6 @@ pub(crate) mod tests {
                 assert_eq!(w.mock.hits(path).len(), 1);
             }
         }
-    }
-
-    /// The service ends a snapshot at its first `until`: the badge's. The fresh
-    /// reply at that cutoff is title only; the old one is never served past it.
-    #[test]
-    fn a_badge_cutoff_ends_the_snapshot_and_the_next_keeps_the_title() {
-        let cut = T + 300;
-        let old = json!({"genesis_footsteps": false, "appearance": {"version": 1, "revision": 3,
-            "issued_at": T, "valid_until": cut, "looks": [],
-            "title": {"id": "genesis_founder", "until": null},
-            "badge": {"id": "member_2", "until": cut}}})
-        .to_string();
-        let fresh = json!({"genesis_footsteps": false, "appearance": {"version": 1, "revision": 5,
-            "issued_at": cut, "valid_until": cut + 900, "looks": [],
-            "title": {"id": "genesis_founder", "until": null}, "badge": null}})
-        .to_string();
-        let w = World::new();
-        let a = w.account("a");
-        let req = json!({"op": "account", "version": 1});
-        w.force("GET /v1/account/cosmetics", Answer::new(200, old.clone()));
-        let first = ask(&a, "a", &req, T);
-        let shown = parse(first.as_bytes(), cut - 1);
-        assert_eq!(
-            (shown.title, shown.badge),
-            (Some("genesis_founder"), Some("member_2"))
-        );
-        // At the cutoff the old snapshot grants nothing, title included...
-        assert_eq!(parse(first.as_bytes(), cut), Appearance::default());
-        // ...and a late copy of it is a failed call, never served again.
-        w.force("GET /v1/account/cosmetics", Answer::new(200, old));
-        assert_eq!(ask(&a, "a", &req, cut), FAILED);
-        w.force("GET /v1/account/cosmetics", Answer::new(200, fresh));
-        let next = ask(&a, "a", &req, cut);
-        let shown = parse(next.as_bytes(), cut);
-        assert_eq!((shown.title, shown.badge), (Some("genesis_founder"), None));
-        assert!(shown.looks.is_empty());
     }
 
     /// One request and its reply over the real local pipe, from outside. As the
@@ -990,16 +918,14 @@ pub(crate) mod tests {
         assert!((16..=64).contains(&suffix.len()) && token(suffix));
         // The same name again is refused: a pipe is never shared.
         assert!(pipe::serve(&name, (1, 1), Arc::default(), |_| String::new()).is_err());
-        let now = revoke::now();
-        w.force(
-            "GET /v1/account/cosmetics",
-            Answer::new(200, snapshot_body(now - 1, now + 900)),
-        );
-        let got = over_pipe(&name, br#"{"op":"account","version":1}"#).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&got).unwrap(),
-            serde_json::from_str::<Value>(&snapshot_body(now - 1, now + 900)).unwrap()
-        );
+        // As large as a grant may be: the pipe passes it whole.
+        let mut full = grant(&device(0));
+        let looks = (10..26).map(|i| json!({"id": format!("{}{i}", "l".repeat(30)), "until": T}));
+        full["looks"] = looks.collect();
+        assert!(full.to_string().len() > 1024);
+        w.force("POST /v1/account/grant", Answer::new(200, full.to_string()));
+        let got = over_pipe(&name, br#"{"op":"grant","version":1}"#).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&got).unwrap(), full);
         // A second connection works too; an oversized request gets no reply.
         assert_eq!(
             over_pipe(&name, b"{").unwrap(),
@@ -1008,10 +934,10 @@ pub(crate) mod tests {
         assert!(over_pipe(&name, &[b' '; MAX_REQUEST + 1]).map_or(true, |r| r.is_empty()));
         account.sign_out().unwrap();
         assert_eq!(
-            over_pipe(&name, br#"{"op":"account","version":1}"#).unwrap(),
+            over_pipe(&name, br#"{"op":"grant","version":1}"#).unwrap(),
             b"null"
         );
         drop(c);
-        assert!(over_pipe(&name, br#"{"op":"account","version":1}"#).is_err());
+        assert!(over_pipe(&name, br#"{"op":"grant","version":1}"#).is_err());
     }
 }

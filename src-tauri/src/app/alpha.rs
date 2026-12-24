@@ -173,10 +173,10 @@ impl Launcher {
         let pin = sync.check_access(account, &account_id, &alpha_manifest.release_id)?;
         self.refuse_running_game(&root)?;
         let pulled = sync.pull(account, &account_id, &alpha_manifest.release_id, pin)?;
-        let (rights, body) = account.launch_appearance(&account_id);
+        let grant = account.launch_grant(&account_id);
         // Stopped with this game's exit watch, or dropped if it never starts (#400).
         let companion = Companion::start(Arc::clone(account), &account_id).ok();
-        let mut appearance = launch::companion_env(&rights, body, companion.as_ref());
+        let mut handoff_env = launch::grant_env(grant, companion.as_ref());
         let run = random_hex()?;
         // The game's own marker says when it is in a game: only then does it
         // count as present (#405).
@@ -196,7 +196,7 @@ impl Launcher {
         let whispers =
             Whispers::start(Arc::clone(account), &account_id, in_game, sync.whispers()).ok();
         if let Some(w) = &whispers {
-            appearance.push((launch::CHAT_PIPE.to_owned(), w.name().to_owned()));
+            handoff_env.push((launch::CHAT_PIPE.to_owned(), w.name().to_owned()));
         }
         // Publication and spawn under the operation lock, like Play.
         let running = self.running();
@@ -242,7 +242,7 @@ impl Launcher {
                 // Refuses if a capture or upload since the pull made it stale.
                 handoff.publish(&pulled)?;
                 let mut env = vec![(alpha::LEAGUE.run_env.to_owned(), run.clone())];
-                env.extend(appearance.iter().cloned());
+                env.extend(handoff_env.iter().cloned());
                 launch::play_env(
                     &location,
                     &installed.manifest,

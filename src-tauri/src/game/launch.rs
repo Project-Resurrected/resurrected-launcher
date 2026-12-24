@@ -8,65 +8,51 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::process::running_under;
 use super::GameHost;
-use crate::account::appearance::{Appearance, NONE};
 use crate::account::companion::Companion;
+use crate::account::grant::NONE;
 use crate::catalog::ReleaseManifest;
 use crate::contract::{ErrorCode, GameLocation, LauncherError, Readiness, RunningGame};
 use crate::install::journal::refuse_pending_journal;
 use crate::install::plan::product_root;
 
-const GENESIS: &str = "PD2R_GENESIS_FOOTSTEPS";
-const APPEARANCE: &str = "PD2R_ACCOUNT_APPEARANCE";
-/// The per-launch appearance companion's pipe (#400).
+/// The signed account grant (#432).
+const GRANT: &str = "RESURRECTED_ACCOUNT_GRANT";
+/// What older games read instead; never set any more, still stripped.
+const RETIRED: [&str; 2] = ["PD2R_ACCOUNT_APPEARANCE", "PD2R_GENESIS_FOOTSTEPS"];
+/// The per-launch account companion's pipe (#400).
 const PRESENTATION_PIPE: &str = "PD2R_PRESENTATION_PIPE";
 /// The whisper pipe of one League game (#405).
 pub(crate) const CHAT_PIPE: &str = "PD2R_CHAT_PIPE";
 
-/// The account appearance handoff plus, when `companion` runs, its pipe name:
-/// the game asks it for running refreshes and presentations (#400).
-pub(crate) fn companion_env(
-    rights: &Appearance,
-    body: String,
-    companion: Option<&Companion>,
-) -> Vec<(String, String)> {
-    let mut env = appearance_env(rights, body);
+/// One PD2R game's account variables: its signed grant, or [`NONE`], as
+/// `RESURRECTED_ACCOUNT_GRANT` (#432) and, when `companion` runs, its pipe name: the game
+/// asks it for later grants and for presentations (#400).
+pub(crate) fn grant_env(grant: String, companion: Option<&Companion>) -> Vec<(String, String)> {
+    let mut env = vec![(GRANT.to_owned(), grant)];
     if let Some(c) = companion {
         env.push((PRESENTATION_PIPE.to_owned(), c.name().to_owned()));
     }
     env
 }
 
-/// The account appearance handoff for one PD2R game (#399): the checked body as
-/// `PD2R_ACCOUNT_APPEARANCE` (`null` owns nothing), plus the older Genesis flag
-/// for game builds before it. Any `PD2R_ACCOUNT_APPEARANCE` value overrides that
-/// flag in builds that read both.
-pub(crate) fn appearance_env(rights: &Appearance, body: String) -> Vec<(String, String)> {
-    let mut env = vec![(APPEARANCE.to_owned(), body)];
-    if rights.has("genesis_footsteps") {
-        env.push((GENESIS.into(), "1".into()));
-    }
-    env
-}
-
-/// What a signed-out or offline PD2R game gets: owns nothing.
-pub(crate) fn no_appearance_env() -> Vec<(String, String)> {
-    appearance_env(&Appearance::default(), NONE.into())
+/// What a signed-out PD2R game gets: owns nothing.
+pub(crate) fn no_grant_env() -> Vec<(String, String)> {
+    grant_env(NONE.into(), None)
 }
 
 #[test]
-fn inherited_appearance_never_grants_ownership() {
+fn inherited_account_values_never_reach_a_game() {
     for name in [
-        "pd2r_genesis_footsteps",
+        "resurrected_account_grant",
+        "RESURRECTED_ACCOUNT_GRANT",
         "PD2R_ACCOUNT_APPEARANCE",
+        "pd2r_genesis_footsteps",
         "pd2r_presentation_pipe",
         "PD2R_CHAT_PIPE",
     ] {
         assert!(not_inherited(name), "{name}");
     }
-    assert_eq!(
-        no_appearance_env(),
-        [(APPEARANCE.to_owned(), "null".to_owned())]
-    );
+    assert_eq!(no_grant_env(), [(GRANT.to_owned(), "null".to_owned())]);
 }
 
 /// Starts the installed release of `manifest`'s product at `location` through
@@ -182,12 +168,12 @@ const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 /// `__COMPAT_LAYER` (e.g. `DetectorsAppHealth`) applies Windows compatibility
 /// shims to every descendant, and under it D2R fails its offline licence check
 /// ("not been online in the last 30 days"); `MOZ_*` is Firefox's own state.
-/// Account appearance and the whisper pipe come only from this launch's account
-/// (#399, #405), never an inherited value.
+/// The account grant and the pipes come only from this launch's account (#432,
+/// #400, #405), never an inherited value.
 fn not_inherited(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
-    name == GENESIS
-        || name == APPEARANCE
+    name == GRANT
+        || RETIRED.contains(&name.as_str())
         || name == PRESENTATION_PIPE
         || name == CHAT_PIPE
         || name == "__COMPAT_LAYER"

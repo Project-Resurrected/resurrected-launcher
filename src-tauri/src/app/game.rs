@@ -596,16 +596,16 @@ impl Launcher {
         let pd2r = account.filter(|_| product.0 == crate::alpha::STANDARD_PRODUCT);
         let grant = pd2r.and_then(|account| match account.status() {
             AccountStatus::SignedIn { account_id, .. } => {
-                let (rights, body) = account.launch_appearance(&account_id);
+                let grant = account.launch_grant(&account_id);
                 // No companion (a pipe error): the launch handoff alone, as before.
                 let companion = Companion::start(Arc::clone(account), &account_id).ok();
-                let env = launch::companion_env(&rights, body, companion.as_ref());
+                let env = launch::grant_env(grant, companion.as_ref());
                 Some((account, account_id, env, companion))
             }
             _ => None,
         });
-        // Signed out, or the account changed before spawn: the game owns nothing (#399).
-        let signed_out = pd2r.map_or_else(Vec::new, |_| launch::no_appearance_env());
+        // Signed out, or the account changed before spawn: the game owns nothing (#432).
+        let signed_out = pd2r.map_or_else(Vec::new, |_| launch::no_grant_env());
         let running = self.running();
         running.refuse_any()?;
         // Private Standard (#340) would write this profile's own saves.
@@ -936,7 +936,7 @@ pub(super) struct Tracked {
     pub(super) process: Option<ProcessHandle>,
     pub(super) read_ahead: Option<read_ahead::ReadAhead>,
     pub(super) after_exit: Option<AfterExit>,
-    /// This game's appearance companion (#400), stopped when the watch ends.
+    /// This game's account companion (#400), stopped when the watch ends.
     pub(super) companion: Option<Companion>,
     /// This League game's whisper pipe (#405), stopped with it too.
     pub(super) whispers: Option<Whispers>,

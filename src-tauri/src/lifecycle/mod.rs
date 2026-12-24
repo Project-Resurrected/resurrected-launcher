@@ -108,6 +108,11 @@ pub fn run() {
             Box::new(crate::account::DpapiFile(account_dir.join("session.bin"))),
             Box::new(crate::account::DpapiFile(account_dir.join("logout.bin"))),
             Box::new(move |url| desktop.open_link(url)),
+        )
+        // The last signed grants (#432), for starts without a connection.
+        .with_grants(
+            account_dir.join("grants.json"),
+            Box::new(crate::account::CngKey(crate::account::DEVICE_KEY.into())),
         );
         account.start_revocations();
         let account = Arc::new(account);
