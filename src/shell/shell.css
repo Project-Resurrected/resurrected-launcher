@@ -206,11 +206,11 @@
   height: 144px;
   margin: -36px;
   transform: scale(0.5);
+  pointer-events: none; /* hover belongs to the still box: turning corners would leave and re-enter the pointer */
   will-change: transform;
   transition: transform calc(2 * var(--dur-glide)) var(--ease-glide);
 }
 
-/* Hover belongs to the still box: the mark's own corners turn out from under the pointer. */
 .brand:hover .brand-mark {
   transform: scale(0.5) rotate(120deg);
 }
