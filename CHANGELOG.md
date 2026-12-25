@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0
+
+Optional account sign-in, and your account's looks in PD2R Standard.
+
+### New
+
+- You can sign in with Discord from the new round button at the top right. It opens in your browser. Signing in is optional: everything you could play before still needs no account. (#332)
+- Signed in, Project Diablo 2: Resurrected starts Standard with the looks your account owns. Equip them in game: open your inventory and choose Cosmetics. This needs PD2R 0.10.0-alpha or newer; Era of Destruction and Resurrected Classic don't show account looks yet. (#403)
+- Your looks also work without a connection while you stay signed in, once this PC has started Standard online. (#434)
+- While you play Standard, time-limited looks end on time and renewed ones return without a restart. (#404)
+
+### Changed
+
+- Your account and Settings now share the round button at the top right. Its card shows your Discord name and links to your account details on the website. (#438)
+- The GitHub, Discord and Ko-fi links in the sidebar are evenly spaced, equally large and easier to hit. (#438)
+- The mods in the sidebar are centred between its two dividers. (#438)
+
 ## 0.3.0
 
 Era of Destruction and Resurrected Classic join Project Diablo 2: Resurrected.
