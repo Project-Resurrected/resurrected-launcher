@@ -60,7 +60,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("a build without the account service (shipped builds today)", () => {
+describe("a build without the account service", () => {
   it("shows the single Play and no Sign in, as before", async () => {
     const { api, user } = mount({ account: "unavailable" });
     await user.click(await play());
@@ -68,6 +68,41 @@ describe("a build without the account service (shipped builds today)", () => {
     expect(within(sidebar()).queryByRole("button", { name: "Sign in" })).toBeNull();
     expect(screen.queryByRole("region", { name: /^Alpha League/ })).toBeNull();
     await waitFor(() => expect(accountCalls(api)).toEqual(["playProduct"]));
+  });
+});
+
+describe("a build with account sign-in and no League season (#437)", () => {
+  it.each(["ready", "offline", "update", "install", "running"])("%s: sign-in, but no League control, wording or request, signed in or out", async (scene) => {
+    for (const state of ["signed_out", "signed_in_named"] as const) {
+      const { api, user } = mount({ account: state }, scene);
+      await user.click(await screen.findByRole("button", { name: state === "signed_out" ? "Account" : "Ember Wanderer" }));
+      expect(screen.getByRole("menuitem", { name: state === "signed_out" ? "Sign in" : "Sign out" })).toBeTruthy();
+      await screen.findByRole("heading", { level: 1 });
+      await waitFor(() => expect(api.calls.map((c) => c.name)).toContain("getAlphaLeagueStatus"));
+      expect(screen.queryByRole("button", { name: /^Play mode/ })).toBeNull();
+      expect(document.querySelector(".play-stack, .bottom.alpha")).toBeNull();
+      expect(document.body.textContent).not.toMatch(/league|season|invite/i);
+      expect(accountCalls(api)).toEqual([]);
+      cleanup();
+      api.dispose();
+    }
+  });
+
+  it("Play starts Standard and never asks for League access", async () => {
+    const { api, user } = mount({ account: "signed_in" });
+    await user.click(await play());
+    await waitFor(() => expect(accountCalls(api)).toEqual(["playProduct"]));
+  });
+
+  it("says what signing in is for on every product, naming PD2R only", async () => {
+    const { user } = mount({ account: "signed_out" });
+    for (const product of [null, "Era of Destruction", "Resurrected Classic"]) {
+      if (product) await user.click(within(sidebar()).getByRole("button", { name: product }));
+      await user.click(await screen.findByRole("button", { name: "Account" }));
+      const card = document.getElementById(screen.getByRole("menu").getAttribute("aria-labelledby")!)!;
+      expect(card.textContent).toBe("Not signed inOptional. Sign in to show your account's looks in PD2R Standard.");
+      await user.keyboard("{Escape}");
+    }
   });
 });
 
@@ -248,6 +283,7 @@ describe("the Play mode", () => {
 
   it("#364: Update keeps the same row in Standard and Alpha League", async () => {
     mount({ account: "signed_in", league: "committed" }, "update");
+    await toggle();
     const update = async () => (await screen.findAllByRole("button", { name: "Update" })).find((b) => b.closest(".action-col"))!;
     expect((await update()).parentElement!.classList.contains("play-stack")).toBe(true);
     expect(document.querySelector(".bottom")!.className).toBe("bottom alpha");
@@ -269,18 +305,19 @@ describe("the Play mode", () => {
     await waitFor(() => expect(accountCalls(api)).toEqual(["playProduct"]));
   });
 
-  it("fails closed with an honest notice while native Alpha play (#329) is not connected", async () => {
-    const { api, user } = mount({ account: "signed_in" });
+  it("#437: a failed status read never drops Alpha League to Standard, and a page opened again has it at once", async () => {
+    const changed = new Set<() => void>();
+    const { api, user } = mount({ account: "signed_in", league: "committed" }, "ready", (a) => {
+      a.onStateChanged = (h) => (changed.add(h), Promise.resolve(() => void changed.delete(h)));
+    });
     await choose(user, "Alpha League");
-    const p = await play();
-    expect(blocked(p)).toBe(true);
-    const why = document.getElementById(p.getAttribute("aria-describedby")!)!;
-    expect(why.textContent).toMatch(/isn't available in this launcher build yet/);
-    await user.click(p);
-    expect(accountCalls(api)).toEqual([]);
-    // The league panel stays, with a neutral placeholder and no rows.
-    expect(standings()).toBeNull();
-    expect(within(panel()).getByText(/isn't available in this launcher build yet/)).toBeTruthy();
+    api.getAlphaLeagueStatus = vi.fn(() => Promise.reject({ code: "internal", message: "no answer" }));
+    await act(async () => changed.forEach((h) => h()));
+    expect(api.getAlphaLeagueStatus).toHaveBeenCalled();
+    expect((await toggle()).textContent).toContain("Alpha League");
+    await user.click(within(sidebar()).getByRole("button", { name: "Era of Destruction" }));
+    await user.click(within(sidebar()).getByRole("button", { name: "Project Diablo 2: Resurrected" }));
+    expect(screen.getByRole("button", { name: /^Play mode/ })).toBeTruthy();
   });
 });
 
@@ -294,7 +331,7 @@ describe("Alpha League Play", () => {
     sameBoard();
     await user.click(within(notice.closest(".notice") as HTMLElement).getByRole("button", { name: "Sign in" }));
     await user.click(await screen.findByRole("button", { name: /^Signing in…/ }));
-    expect(await within(screen.getByRole("menu")).findByText("Finish in browser")).toBeTruthy();
+    expect(await screen.findByText("Finish in browser")).toBeTruthy();
     api.finishSignIn(true);
     expect(await screen.findByRole("button", { name: "Signed in" })).toBeTruthy();
     await waitFor(() => expect(screen.queryByText(/Alpha League needs a Project account/)).toBeNull());
@@ -579,12 +616,11 @@ describe("who sees Alpha League data", () => {
     expect(new Set(boards).size).toBe(1);
   });
 
-  it("no board, an old or unknown season's board or no league build: one neutral line, never a sign-in ask", async () => {
+  it("no board, an old or unknown season's board: one neutral line, never a sign-in ask", async () => {
     const cases: [AccountFixture, RegExp][] = [
       [{ account: "signed_out", league: "committed", board: "none" }, /No current Alpha League standings/],
       [{ account: "signed_out", league: "committed", board: "old" }, /No current Alpha League standings/],
       [{ account: "signed_out", league: "committed", board: "unknown" }, /No current Alpha League standings/],
-      [{ account: "signed_in", league: "unavailable" }, /isn't available in this launcher build yet/],
       [{ account: "signed_out", league: "committed", board: "empty" }, /No characters yet/],
     ];
     for (const [fixture, text] of cases) {
@@ -645,7 +681,7 @@ describe("the global Sign in", () => {
     await user.click(await screen.findByRole("button", { name: "Account" }));
     await user.click(screen.getByRole("menuitem", { name: "Sign in" }));
     await user.click(await screen.findByRole("button", { name: /^Signing in…/ }));
-    await within(screen.getByRole("menu")).findByText("Finish in browser");
+    await screen.findByText("Finish in browser");
     const cancel = screen.getByRole("menuitem", { name: /Cancel sign-in/ });
     expect(cancel.getAttribute("aria-disabled")).toBeNull();
     await user.click(cancel);
@@ -669,7 +705,7 @@ describe("the global Sign in", () => {
     await user.click(await screen.findByRole("button", { name: "Account" }));
     await user.click(screen.getByRole("menuitem", { name: "Sign in" }));
     await user.click(await screen.findByRole("button", { name: /^Signing in…/ }));
-    await within(screen.getByRole("menu")).findByText("Finish in browser");
+    await screen.findByText("Finish in browser");
     await user.keyboard("{Escape}");
     api.finishSignIn(false);
     expect(await screen.findByText("Sign-in didn't complete. Try again.")).toBeTruthy();
@@ -695,7 +731,7 @@ describe("axe-core (#328)", () => {
     await user.click(await screen.findByRole("button", { name: "Account" }));
     await user.click(screen.getByRole("menuitem", { name: "Sign in" }));
     await user.click(await screen.findByRole("button", { name: /^Signing in…/ }));
-    await within(screen.getByRole("menu")).findByText("Finish in browser");
+    await screen.findByText("Finish in browser");
     expect(await violations()).toEqual([]);
     api.finishSignIn(true);
     await screen.findByRole("button", { name: "Signed in" });
@@ -1083,6 +1119,7 @@ describe("Alpha League direct Update (#367)", () => {
 
   it("keeps Standard's update flow unchanged when Standard mode is selected", async () => {
     const { api, user } = mount({ account: "signed_in", league: "committed" }, "update");
+    await toggle();
     await user.click(await updateBtn());
     await screen.findByRole("progressbar");
     expect(api.calls.some((c) => c.name === "startOperation")).toBe(true);

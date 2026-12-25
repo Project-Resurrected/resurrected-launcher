@@ -256,13 +256,13 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
 
   const fail = useCallback((e: unknown) => toast.show({ tone: "error", text: operationFailureText(e, product.short) }), [toast, product.short]);
 
-  // #328: PD2R's Play offers Standard (the default, account-free) or Alpha League once this build
-  // has the account service; without one the page is exactly as before. The mode is local state.
+  // #328: PD2R's Play offers Standard (the default, account-free) or Alpha League in a build with a
+  // League season; without one, signed in or not, there is no League here (#437). The mode is local state.
   const account = useAccount();
-  const alphaOffered = product.id === LEAGUE.project && !!account.status && account.status.state !== "unavailable";
   const [mode, setMode] = useState<PlayMode>("standard");
-  const [nativeLeague, refreshLeague] = useAlphaLeague(alphaOffered);
-  const alpha = useAlphaPlay(nativeLeague, refresh, fail, account.refresh, refreshLeague);
+  const [nativeLeague, refreshLeague] = useAlphaLeague(product.id === LEAGUE.project);
+  const alphaOffered = nativeLeague?.state === "available";
+  const alpha = useAlphaPlay(refresh, fail, account.refresh, refreshLeague);
   useEffect(() => {
     if (alpha.setup.outcome?.kind === "updated" || alpha.setup.outcome?.kind === "update_error") {
       void refreshLeague();
@@ -280,7 +280,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   // A sign-in prompt is stale once the player has signed in.
   const alphaBlock = alpha.block?.kind === "sign_in" && signedIn ? null : alpha.block;
   const retryIn = useCountdown(alphaBlock?.kind === "outage" ? alphaBlock.secs : 0, alphaBlock);
-  const alphaClosed = !league || league.state === "unavailable" || retryIn > 0;
+  const alphaClosed = retryIn > 0;
 
   const loadNotes = useCallback(() => {
     api.getReleaseNotes(product.id).then(setReleases, () => setReleases([]));
@@ -937,8 +937,6 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
     const pendingSync = league?.state === "available" && league.sync.state === "pending";
     const kept = keepsLocal(league) ? ` Your Alpha progress on this PC is kept${pendingSync ? " and uploads once you can play again" : ""}.` : "";
     const body = (() => {
-      if (!league || league.state === "unavailable" || alphaBlock?.kind === "unavailable")
-        return <>Alpha League play isn't available in this launcher build yet. Standard play is unaffected.</>;
       switch (alphaBlock?.kind) {
         case "sign_in":
           return (
@@ -1003,7 +1001,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
               </>
             );
           }
-          if (league.sync.state === "kept_local")
+          if (league?.state === "available" && league.sync.state === "kept_local")
             return <>{keptText(league.sync.reason)}</>;
           return null;
       }

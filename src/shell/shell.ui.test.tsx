@@ -144,7 +144,7 @@ describe("shell", () => {
       await user.tab();
       order.push(focused().getAttribute("aria-label") ?? focused().textContent!.replace(/\s+/g, " ").trim());
     }
-    expect(order.slice(0, 11)).toEqual([
+    expect(order.slice(0, 10)).toEqual([
       "Minimise",
       "Close",
       "Account",
@@ -153,11 +153,10 @@ describe("shell", () => {
       "Discord",
       "Ko-fi",
       "Overview",
-      "Play mode: Standard",
       "Play",
       "Manage PD2R",
     ]);
-    expect(order.slice(11).every((t) => /ago/.test(t))).toBe(true);
+    expect(order.slice(10).every((t) => /ago/.test(t))).toBe(true);
   });
 
   it("arrow keys move within the sidebar list; Enter activates", async () => {
@@ -214,8 +213,14 @@ describe("top-right account menu (#363)", () => {
     expect(screen.queryByRole("button", { name: /^Sign out/ })).toBeNull();
     await user.click(trigger);
     const menu = screen.getByRole("menu");
-    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent?.trim())).toEqual(["Settings", "Sign out"]);
-    await user.click(within(menu).getByRole("menuitem", { name: "Sign out" }));
+    expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent?.trim())).toEqual(["Account details↗", "Settings", "Sign out"]);
+    // The card above the menu names it: no presence, no account id.
+    expect(document.getElementById(menu.getAttribute("aria-labelledby")!)!.textContent).toBe("Project accountSigned in");
+    expect(document.querySelectorAll(".signed-in-dot")).toHaveLength(2);
+    await user.click(within(menu).getByRole("menuitem", { name: "Account details" }));
+    expect(api.calls.at(-1)).toEqual({ name: "openSocialLink", args: ["account"] });
+    await user.click(trigger);
+    await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
     await waitFor(() => expect(names(api)).toContain("signOut"));
     expect(await screen.findByRole("button", { name: "Account" })).toBeTruthy();
   });
@@ -227,6 +232,7 @@ describe("top-right account menu (#363)", () => {
     await user.click(trigger);
     const menu = screen.getByRole("menu");
     expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent?.trim())).toEqual(["Sign in", "Settings"]);
+    expect(document.querySelector(".signed-in-dot")).toBeNull();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Play" }));
@@ -239,7 +245,7 @@ describe("top-right account menu (#363)", () => {
     const settings = await screen.findByRole("button", { name: "Settings" });
     expect(settings.getAttribute("aria-haspopup")).toBe("dialog");
     // The gear is all it shows; its name is a label beside it on hover and focus.
-    expect(settings.querySelector(".gear-name")!.textContent).toBe("Settings");
+    expect(settings.querySelector(".trigger-name")!.textContent).toBe("Settings");
     expect(screen.queryByRole("button", { name: "Account" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Play" }));
     await waitFor(() => expect(names(api)).toContain("playProduct"));
@@ -255,8 +261,8 @@ describe("top-right account menu (#363)", () => {
     trigger.focus();
     await user.keyboard("{Enter}");
     expect(screen.getByRole("menu")).toBeTruthy();
-    expect(focused().textContent?.trim()).toBe("Settings");
-    await user.keyboard("{ArrowDown}");
+    expect(focused().textContent?.trim()).toBe("Account details↗");
+    await user.keyboard("{ArrowDown}{ArrowDown}");
     expect(focused().textContent?.trim()).toBe("Sign out");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
@@ -333,21 +339,25 @@ describe("top-right account menu (#363)", () => {
     expect(screen.queryByText(/fixture-account/)).toBeNull();
     trigger.focus();
     await user.keyboard("{ArrowDown}");
-    expect(focused().textContent?.trim()).toBe("Settings");
+    expect(document.querySelector(".account-title")!.textContent).toBe("<script>alert(1)</script>");
+    expect(document.querySelector("script")).toBeNull();
     await user.keyboard("{Escape}");
     expect(focused()).toBe(trigger);
   });
 
-  it("a long display name stays on one truncated line (#375)", async () => {
-    mount("ready", undefined, 60_000, { account: "signed_in_long" });
+  it("a long display name stays on one truncated line on hover and wraps inside the card (#375, #437)", async () => {
+    const { user } = mount("ready", undefined, 60_000, { account: "signed_in_long" });
     await loaded();
     const trigger = await screen.findByRole("button", { name: "Abcdefghijklmnopqrstuvwxyz ABCDE" });
-    expect(trigger.querySelector(".account-name")!.className).toBe("account-name");
+    expect(trigger.querySelector(".trigger-name")!.classList.contains("account-name")).toBe(true);
+    await user.click(trigger);
+    expect(document.querySelector(".account-title")!.textContent).toBe("Abcdefghijklmnopqrstuvwxyz ABCDE");
     const css = readFileSync("src/shell/shell.css", "utf8");
     const rule = css.match(/\.account-name \{([^}]*)\}/)![1];
     for (const decl of ["max-width: 180px", "white-space: nowrap", "overflow: hidden", "text-overflow: ellipsis"]) {
       expect(rule).toContain(decl);
     }
+    expect(css).toMatch(/\.account-title \{[^}]*overflow-wrap: anywhere;/);
   });
 
   it.each([["   "], ["\u200d\u3164\u2800"], ["a\u2028b"], ["evil\u202etxt"], ["fixture-account"], ["x".repeat(33)]])(

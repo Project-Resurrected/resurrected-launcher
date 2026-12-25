@@ -67,26 +67,19 @@
   pointer-events: auto;
 }
 
-.account-menu-loading {
-  visibility: hidden;
-  pointer-events: none;
-}
-
-/* Compact top-right account / Settings trigger (#363), on the same frame as the tabs. */
+/* Top-right account / Settings trigger (#363, #437): an avatar, or a gear without the account service. */
 .account-menu-trigger {
+  position: relative;
+  width: var(--header-height);
   height: var(--header-height);
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 14px;
+  display: grid;
+  place-items: center;
   font-size: 14px;
   font-weight: 600;
-  line-height: 1;
   color: var(--text);
   background: var(--frame);
   border: 1px solid var(--line);
   border-radius: var(--r-control);
-  white-space: nowrap;
   transition: background var(--dur-fast) var(--ease-out);
 }
 
@@ -95,51 +88,47 @@
   background: var(--hover);
 }
 
+.avatar {
+  position: relative;
+  border-radius: 50%;
+}
+
 .account-name {
   /* One line: a long display name ends in an ellipsis instead of wrapping (#375). */
   max-width: 180px;
-  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  line-height: 1.4;
 }
 
 .account-icon {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   flex: none;
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
 }
 
-.account-chevron {
+/* Signed in, not presence: the launcher does not know who is online. */
+.signed-in-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
   width: 12px;
   height: 12px;
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  transition: transform var(--dur-fast) var(--ease-out);
-}
-
-.account-menu-trigger[aria-expanded="true"] .account-chevron {
-  transform: rotate(180deg);
+  background: var(--signed-in);
+  border: 2px solid var(--bg);
+  border-radius: 50%;
 }
 
 .account-menu-trigger .su-dot {
-  margin-left: 0;
+  position: absolute;
+  top: 1px;
+  right: 1px;
 }
 
 /* The gear alone opens Settings. It turns a tooth or two under the pointer, and once more as Settings opens. */
-.settings-gear {
-  position: relative;
-  justify-content: center;
-  width: var(--header-height);
-  padding: 0;
-}
-
 .settings-gear .gear {
   width: 20px;
   height: 20px;
@@ -156,13 +145,12 @@
 }
 
 .settings-gear .su-dot {
-  position: absolute;
   top: 7px;
   right: 7px;
 }
 
-/* Its name, as beside the sidebar's marks. It stays the button's name when unseen. */
-.gear-name {
+/* The trigger's name, as beside the sidebar's marks. It stays the button's name when unseen. */
+.trigger-name {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
@@ -180,24 +168,63 @@
     transform var(--dur-slow) var(--ease-out);
 }
 
-.settings-gear:not([aria-expanded="true"]):is(:hover, :focus-visible) .gear-name {
+.account-menu-trigger:not([aria-expanded="true"]):is(:hover, :focus-visible) .trigger-name {
   opacity: 1;
   transform: none;
 }
 
 .menu.account-menu {
-  top: calc(100% + 4px);
+  top: calc(100% + 8px);
   bottom: auto;
   right: 0;
-  min-width: 200px;
+  width: 256px;
+  padding: 8px;
+  background: var(--raised);
   transform-origin: top right;
   --pop: -5px;
 }
 
-.account-menu-item-row {
+.account-card {
+  display: grid;
+  gap: 2px;
+  padding: 12px 12px 10px;
+}
+
+.account-card .avatar {
+  width: 60px;
+  height: 60px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 10px;
+  background: var(--bg);
+}
+
+.account-card .account-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.account-card .signed-in-dot {
+  right: 0;
+  bottom: 0;
+  width: 18px;
+  height: 18px;
+  border: 3px solid var(--raised);
+}
+
+/* A 32-character name shows in full here, on two lines when it needs them. */
+.account-title {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.account-menu [role="menuitem"] {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  font-weight: 700;
 }
 
 .win {

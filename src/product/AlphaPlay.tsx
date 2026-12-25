@@ -1,6 +1,7 @@
 // Alpha League from the PD2R Play button (#328). Choosing a mode is local: it never launches,
 // checks access or prompts. Only Play in Alpha League checks the sign-in and the Alpha role, then
-// hands over to native Alpha play (#329, connected in #330); unconfigured builds answer "unavailable".
+// hands over to native Alpha play (#329, connected in #330). Builds without a season answer
+// "unavailable" and show no League at all (#437).
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useApi } from "../api/context";
 import { subscribe } from "../api/subscribe";
@@ -27,8 +28,7 @@ export type AlphaBlock =
   | { kind: "sign_in" }
   | { kind: "not_eligible" }
   | { kind: "outage"; secs: number }
-  | { kind: "season_closed" }
-  | { kind: "unavailable" };
+  | { kind: "season_closed" };
 
 /** Explicit outcome when Alpha setup finishes without launching Diablo, completes an update, or fails (#365, #367). */
 export type AlphaOutcome =
@@ -211,20 +211,26 @@ export const DEFAULT_RETRY_S = 30;
 export const MAX_RETRY_S = 300;
 const retryAfter = (hint: number | null) => Math.min(Math.max(hint ?? DEFAULT_RETRY_S, 1), MAX_RETRY_S);
 
+// The last status read, so a page opened again shows League at once and a running setup keeps Play locked.
+const lastLeague = new WeakMap<LauncherApi, AlphaLeagueStatus>();
+
 /**
  * The local Alpha League status (no network), read again on every state event or manual refresh.
  * Overlapping reads can finish out of order, so only the latest one's answer is shown (#419).
+ * A failed read keeps the last answer: whether this build has League never changes (#437).
  */
 export function useAlphaLeague(enabled: boolean): [AlphaLeagueStatus | null, () => Promise<void>] {
   const api = useApi();
-  const [status, setStatus] = useState<AlphaLeagueStatus | null>(null);
+  const [status, setStatus] = useState<AlphaLeagueStatus | null>(() => lastLeague.get(api) ?? null);
   const statusSeq = useRef(0);
   const load = useCallback(() => {
     const seq = ++statusSeq.current;
     const show = (s: AlphaLeagueStatus) => {
-      if (statusSeq.current === seq) setStatus(s);
+      if (statusSeq.current !== seq) return;
+      lastLeague.set(api, s);
+      setStatus(s);
     };
-    return api.getAlphaLeagueStatus().then(show, () => show({ state: "unavailable" }));
+    return api.getAlphaLeagueStatus().then(show, () => undefined);
   }, [api]);
   useEffect(() => {
     if (!enabled) return;
@@ -261,7 +267,6 @@ export function useCountdown(total: number, key: unknown): number {
  * never unlocks Play while Alpha setup is still running (#365).
  */
 export function useAlphaPlay(
-  league: AlphaLeagueStatus | null,
   onLaunched: () => Promise<unknown>,
   fail: (e: unknown) => void,
   refreshAccount: () => Promise<AccountStatus | null>,
@@ -303,7 +308,6 @@ export function useAlphaPlay(
       if (access.status === "signed_out") return await lost(false);
       if (access.status === "not_eligible") return setBlock({ kind: "not_eligible" });
       if (access.status === "unavailable") return setBlock({ kind: "outage", secs: retryAfter(access.retry_after) });
-      if (league?.state !== "available") return setBlock({ kind: "unavailable" });
       store.start("play");
       await api.playAlpha();
       store.finish(null);
@@ -337,7 +341,7 @@ export function useAlphaPlay(
         fail(e);
       }
     }
-  }, [api, league, onLaunched, fail, refreshAccount, store]);
+  }, [api, onLaunched, fail, refreshAccount, store]);
 
   const update = useCallback(
     async (wasStandardOutdated: boolean) => {
@@ -355,7 +359,6 @@ export function useAlphaPlay(
         if (access.status === "signed_out") return await lost();
         if (access.status === "not_eligible") return setBlock({ kind: "not_eligible" });
         if (access.status === "unavailable") return setBlock({ kind: "outage", secs: retryAfter(access.retry_after) });
-        if (league?.state !== "available") return setBlock({ kind: "unavailable" });
         store.start("update");
         const result = await api.updateAlpha();
         await Promise.all([onLaunched(), refreshLeague?.()]).catch(() => undefined);
@@ -393,7 +396,7 @@ export function useAlphaPlay(
         }
       }
     },
-    [api, league, onLaunched, refreshAccount, refreshLeague, store],
+    [api, onLaunched, refreshAccount, refreshLeague, store],
   );
 
   const clear = useCallback(() => {
@@ -413,7 +416,7 @@ export function visibleLeague(league: AlphaLeagueStatus | null, accountId: strin
 
 /** Actionable Alpha League status beside Play, or null to show Standard's ready/version line (#384). */
 export function alphaLine(league: AlphaLeagueStatus | null, signedIn: boolean): { dot: "warn" | "idle"; text: string } | null {
-  if (!league || league.state === "unavailable") return { dot: "idle", text: "Alpha League · not available in this launcher build yet" };
+  if (league?.state !== "available") return null;
   const sync: AlphaSync = league.sync;
   if (sync.state === "pending") return { dot: "warn", text: "Alpha League · progress saved on this PC · uploads automatically" };
   if (sync.state === "kept_local") return { dot: "warn", text: "Alpha League · your progress is kept on this PC" };
@@ -456,7 +459,7 @@ function Row({ s }: { s: AlphaStanding }) {
 }
 
 /**
- * The current public league board (#328), always below the news on PD2R once the account service exists, in
+ * The current public league board (#328), always below the news on PD2R in a build with League, in
  * either Play mode. Everyone sees the same rows: sign-in, eligibility, a refused role check, another account or a
  * role-service outage never change it, and nothing marks a row as the player's. A board for another season
  * than this build's, or while its season is unknown, never shows. Shows only what native fetched.
@@ -504,9 +507,7 @@ export function LeaguePanel({ league }: { league: AlphaLeagueStatus | null }) {
           )}
         </div>
       ) : (
-        <p className="standings-empty">
-          {league?.state === "unavailable" ? "Alpha League isn't available in this launcher build yet." : league ? "No current Alpha League standings." : ""}
-        </p>
+        <p className="standings-empty">No current Alpha League standings.</p>
       )}
       <p className="standings-note">
         Provisional · not official{board ? ` · updated ${startedAgo(board.fetched_at)}` : ""}

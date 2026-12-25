@@ -1,9 +1,13 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useAccount } from "../account/account";
+import { useApi } from "../api/context";
+import { operationFailureText } from "../product/format";
+import { PRODUCTS } from "../products";
 import { SettingsDot } from "../selfupdate/SettingsDot";
 import { arrowKeys } from "../ui/focus";
 import { useExitGhost } from "../ui/motion";
 import { Spinner } from "../ui/pending";
+import { useToast } from "../ui/Toast";
 
 const PERSON = (
   <svg className="account-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -19,27 +23,13 @@ const COG = (
   </svg>
 );
 
-const CHEVRON = (
-  <svg className="account-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-    <path d="M4 6l4 4 4-4" />
-  </svg>
-);
-
-const SIGN_OUT = (
-  <svg className="account-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-    <path d="M16 17l5-5-5-5M21 12H9" />
-  </svg>
-);
-
 interface AccountMenuItem {
   id: string;
   label: string;
-  icon?: ReactNode;
+  /** Opens a page in the browser. */
+  external?: boolean;
   dot?: boolean;
-  divider?: boolean;
   disabled?: boolean;
-  disabledReason?: string;
   onSelect: () => void;
 }
 
@@ -68,18 +58,21 @@ export function signedInLabel(status: { account_id: string; display_name?: strin
 }
 
 /**
- * Single top-right account and Settings menu in the launcher header row below window controls (#363).
- * - Signed in: shows the Discord display name, else a neutral "Signed in" label (never account_id), and menu affordance; Settings and Sign out live inside.
- * - Signed out / signing in: compact menu keeping Sign in / Cancel sign-in and Settings reachable.
- * - Unavailable (no account service): a gear that opens Settings, named on hover and focus, with no misleading account label.
+ * Single top-right account and Settings menu in the launcher header row below window controls (#363, #437):
+ * a round avatar, named on hover and focus, that opens a card saying who is signed in, above the menu.
+ * - Signed in: the Discord display name, else a neutral label (never account_id); Account details, Settings, Sign out.
+ * - Signed out / signing in: what signing in is for; Sign in / Cancel sign-in and Settings.
+ * - Unavailable (no account service): a gear that opens Settings, with no misleading account label.
  */
 export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlProps) {
+  const api = useApi();
+  const toast = useToast();
   const { status, busy, signIn, cancelSignIn, signOut } = useAccount();
   const [open, setOpen] = useState(false);
   const focusEdge = useRef<"first" | "last">("first");
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const triggerId = useId();
+  const headId = useId();
   const menuId = useId();
   const hasAccount = Boolean(status && status.state !== "unavailable");
 
@@ -108,18 +101,7 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
     if (refocus) trigger.current?.focus({ focusVisible: ring });
   };
 
-  if (status === null) {
-    // Reserve the trigger footprint during the initial local status read to avoid a layout jump.
-    return (
-      <div className="account-menu-wrap account-menu-loading" aria-hidden="true">
-        <span className="account-menu-trigger">
-          {PERSON}
-          <span className="account-name">Account</span>
-          {CHEVRON}
-        </span>
-      </div>
-    );
-  }
+  if (status === null) return null; // The first status read is local and short.
 
   if (!hasAccount) {
     return (
@@ -132,126 +114,63 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
           onClick={onOpenSettings}
         >
           {COG}
-          <span className="gear-name">Settings</span>
+          <span className="trigger-name">Settings</span>
           <SettingsDot />
         </button>
       </div>
     );
   }
 
-  const waiting = busy === "signing_in" || busy === "cancelling" || status!.state === "signing_in";
-  const cancelling = busy === "cancelling";
-  const signingOut = busy === "signing_out";
+  const waiting = busy === "signing_in" || busy === "cancelling" || status.state === "signing_in";
+  const settings: AccountMenuItem = { id: "settings", label: "Settings", dot: true, onSelect: onOpenSettings };
 
-  let triggerContent: ReactNode;
+  /** The avatar's name on hover, and the card's two lines. */
+  let name: string;
+  let title: string;
+  let line: string;
   let items: AccountMenuItem[];
 
   if (waiting) {
-    triggerContent = (
-      <>
-        <Spinner />
-        <span className="account-name">{cancelling ? "Cancelling…" : "Signing in…"}</span>
-      </>
-    );
+    const cancelling = busy === "cancelling";
+    name = title = cancelling ? "Cancelling…" : "Signing in…";
+    line = cancelling ? "Closing the sign-in" : "Finish in browser";
+    items = [{ id: "cancel-sign-in", label: "Cancel sign-in", disabled: cancelling, onSelect: () => void cancelSignIn() }, settings];
+  } else if (status.state === "signed_in") {
+    const signingOut = busy === "signing_out";
+    const label = signedInLabel(status);
+    name = signingOut ? "Signing out…" : label;
+    title = label === "Signed in" ? "Project account" : label;
+    line = signingOut ? "Signing out…" : "Signed in";
     items = [
       {
-        id: "cancel-sign-in",
-        label: "Cancel sign-in",
-        disabled: cancelling,
-        disabledReason: cancelling ? "Cancelling…" : "Finish in browser",
-        onSelect: () => {
-          if (!cancelling) void cancelSignIn();
-        },
+        id: "details",
+        label: "Account details",
+        external: true,
+        onSelect: () =>
+          void api.openSocialLink("account").catch((e) => toast.show({ tone: "error", text: operationFailureText(e, PRODUCTS[0].short) })),
       },
-      {
-        id: "settings",
-        label: "Settings",
-        icon: COG,
-        dot: true,
-        divider: true,
-        onSelect: onOpenSettings,
-      },
-    ];
-  } else if (signingOut) {
-    triggerContent = (
-      <>
-        <Spinner />
-        <span className="account-name">Signing out…</span>
-      </>
-    );
-    items = [
-      {
-        id: "settings",
-        label: "Settings",
-        icon: COG,
-        dot: true,
-        onSelect: onOpenSettings,
-      },
-      {
-        id: "sign-out",
-        label: "Sign out",
-        icon: SIGN_OUT,
-        divider: true,
-        disabled: true,
-        disabledReason: "Signing out…",
-        onSelect: () => {},
-      },
-    ];
-  } else if (status!.state === "signed_in") {
-    triggerContent = (
-      <>
-        {PERSON}
-        <span className="account-name">{signedInLabel(status!)}</span>
-      </>
-    );
-    items = [
-      {
-        id: "settings",
-        label: "Settings",
-        icon: COG,
-        dot: true,
-        onSelect: onOpenSettings,
-      },
-      {
-        id: "sign-out",
-        label: "Sign out",
-        icon: SIGN_OUT,
-        divider: true,
-        onSelect: () => void signOut(),
-      },
+      settings,
+      { id: "sign-out", label: "Sign out", disabled: signingOut, onSelect: () => void signOut() },
     ];
   } else {
-    triggerContent = (
-      <>
-        {PERSON}
-        <span className="account-name">Account</span>
-      </>
-    );
-    items = [
-      {
-        id: "sign-in",
-        label: "Sign in",
-        icon: PERSON,
-        onSelect: () => void signIn(),
-      },
-      {
-        id: "settings",
-        label: "Settings",
-        icon: COG,
-        dot: true,
-        divider: true,
-        onSelect: onOpenSettings,
-      },
-    ];
+    name = "Account";
+    title = "Not signed in";
+    line = "Optional. Sign in to show your account's looks in PD2R Standard.";
+    items = [{ id: "sign-in", label: "Sign in", onSelect: () => void signIn() }, settings];
   }
+  const face = (
+    <>
+      {waiting || busy === "signing_out" ? <Spinner /> : PERSON}
+      {status.state === "signed_in" && <span className="signed-in-dot" aria-hidden="true" />}
+    </>
+  );
 
   return (
     <div className="account-menu-wrap">
       <button
         ref={trigger}
-        id={triggerId}
         type="button"
-        className="account-menu-trigger"
+        className="account-menu-trigger avatar"
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -267,60 +186,52 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
           }
         }}
       >
-        {triggerContent}
+        {face}
+        <span className="trigger-name account-name">{name}</span>
         <SettingsDot />
-        {CHEVRON}
       </button>
       {open && (
-        <div
-          ref={list}
-          id={menuId}
-          className="menu account-menu"
-          role="menu"
-          aria-labelledby={triggerId}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.stopPropagation();
-              close(true);
-            } else if (e.key === "Tab") {
-              close(false);
-            } else {
-              arrowKeys(ITEM, "vertical")(e);
-            }
-          }}
-        >
-          {items.map((item) => {
-            const blocked = Boolean(item.disabled);
-            return (
-              <div key={item.id} role="none">
-                {item.divider && <hr />}
-                <button
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  aria-disabled={blocked || undefined}
-                  aria-describedby={item.disabledReason ? `${menuId}-why-${item.id}` : undefined}
-                  onClick={(e) => {
-                    if (blocked) return;
-                    // detail is 0 for Enter or Space, the click count for a pointer.
-                    close(true, e.detail === 0);
-                    item.onSelect();
-                  }}
-                >
-                  <span className="account-menu-item-row">
-                    {item.icon}
-                    <span>{item.label}</span>
-                    {item.dot && <SettingsDot />}
-                  </span>
-                  {item.disabledReason && (
-                    <span id={`${menuId}-why-${item.id}`} className="why">
-                      {item.disabledReason}
-                    </span>
-                  )}
-                </button>
-              </div>
-            );
-          })}
+        <div ref={list} className="menu account-menu">
+          <div className="account-card" id={headId}>
+            <span className="avatar">{face}</span>
+            <span className="account-title">{title}</span>
+            <span className="why">{line}</span>
+          </div>
+          <div
+            id={menuId}
+            role="menu"
+            aria-labelledby={headId}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                close(true);
+              } else if (e.key === "Tab") {
+                close(false);
+              } else {
+                arrowKeys(ITEM, "vertical")(e);
+              }
+            }}
+          >
+            {items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                aria-disabled={item.disabled || undefined}
+                onClick={(e) => {
+                  if (item.disabled) return;
+                  // detail is 0 for Enter or Space, the click count for a pointer.
+                  close(true, e.detail === 0);
+                  item.onSelect();
+                }}
+              >
+                {item.label}
+                {item.external && <span aria-hidden="true">↗</span>}
+                {item.dot && <SettingsDot />}
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </div>

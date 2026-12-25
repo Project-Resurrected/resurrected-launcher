@@ -41,17 +41,31 @@ Both secrets live in the GitHub **environment** `launcher-release`, not in repos
 
 No other secret is needed. `GITHUB_TOKEN` is read-only everywhere except `draft-release`, which gets `contents: write` and nothing else. The **public** key is not a secret: it is committed in `tauri.conf.json` as `plugins.updater.pubkey` (#88), and a test pins it to the key posted on #86.
 
-## Alpha League variables (#354)
+## Account and Alpha League variables (#354, #437)
 
-The signed build validates these public Actions variables before packaging. Use repository or `launcher-release` environment variables. League is off unless `PROJECT_REQUIRE_ALPHA` is `true`. Never put a private or staging endpoint here.
+The signed build validates these public Actions variables before packaging. Use repository or `launcher-release` environment variables. There are three builds:
+
+| Build | `PROJECT_REQUIRE_ACCOUNT` | `PROJECT_REQUIRE_ALPHA` | Compiled in |
+| --- | --- | --- | --- |
+| Standard only (default) | unset or `false` | unset or `false` | nothing: no sign-in, League or account-service traffic |
+| Standard with account sign-in | `true` | unset or `false` | the service address, never a season: no League anywhere |
+| Standard with sign-in and League | `true` or unset | `true` | the service address and the season |
+
+`PROJECT_REQUIRE_ALPHA=true` with `PROJECT_REQUIRE_ACCOUNT=false` is refused: League needs the account. Never put a private or staging endpoint here.
 
 | Variable | Value |
 | --- | --- |
 | `PROJECT_ACCOUNT_URL` | Exactly `https://api.projectd2r.com`, the permanent service address (#407). It is compiled in, so an installed launcher can never be moved to another host. The check refuses anything else. |
-| `PROJECT_ALPHA_SEASON` | Exact season ID, matching `[a-z0-9][a-z0-9-]{0,39}` as required by PD2R's `ValidSeason` in `plugin/core-rules/alpha/challenge_facts.h`. |
-| `PROJECT_REQUIRE_ALPHA` | The switch. `true` builds an Alpha release and fails unless both other variables are valid. Unset or `false` builds Standard only, with no sign-in, League or account-service traffic, whatever the other two hold. |
+| `PROJECT_ALPHA_SEASON` | Only read for a League build. Exact season ID, matching `[a-z0-9][a-z0-9-]{0,39}` as required by PD2R's `ValidSeason` in `plugin/core-rules/alpha/challenge_facts.h`. |
+| `PROJECT_REQUIRE_ACCOUNT` | The account switch. `true` builds sign-in and fails unless `PROJECT_ACCOUNT_URL` is valid. A season that is still set is left out. |
+| `PROJECT_REQUIRE_ALPHA` | The League switch. `true` builds sign-in and League and fails unless the address and the season are valid. |
 
-A release build provisions Alpha from the verified Standard install it finds on the player's machine (see `docs/specs/alpha-sync-release-builds.md`). `PROJECT_ALPHA_MANIFEST_SHA256` is for local staging builds only; never set it in this workflow.
+A League build provisions Alpha from the verified Standard install it finds on the player's machine (see `docs/specs/alpha-sync-release-builds.md`). `PROJECT_ALPHA_MANIFEST_SHA256` is for local staging builds only; never set it in this workflow.
+
+### Account build checklist
+
+1. In a clean shell, set `PROJECT_REQUIRE_ACCOUNT=true` and `PROJECT_ACCOUNT_URL`, then run `python -B scripts/check_alpha_release.py`. Expect `Release inputs validated for Standard + account sign-in (no season, Alpha disabled)`.
+2. Check the build log for the same line before signing off on the unpublished installer. In it, sign in and out, and confirm that PD2R shows no League and that Standard starts signed in, signed out and offline.
 
 ### Alpha readiness checklist
 
