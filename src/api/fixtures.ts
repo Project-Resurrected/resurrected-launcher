@@ -533,7 +533,7 @@ export interface AccountFixture {
   displayName?: string;
   /** What the Alpha role check answers once signed in. Default "eligible". */
   access?: "eligible" | "not_eligible" | "unavailable";
-  /** The #329 league status: "unavailable" (default, as live builds today) or the sync state. */
+  /** The #329 league status: "unavailable" (default: a build without a League season, #437) or the sync state. */
   league?: "unavailable" | AlphaSync["state"];
   /** Whose Alpha data this PC holds and whether its eligibility is current: "own" (default), "other" account, or "expired". */
   cache?: "own" | "other" | "expired";

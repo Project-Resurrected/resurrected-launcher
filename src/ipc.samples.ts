@@ -672,6 +672,7 @@ export default {
     }
   ],
   "SocialLink": {
+    "account": "account",
     "discord": "discord",
     "github": "github",
     "kofi": "kofi"

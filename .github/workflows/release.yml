@@ -117,11 +117,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Validate Alpha release inputs
+      - name: Validate account and Alpha release inputs
         env:
           PROJECT_ACCOUNT_URL: ${{ vars.PROJECT_ACCOUNT_URL }}
           PROJECT_ALPHA_SEASON: ${{ vars.PROJECT_ALPHA_SEASON }}
           PROJECT_REQUIRE_ALPHA: ${{ vars.PROJECT_REQUIRE_ALPHA }}
+          PROJECT_REQUIRE_ACCOUNT: ${{ vars.PROJECT_REQUIRE_ACCOUNT }}
         run: python -B scripts/check_alpha_release.py --github-env "$env:GITHUB_ENV"
       # The key is passed only to this step. tauri.conf.json sets
       # bundle.createUpdaterArtifacts, so the build writes the .sig.

@@ -523,8 +523,8 @@ export async function openProductPage(productId: string): Promise<void> {
   await invoke("open_product_page", { product_id: productId });
 }
 
-/** A sidebar social link, bundled in the launcher; the id picks the URL. */
-export type SocialLink = "github" | "discord" | "kofi";
+/** A sidebar social link or the website's account page (#437), bundled in the launcher; the id picks the URL. */
+export type SocialLink = "github" | "discord" | "kofi" | "account";
 export async function openSocialLink(link: SocialLink): Promise<void> {
   await invoke("open_social_link", { link });
 }

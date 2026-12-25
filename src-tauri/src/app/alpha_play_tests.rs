@@ -113,7 +113,10 @@ impl Desktop for NoDesktop {
     }
 }
 
-/// The two installed manifests; nothing newer is published.
+/// Product id of Era of Destruction, which has no use for a grant yet (#437).
+const EOD: &str = "project-09";
+
+/// The installed manifests; nothing newer is published.
 struct Installed(Vec<ReleaseManifest>);
 
 impl Installed {
@@ -198,9 +201,11 @@ fn rig_with(downloader: Downloader) -> Rig {
         .unwrap();
     let host = Host::default();
     let seven_zip = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/7zip/7za.exe");
+    let mut eod = standard.clone();
+    eod.product_id = ProductId(EOD.into());
     let mut launcher = Launcher::new(
         state,
-        Box::new(Installed(vec![alpha, standard])),
+        Box::new(Installed(vec![alpha, standard, eod])),
         downloader,
         SevenZip::bundled(&seven_zip).unwrap(),
         Box::new(SystemHost),
@@ -2061,6 +2066,74 @@ fn standard_starts_without_a_grant() {
     assert_eq!(r.world.mock.hits("/v1/account/grant").len(), 5);
     assert!(r.world.grants().exists());
     r.end_game();
+}
+
+/// A build with account sign-in and no season (#437): Standard gets a fresh grant, the
+/// stored one with the service down and none signed out; another product never gets any,
+/// and League neither runs nor asks for anything.
+#[test]
+fn an_account_build_without_a_season_grants_standard_only_and_never_asks_for_league() {
+    use crate::account::tests::Answer;
+    let mut r = rig();
+    r.sync = Arc::new(AlphaSync::new(
+        r.root.join("no-league"),
+        r.root.join("no-league-saves"),
+        None,
+        Box::new(|| {}),
+        Box::new(|_| {}),
+    ));
+    r.launcher
+        .run_alpha_sync(Arc::clone(&r.account), Arc::clone(&r.sync));
+    assert_eq!(r.sync.status(Some("a")), LeagueStatus::Unavailable);
+    assert_eq!(r.play().unwrap_err().code, ErrorCode::AccountUnavailable);
+    let start = |product: &str| {
+        let product = ProductId(product.into());
+        r.launcher
+            .play(r.app.handle(), &product, Some(&r.account))
+            .unwrap();
+        let env = r.host.spawned.lock().unwrap().last().unwrap().2.clone();
+        r.end_game();
+        split_pipe(env)
+    };
+
+    r.world.force(
+        "POST /v1/account/grant",
+        Answer::new(200, grant(&device(0)).to_string()),
+    );
+    let (fresh, pipe) = start(STANDARD_PRODUCT);
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&fresh[0].1).unwrap(),
+        grant(&device(0))
+    );
+    assert!(pipe.is_some(), "with its companion");
+    r.world
+        .force("POST /v1/account/grant", Answer::new(503, "{}"));
+    assert_eq!(start(STANDARD_PRODUCT).0, fresh, "the stored one");
+    let asked = r.world.mock.hits("/v1/account/grant").len();
+
+    {
+        let mut state = locked(&r.launcher.state).unwrap();
+        let mut record = state
+            .installed_release(&ProductId(STANDARD_PRODUCT.into()))
+            .cloned()
+            .unwrap();
+        record.product_id = ProductId(EOD.into());
+        state.mark_installed(record).unwrap();
+    }
+    assert_eq!(start(EOD), (Vec::new(), None), "nothing for other products");
+
+    r.account.sign_out().unwrap();
+    assert_eq!(
+        start(STANDARD_PRODUCT),
+        (env_of(&[(GRANT, "null")]), None),
+        "signed out"
+    );
+    assert_eq!(r.world.mock.hits("/v1/account/grant").len(), asked);
+    for league in ["access", "standings", "challenges"] {
+        let path = format!("/v1/projects/pd2r/{league}");
+        assert!(r.world.mock.hits(&path).is_empty(), "{path}");
+    }
 }
 
 #[test]

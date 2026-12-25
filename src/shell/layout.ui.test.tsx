@@ -94,11 +94,12 @@ describe("the sidebar with every stylesheet loaded (issue 123)", () => {
         // An absolute item covers the sidebar (it is position: relative) and takes every click.
         expect([item.textContent, style.position]).toEqual([item.textContent, "static"]);
       }
-      // The social row sits at the bottom of the flex column, pushed down by an auto top margin
-      // (jsdom resolves a computed auto margin to 0px, so the matching rule is checked).
+      // Auto margins centre the products between the dividers and push the social row to the bottom
+      // (jsdom resolves a computed auto margin to 0px, so the matching rules are checked).
       expect(getComputedStyle(sidebar()).flexDirection).toBe("column");
-      const pushed = rules("src/shell/shell.css").filter((r) => socialRow().matches(r.selectorText) && r.style.marginTop === "auto");
-      expect(pushed.map((r) => r.selectorText)).not.toEqual([]);
+      const auto = rules("src/shell/shell.css").filter((r) => [r.style.marginTop, r.style.marginBottom].includes("auto"));
+      expect(auto.map((r) => [r.selectorText, r.style.marginTop, r.style.marginBottom])).toEqual([[".products", "auto", "auto"]]);
+      expect(sidebar().lastElementChild).toBe(socialRow());
     });
   }
 

@@ -48,13 +48,14 @@ pub(crate) fn short_name(product: &ProductId) -> String {
 /// a page (#135). Bundled, never fetched; passes [`news::link`] (tested).
 pub const COMMUNITY_URL: &str = "https://discord.com/invite/KWGqVxmpDR";
 
-/// The sidebar's social icons (#247): the frontend sends one of these ids, never a URL.
+/// The sidebar's social icons (#247) and the website's account page (#437): the frontend sends one of these ids, never a URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SocialLink {
     Github,
     Discord,
     Kofi,
+    Account,
 }
 
 impl SocialLink {
@@ -63,6 +64,7 @@ impl SocialLink {
             Self::Github => "https://github.com/Project-Resurrected/pd2-resurrected",
             Self::Discord => COMMUNITY_URL,
             Self::Kofi => "https://ko-fi.com/projectresurrected",
+            Self::Account => "https://projectd2r.com/members/",
         }
     }
 }
@@ -262,13 +264,20 @@ mod tests {
 
     #[test]
     fn social_links_map_to_their_urls() {
-        let urls = [SocialLink::Github, SocialLink::Discord, SocialLink::Kofi].map(SocialLink::url);
+        let urls = [
+            SocialLink::Github,
+            SocialLink::Discord,
+            SocialLink::Kofi,
+            SocialLink::Account,
+        ]
+        .map(SocialLink::url);
         assert_eq!(
             urls,
             [
                 "https://github.com/Project-Resurrected/pd2-resurrected",
                 "https://discord.com/invite/KWGqVxmpDR",
                 "https://ko-fi.com/projectresurrected",
+                "https://projectd2r.com/members/",
             ]
         );
         let id: SocialLink = serde_json::from_str("\"kofi\"").unwrap();

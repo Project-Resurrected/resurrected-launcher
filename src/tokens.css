@@ -31,6 +31,7 @@
   --white: #fff; /* text on --button */
   --raised: #1b1819; /* cards on the Settings dialog, itself --control */
   --veil: #0000009e; /* behind Settings */
+  --signed-in: #2fa36b; /* the dot on a signed-in avatar */
   --shadow: #00000088; /* under menus, dialogs, toasts and names */
 }
 
