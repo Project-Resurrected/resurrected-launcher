@@ -1,4 +1,4 @@
-/* Settings and troubleshooting (spec: Settings, layout B). Square, no shadows. */
+/* Settings and troubleshooting (spec: Settings, layout B): a sub-nav and one panel per group. */
 
 .settings-page {
   position: absolute;
@@ -19,38 +19,67 @@
 }
 
 .subnav h1 {
-  padding: 0 28px 22px;
+  padding: 0 28px 20px;
   font-size: 30px;
-  font-weight: 900;
+  font-weight: 770;
+  letter-spacing: -0.045em;
+  line-height: 1.2;
   color: var(--text);
 }
 
+/* Every tab is the same height, so the thumb slides to the selected one by its place (--at). */
 .subnav [role="tablist"] {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  --tab: 44px;
+  --gap: 4px;
+  --at: 0;
+  position: relative;
+  display: grid;
+  grid-auto-rows: var(--tab);
+  gap: var(--gap);
+  margin: 0 12px;
+}
+
+.subnav [role="tablist"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--tab);
+  background: var(--hover);
+  border-radius: var(--r-control);
+  transform: translateY(calc(var(--at) * (var(--tab) + var(--gap))));
+  transition: transform var(--dur-base) var(--ease-out);
+}
+
+.subnav [role="tablist"]:has(> :nth-child(2)[aria-selected="true"]) {
+  --at: 1;
+}
+
+.subnav [role="tablist"]:has(> :nth-child(3)[aria-selected="true"]) {
+  --at: 2;
+}
+
+.subnav [role="tablist"]:has(> :nth-child(4)[aria-selected="true"]) {
+  --at: 3;
+}
+
+.subnav [role="tablist"]:has(> :nth-child(5)[aria-selected="true"]) {
+  --at: 4;
 }
 
 .subnav [role="tab"] {
-  padding: 14px 28px;
+  position: relative;
+  padding: 0 16px;
   text-align: left;
-  font-size: 17px;
-  font-weight: 700;
-  color: var(--hero-copy);
-  transition:
-    color var(--dur-fast) var(--ease-standard),
-    background var(--dur-base) var(--ease-standard),
-    box-shadow var(--dur-base) var(--ease-standard);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--muted);
+  border-radius: var(--r-control);
+  transition: color var(--dur-fast) var(--ease-out);
 }
 
-.subnav [role="tab"]:hover {
-  color: var(--text);
-}
-
+.subnav [role="tab"]:hover,
 .subnav [role="tab"][aria-selected="true"] {
   color: var(--text);
-  background: var(--hover-tint);
-  box-shadow: inset 2px 0 var(--accent);
 }
 
 /* Starts below the title bar, so its scrollbar stays clear of the window controls (issue 135). The
@@ -60,26 +89,30 @@
   margin-top: var(--titlebar-height);
   overflow-y: auto;
   padding: calc(48px - var(--titlebar-height)) 48px 40px;
-  scrollbar-color: var(--line) var(--bg);
+  scrollbar-color: var(--fill) transparent;
 }
 
 .spanel > * {
-  max-width: 760px;
+  max-width: 720px; /* clear of the Settings button at 1280 wide */
 }
 
+/* One panel per group: its title, then a row per setting between hairlines. */
 .ssec {
   display: grid;
-  padding-top: 32px;
+  margin-bottom: 16px;
+  padding: 20px 24px 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
 }
 
 .slabel {
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--line);
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
-  color: var(--hero-copy);
+  padding-bottom: 14px;
+  font-size: 19px;
+  font-weight: 730;
+  letter-spacing: -0.025em;
+  line-height: 1.3;
+  color: var(--text);
 }
 
 .srow {
@@ -87,21 +120,24 @@
   grid-template-columns: 1fr auto;
   gap: 24px;
   align-items: center;
-  padding: 20px 0;
-  border-bottom: 1px solid var(--line);
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
 }
 
 .srow-text b {
   display: block;
-  font-size: 18px;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.4;
   color: var(--text);
 }
 
 .settings-page .hint {
   display: block;
-  margin-top: 4px;
+  margin-top: 2px;
   font-size: 15px;
   color: var(--hero-copy);
+  line-height: 1.5;
 }
 
 .ctl {
@@ -115,6 +151,8 @@
 .settings-page code,
 .dialog .report {
   font-family: Consolas, monospace;
+  border-radius: var(--r-control);
+  font-size: 13px;
 }
 
 .settings-page .path {
@@ -130,7 +168,7 @@
 /* Shared controls, one step up inside Settings (issue 135). */
 .settings-page .btn.small {
   min-height: 40px;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .settings-page .why,
@@ -139,9 +177,11 @@
 }
 
 .fine {
-  margin-top: 12px;
+  margin-top: 0;
   font-size: 15px;
   color: var(--hero-copy);
+  padding: 0 24px;
+  text-wrap: balance;
 }
 
 .dialog .report {
@@ -155,7 +195,7 @@
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text);
-  scrollbar-color: var(--line) var(--bg);
+  scrollbar-color: var(--fill) transparent;
 }
 
 .dialog .never {

@@ -11,6 +11,7 @@ import type { NewsState, ProgressEvent } from "../api/types";
 import { PRODUCTS } from "../products";
 import { createSelfUpdateFixture } from "../selfupdate/api";
 import { SelfUpdateProvider } from "../selfupdate/SelfUpdate";
+import { SETTINGS_TABS } from "../settings";
 import { ToastProvider } from "../ui/Toast";
 import { BRANDING } from "./branding";
 import { LAST_PRODUCT_KEY, Shell } from "./Shell";
@@ -85,6 +86,17 @@ describe("shell", () => {
       expect(css).toContain(`.products[data-at="${hero}"]`);
       expect(css).toContain(`[data-mark="${hero}"] .sheen`);
       if (i > 0) expect(css).toMatch(new RegExp(`li:nth-child\\(${i + 1}\\) \\[aria-current\\]\\) \\{\\s+--at: ${i};`));
+    });
+  });
+
+  it("a selected product or Settings tab has no outline of its own: only keyboard focus does", () => {
+    const shell = readFileSync("src/shell/shell.css", "utf8");
+    const selected = /\.item\[aria-current\]::before \{([^}]*)\}/g;
+    for (const [, body] of shell.matchAll(selected)) expect(body).not.toMatch(/border|outline|box-shadow/);
+    // The Settings thumb finds the selected tab by its place, so there is a rule for each tab after the first.
+    const settings = readFileSync("src/settings/settings.css", "utf8");
+    SETTINGS_TABS.forEach((_, i) => {
+      if (i > 0) expect(settings).toMatch(new RegExp(`:nth-child\\(${i + 1}\\)\\[aria-selected="true"\\]\\) \\{\\s+--at: ${i};`));
     });
   });
 

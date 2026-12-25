@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ComponentProps, type RefObject } from "react";
 
 /** The motion durations in ms; keep equal to `--dur-*` in tokens.css (motion.test.tsx checks). */
-export const MOTION = { fast: 150, base: 200, slow: 300 } as const;
+export const MOTION = { fast: 140, base: 205, slow: 300 } as const;
 
 /** False under prefers-reduced-motion (and without matchMedia): nothing animates, so nothing waits. */
 export function motionAllowed(): boolean {

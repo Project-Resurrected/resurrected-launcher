@@ -72,32 +72,28 @@
   pointer-events: none;
 }
 
-/* Compact top-right account / Settings trigger (#363), matching the square framed tabs style. */
+/* Compact top-right account / Settings trigger (#363), on the same frame as the tabs. */
 .account-menu-trigger {
   height: var(--header-height);
   display: inline-flex;
   align-items: center;
   gap: 8px;
   padding: 0 14px;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
   line-height: 1;
   color: var(--text);
   background: var(--frame);
   border: 1px solid var(--line);
+  border-radius: var(--r-control);
   white-space: nowrap;
-  transition:
-    background var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard),
-    box-shadow var(--dur-fast) var(--ease-standard);
+  transition: background var(--dur-fast) var(--ease-out);
 }
 
 .account-menu-trigger:hover,
 .account-menu-trigger[aria-expanded="true"],
 .account-menu-trigger[aria-current="page"] {
-  background: var(--panel);
-  color: var(--text);
-  box-shadow: inset 0 -2px var(--accent);
+  background: var(--hover);
 }
 
 .account-name {
@@ -125,7 +121,7 @@
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
-  transition: transform var(--dur-fast) var(--ease-standard);
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 
 .account-menu-trigger[aria-expanded="true"] .account-chevron {
@@ -142,10 +138,11 @@
   right: 0;
   min-width: 200px;
   transform-origin: top right;
+  --pop: -5px;
 }
 
 .menu.account-menu [role="menuitem"][aria-current="page"] {
-  box-shadow: inset 2px 0 var(--accent);
+  background: var(--hover);
 }
 
 .account-menu-item-row {
@@ -160,12 +157,12 @@
   font-size: 14px;
   color: var(--muted);
   transition:
-    background var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard);
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
 }
 
 .win:hover {
-  background: var(--panel);
+  background: var(--hover);
   color: var(--text);
 }
 
@@ -186,7 +183,7 @@
   flex-direction: column;
   align-items: center;
   padding: 40px 0 34px;
-  background: var(--rail);
+  background: var(--bg);
   border-right: 1px solid var(--line);
 }
 
@@ -208,7 +205,7 @@
   transform: scale(0.5);
   pointer-events: none; /* hover belongs to the still box: turning corners would leave and re-enter the pointer */
   will-change: transform;
-  transition: transform calc(2 * var(--dur-glide)) var(--ease-glide);
+  transition: transform calc(2 * var(--dur-glide)) var(--ease-out);
 }
 
 .brand:hover .brand-mark {
@@ -266,10 +263,11 @@
   width: 3px;
   height: 40px;
   background: var(--brand);
+  border-radius: 0 3px 3px 0;
   transition:
-    transform var(--dur-glide) var(--ease-glide),
-    background var(--dur-slow) var(--ease-standard),
-    opacity var(--dur-base) var(--ease-standard);
+    transform var(--dur-glide) var(--ease-out),
+    background var(--dur-slow) var(--ease-out),
+    opacity var(--dur-base) var(--ease-out);
 }
 
 .products::before {
@@ -299,11 +297,11 @@
   background: radial-gradient(closest-side, var(--brand), transparent);
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--dur-glide) var(--ease-glide);
+  transition: opacity var(--dur-glide) var(--ease-out);
 }
 
 .products li:has([aria-current])::after {
-  opacity: 0.2;
+  opacity: 0.26;
 }
 
 .sidebar .item {
@@ -311,19 +309,24 @@
   height: 100%;
   display: grid;
   place-items: center;
+  border-radius: var(--r-panel);
 }
 
+/* The tile. Selection is its product-tinted fill, the glow and the edge bar. It has no ring:
+   a ring always means keyboard focus. */
 .item::before {
   content: "";
   position: absolute;
   z-index: 1;
   inset: 0;
+  border-radius: inherit;
   background: var(--panel);
   opacity: 0;
   transform: scale(0.86);
   transition:
-    opacity var(--dur-base) var(--ease-standard),
-    transform var(--dur-glide) var(--ease-glide);
+    background var(--dur-slow) var(--ease-out),
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-glide) var(--ease-out);
 }
 
 .item:hover::before,
@@ -333,7 +336,7 @@
 }
 
 .item[aria-current]::before {
-  box-shadow: inset 0 0 0 1px var(--line);
+  background: color-mix(in srgb, var(--brand) 11%, var(--panel));
 }
 
 .logomark {
@@ -345,7 +348,7 @@
   overflow: hidden;
   transform: scale(0.5);
   will-change: transform;
-  transition: transform var(--dur-glide) var(--ease-glide);
+  transition: transform var(--dur-glide) var(--ease-out);
 }
 
 .logomark img {
@@ -397,18 +400,20 @@
   top: 50%;
   padding: 10px 14px;
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1.3;
   white-space: nowrap;
   color: var(--text);
-  background: var(--panel);
+  background: var(--bg);
   border: 1px solid var(--line);
   opacity: 0;
   pointer-events: none;
   transform: translate(-8px, -50%);
   transition:
-    opacity var(--dur-fast) var(--ease-standard),
-    transform var(--dur-slow) var(--ease-glide);
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-slow) var(--ease-out);
+  border-radius: var(--r-control);
+  box-shadow: var(--pop-shadow);
 }
 
 .item:hover:not([aria-current]) .item-name,
@@ -428,26 +433,30 @@
   place-items: center;
   width: 46px;
   height: 42px;
+  border-radius: var(--r-control);
   color: var(--muted);
-  transition: color var(--dur-fast) var(--ease-standard);
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
 }
 
 .social-link:hover {
   color: var(--text);
+  background: var(--hover);
 }
 
 .social-icon {
   width: 24px;
   height: 24px;
   fill: currentColor;
-  transition: transform var(--dur-glide) var(--ease-glide);
+  transition: transform var(--dur-glide) var(--ease-out);
 }
 
 .social-link:hover .social-icon {
   transform: scale(1.1);
 }
 
-/* On the tile's top right corner, ringed in the rail's colour so it reads over the mark. */
+/* On the tile's top right corner, ringed in the sidebar's colour so it reads over the mark. */
 .badge {
   position: absolute;
   z-index: 3;
@@ -456,16 +465,14 @@
   min-width: 24px;
   padding: 2px 5px;
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 700;
   line-height: 16px;
   text-align: center;
   color: var(--text);
-  background: var(--line);
-  border: 2px solid var(--rail);
-}
-
-.badge-progress {
-  font-family: Consolas, monospace;
+  background: var(--fill);
+  border: 2px solid var(--bg);
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
 }
 
 .badge-error {

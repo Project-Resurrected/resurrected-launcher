@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { HERO_ART, MARK_SRC } from "./index";
+import { HERO_ART, SIDEBAR_MARKS } from "./index";
 
 const dir = "src/art";
 const index = readFileSync(`${dir}/index.ts`, "utf8");
@@ -36,7 +36,7 @@ describe("bundled art", () => {
   });
 
   it("no art source is a remote URL", () => {
-    for (const src of [MARK_SRC, ...Object.values(HERO_ART).map((a) => a.src)]) {
+    for (const src of [...Object.values(SIDEBAR_MARKS), ...Object.values(HERO_ART).map((a) => a.src)]) {
       expect(src).not.toMatch(/^(?:[a-z][\w+.-]*:|\/\/)/i);
     }
   });

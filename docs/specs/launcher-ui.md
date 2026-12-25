@@ -18,33 +18,37 @@ Other variants (A–D, F; settings A, C, D) are kept for the record only. Copy, 
 
 ## Tokens
 
-Launcher-owned CSS custom properties. There is no shared web/launcher package ([web ADR 0002](https://github.com/Project-Resurrected/resurrected-web/blob/main/docs/adr/0002-shared-design-and-switchable-themes.md)).
+Launcher-owned CSS custom properties in `src/tokens.css`. The look and motion follow the website's design standard ([DESIGN.md](https://github.com/Project-Resurrected/resurrected-web/blob/main/DESIGN.md)); there is no shared package ([web ADR 0002](https://github.com/Project-Resurrected/resurrected-web/blob/main/docs/adr/0002-shared-design-and-switchable-themes.md)). Values were read at web `0851d29`.
 
-Copied from the resurrected-web `launcher` preset at `155eceed55ba424477f4316a8ffddb0844d5445d` (`site/themes.css`). The values are recorded here because that web PR is unmerged and web history was squashed.
-
-| Token | Value | Note |
-| --- | --- | --- |
-| `--bg` | `#101011` | |
-| `--panel` | `#1d1d1e` | |
-| `--text` | `#f4f1ed` | |
-| `--muted` | `#b1adac` | |
-| `--accent` | `#e3353d` | the one accent, also used for errors and warnings |
-| `--line` | `#353233` | |
-| `--button` | `#c72d37` | |
-| `--button-hover` | **`#e0303b`** | deviates from web `#e13742`, which fails AA with white (4.35:1); #20 |
-| `--detail` | `#eb626b` | |
-
-Launcher additions, promoted from prototype literals in [#17](https://github.com/Project-Resurrected/resurrected-launcher/issues/17):
+From the website's `launcher` theme and shared `--ui-*` styles:
 
 | Token | Value | Use |
 | --- | --- | --- |
-| `--rail` | `#0b0b0c` | sidebar |
-| `--ribbon` | `#b52b35` | slanted tag |
-| `--focus` | `#fff` | focus ring |
-| `--rule` | `#ffffff24` | hairlines over art |
-| `--hero-copy` | `#cbc3c2` | body copy over art and in panels |
+| `--bg` | `#0a0a0a` | page, sidebar, menus |
+| `--panel` | `#141112` | panels and dialogs |
+| `--text` | `#fbf8f5` | |
+| `--hero-copy` | `#ddd6d3` | body copy; the website's `--muted` |
+| `--link` | `#ffc5c5` | links |
+| `--focus` | `#ffd0d2` | focus ring |
+| `--button` | `#c72d37` | the one red action in a view |
+| `--button-hover` | `#ab2029` | |
+| `--detail` | `#eb626b` | the website's accent: destructive items, status dots, a release's tag |
+| `--line` | `#272626` | neutral borders and dividers |
+| `--edge` | `#6f6e6d` | outline of a quiet button, 3:1 |
+| `--control` | `#0f0d0e` | quiet button |
+| `--hover` | `#242122` | hovered or selected row, tab or card |
 
-Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headings are weight 900. Labels are uppercase, 10px minimum, letter-spaced. Monospace (`Consolas`) is for numbers and paths only. Corners are square and there are no shadows inside the window.
+The launcher's own:
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--muted` | `#b1adac` | third text level: dates, status, unselected tabs |
+| `--accent` | `#e3353d` | attention dots |
+| `--fill` | `#353233` | progress track, badges, hovered quiet button |
+
+- **Type**: Inter, the website's file, bundled in `src/ui/fonts` (OFL). Titles are weight 770 at −0.045em, section headings 730 at −0.036em, buttons 700. Everything is in sentence case. Text is at least 12px. Monospace (`Consolas`) is for file paths, file names and code; numbers that change use tabular figures. The Cinzel line in the logo lockup is part of the logo.
+- **Corners**: 12px for panels, dialogs, menus, toasts and sidebar tiles; 8px for controls; 6px for rows inside them; pills for badges, switches and the hero label.
+- **Surfaces**: a neutral 1px `--line` border. Only what floats (menus, dialogs, toasts, a mark's name) has a shadow. Red means the main action, an error or a risk, never decoration.
 
 ## Window
 
@@ -61,8 +65,8 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 - Mark states, all in the product's own colour:
   - **Idle**: the mark alone, in full colour.
   - **Hover**: a `--panel` tile, a mark 8% larger, light crossing it once, a short bar at the window's edge and the name.
-  - **Selected**: a tile with a `--line` border, a full 40px edge bar and a faint glow. The name does not open on hover: the page shows it.
-  - **Focus**: the 3px `--focus` ring around the tile, and the name. **Pressed**: a mark 3% smaller.
+  - **Selected**: a tile filled with a faint tint of the product's colour, a full 40px edge bar and a glow. It has no outline, so an outline always means keyboard focus. The name does not open on hover: the page shows it.
+  - **Focus**: the 2px `--focus` ring around the tile, and the name. **Pressed**: a mark 3% smaller.
 - Community links (GitHub, Discord, Ko-fi) are stacked at the bottom of the sidebar, 34px from the bottom edge.
 - There is no Home entry; the launcher opens on a product. D2R Tools does not appear.
 
@@ -74,25 +78,25 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 - A build without the account service (`unavailable`) renders a direct **Settings** button with a cog icon (no dropdown, no account label; [alpha-play-ui.md](alpha-play-ui.md), #328).
 - When a launcher self-update needs attention, the red dot appears on both the closed menu trigger and the **Settings** item inside the menu (or on the direct **Settings** button when the account service is unavailable), clearing when Settings opens.
 
-**Sidebar badges**: a small square on the corner of the product's tile shows progress %, `↑` (update), `●` (running) or `!` (error, on `--button`).
+**Sidebar badges**: a small pill on the corner of the product's tile shows progress %, `↑` (update), `●` (running) or `!` (error, on `--button`).
 
 **Product page, Overview tab** (layout E, approved in #20):
 - Full-bleed hero art behind the whole main area, under a top, left and bottom gradient.
-- **Overview | Patch Notes** tabs float top-centre in a square frame (`#101011b3`, 1px `--line`). The selected tab is on `--panel` with a 2px accent underline.
-- Hero copy sits left at about 44% height: ribbon tag, a **title that is always exactly two lines** (scaling between 30px and 50px instead of wrapping), and one line of description.
-- The bottom-left holds the action row. Play is solid red, at least 260px × 60px, with a plain uppercase label. Next to it is the square `⋯` **Manage** menu (Repair, Clean install…, Open saves folder, Open settings folder, divider, Uninstall… in `--detail`) and one readiness line ("● Ready · alpha 0.4.2 (latest)"). When a secondary button shares the row, the primary narrows to 200px.
-- **Notices** sit directly above the action row: a panel with a 2px left rule, muted for information and accent for errors.
-- The bottom-right holds a text-only news feed of cards stacked vertically ([#139](https://github.com/Project-Resurrected/resurrected-launcher/issues/139)), `clamp(300px, 32vw, 440px)` wide (about 330px at 1024, 410px at 1280). Each card is one link on a `--scrim` panel with a 1px `--line` border and 18px × 20px padding: tag · relative date, an 18px headline with ↗, and the item's optional 14px summary in up to two lines. The hero copy narrows so it stays left of the feed. It has no images and no in-launcher article view. **The feed shows announcements and guides only; release notes live in Patch Notes.** An empty feed renders nothing: no NEWS heading and no placeholder ([#183](https://github.com/Project-Resurrected/resurrected-launcher/issues/183)). Source, format and link rules: `docs/specs/news-feed.md`. On PD2R with the account service, the Alpha League panel sits below the cards in the same column, which scrolls when the window is short ([alpha-play-ui.md](alpha-play-ui.md), #328).
+- **Overview | Patch Notes** is one segmented control, top-centre, on `--frame` (`--bg` at 92%) with a `--line` border. Both tabs are the same width, and a `--hover` thumb slides to the selected one.
+- Hero copy sits left at about 44% height: a quiet pill ("Playable alpha"), a **title that is always exactly two lines** (scaling between 30px and 58px, or 50px in the 1280×720 window, instead of wrapping), and one line of description.
+- The bottom-left holds the action row. Play is solid red, at least 260px × 60px. Next to it is the 60px `⋯` **Manage** menu (Repair, Clean install…, Open saves folder, Open settings folder, divider, Uninstall… in `--detail`) and one readiness line ("● Ready · alpha 0.4.2 (latest)"). When a secondary button shares the row, the primary narrows to 200px.
+- **Notices** sit directly above the action row: a panel with a `--line` border, or a red one for errors.
+- The bottom-right holds a text-only news feed of cards stacked vertically ([#139](https://github.com/Project-Resurrected/resurrected-launcher/issues/139)), `clamp(300px, 32vw, 440px)` wide (about 330px at 1024, 410px at 1280). Each card is one link on a `--scrim` panel with a 1px `--line` border and 16px × 18px padding: tag · relative date, a 17px headline with ↗, and the item's optional 14px summary in up to two lines. The hero copy narrows so it stays left of the feed. It has no images and no in-launcher article view. **The feed shows announcements and guides only; release notes live in Patch Notes.** An empty feed renders nothing: no NEWS heading and no placeholder ([#183](https://github.com/Project-Resurrected/resurrected-launcher/issues/183)). Source, format and link rules: `docs/specs/news-feed.md`. On PD2R with the account service, the Alpha League panel sits below the cards in the same column, which scrolls when the window is short ([alpha-play-ui.md](alpha-play-ui.md), #328).
 
 **Product page, Patch Notes tab** (approved in #20):
 - Fills the whole main area except the sidebar, with no hero art. It scrolls with a dark scrollbar, and content passes under a solid top fade.
-- The state's main action moves top-left at 48px height. There is no Manage button. Secondary buttons, readiness and detail lines are hidden, and progress shrinks to a 250px bar with Cancel.
+- The state's main action moves top-left at 44px height. There is no Manage button. Secondary buttons, readiness and detail lines are hidden, and progress shrinks to a 250px bar with Cancel.
 - If the state has a notice, a red dot on the Overview tab points to it. Notices are shown on Overview only.
 - Layout follows the League client's patch notes in structure and feel, with our tokens and no Riot branding (owner design pass, #128):
   - **Banner**: the product's bundled hero art (`src/art`, never a remote image), 260px high across an 880px column, 1px `--line` frame.
-  - **Release head**, centred in a 760px column, newest release first: a 32px uppercase title in two lines, the product name over "Patch 0.2.0 notes". The patch version drops a leading or trailing status; the status becomes the tag. Then the notes' opening paragraph as the summary (17px), a 3px double `--line` divider, and the meta row: tag (`--detail`: Alpha, Beta or Release) · date.
-  - **Table of contents**: a full-width row between rules, "TABLE OF CONTENTS" with `+`/`−` in `--detail`, collapsed by default. Opened, it lists every section heading as a ruled row. Choosing one scrolls smoothly to that section (over 300ms, `--ease-standard`; instantly under reduced motion) and moves focus to its heading. Entries are buttons, because the webview has no links.
-  - **Sections**: a 32px bold italic uppercase heading, then a 1px `--line` box on `--bg`. In the box: an optional description or `>` quote (quotation marks in `--muted`), a divider, `###` sub-headings (21px uppercase) and bullets nested up to three levels (disc, then circle). Body text is 17px at line height 1.7.
+  - **Release head**, centred in a 760px column, newest release first: a 36px title in two lines, the product name over "Patch 0.2.0 notes". The patch version drops a leading or trailing status; the status becomes the tag. Then the notes' opening paragraph as the summary (17px), and the meta row: tag (`--detail`: Alpha, Beta or Release) · date.
+  - **Table of contents**: one `--panel`, collapsed by default, with a "Table of contents" row and `+`/`−`. Opened, it lists every section heading as a row. Choosing one scrolls smoothly to that section (over 300ms, `--ease-standard`; instantly under reduced motion) and moves focus to its heading. Entries are buttons, because the webview has no links.
+  - **Sections**: a 26px heading, then a `--panel` on the same left edge. In the panel: an optional description or `>` quote (quotation marks in `--muted`), a divider, `###` sub-headings (19px) and bullets nested up to three levels (disc, then circle). Body text is 16px at line height 1.65.
 - Notes are a Markdown subset (`docs/specs/release-manifest.md`). It is parsed into data and rendered as React text: HTML, links and images are never interpreted, so notes never load an image. The only remote image is the optional `release_notes_header_image` banner (#179), whose hosts `img-src` lists; it falls back to the hero art when absent or failing to load.
 - The installed release's notes ship with it and display offline. Newer releases offline show "Patch notes for newer releases need a connection. Retry".
 
@@ -101,7 +105,7 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 - **Default tab**: Overview. The first launch after an update installs opens Patch Notes once, on the new release.
 
 **Settings** (layout B, approved in [#19](https://github.com/Project-Resurrected/resurrected-launcher/issues/19)):
-- Type scale and contrast (#135): body 16px in `--text`; row labels 18px; sub-nav tabs 17px in `--hero-copy` (selected `--text`), 14px vertical padding with 4px between tabs; hints, notes and notices 15px in `--hero-copy`; section labels 13px uppercase in `--hero-copy`; the heading 30px; rows have 20px vertical padding.
+- Type scale and contrast (#135): body 16px in `--text`; group titles 19px; row labels and sub-nav tabs 16px (unselected tabs in `--muted`); hints, notes and notices 15px in `--hero-copy`; the heading 30px. Each group is one `--panel`, with 16px of vertical padding per row and hairlines between rows. A `--hover` thumb slides to the selected tab.
 - Opens in the main area. A 220px sub-nav holds the tabs **PD2R · 09 · Classic · Launcher · Troubleshooting**, and opens on the product last shown. One panel shows at a time, and each row has a label, a hint and a right-hand control.
 - **One tab per product**. Nothing in it changes another product.
   - **Game**: the D2R location with its store and build, and "Change…", which opens the location dialog for that product. Choosing a location moves nothing. When other products use the same folder, the row names them and says only this product moves.
@@ -122,10 +126,10 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 
 **Feedback surfaces**:
 - **Notice**: explains a state in words, as above.
-- **Dialog**: square, on `--panel`, with a 2px top rule (accent for destructive or risky actions) over a `#000000b3` backdrop.
-- **Toast**: bottom-right, 380px wide, text 17px with 15px actions (#138). Information is muted and auto-dismisses; errors are accent and stay until dismissed. A closing toast fades and drops 8px over 200ms ease-in, and is inert meanwhile; under reduced motion it leaves at once ([#156](https://github.com/Project-Resurrected/resurrected-launcher/issues/156)).
+- **Dialog**: on `--panel` with a `--line` border, or a red one for destructive or risky actions, over a `#000000b3` backdrop.
+- **Toast**: bottom-right, 380px wide, text 17px with 15px actions (#138). Information is muted and auto-dismisses; errors have a red border and stay until dismissed. A closing toast fades and drops 8px over 140ms ease-in, and is inert meanwhile; under reduced motion it leaves at once ([#156](https://github.com/Project-Resurrected/resurrected-launcher/issues/156)).
 - **Outcome feedback is short and stale-proof** ([#156](https://github.com/Project-Resurrected/resurrected-launcher/issues/156)): player-facing copy never shows a full path or a `\?\` prefix; an Open action opens the folder instead. An operation's failure toasts and the clean-install notice clear when a newer operation on that product starts. A failure that arrives before its own start answers stays.
-- **Busy actions** (#138): from the click until the result or dialog arrives, the chosen button keeps the disabled look and shows a small square spinner beside its unchanged label (`aria-busy`). Every other action in its group is `aria-disabled` (still focusable). A second click sends nothing. A request counts as answered only when its effect shows: the product state shows the operation running, the uninstall outcome report arrives (the Uninstall confirm stays busy until then), or the launcher reports its next self-update phase. An outcome that arrives before the start answers ends the wait at once. As a safety net, busy never lasts more than 2 minutes without an answer. The product's pending action is kept per product, so leaving the page and coming back mid-request keeps it busy. This covers the product actions and the `⋯` Manage menu, Settings folder buttons, the location dialog, and the launcher self-update Download, Try again and Restart to update.
+- **Busy actions** (#138): from the click until the result or dialog arrives, the chosen button keeps the disabled look and shows a small round spinner beside its unchanged label (`aria-busy`). Every other action in its group is `aria-disabled` (still focusable). A second click sends nothing. A request counts as answered only when its effect shows: the product state shows the operation running, the uninstall outcome report arrives (the Uninstall confirm stays busy until then), or the launcher reports its next self-update phase. An outcome that arrives before the start answers ends the wait at once. As a safety net, busy never lasts more than 2 minutes without an answer. The product's pending action is kept per product, so leaving the page and coming back mid-request keeps it busy. This covers the product actions and the `⋯` Manage menu, Settings folder buttons, the location dialog, and the launcher self-update Download, Try again and Restart to update.
 - **Error copy** ([#272](https://github.com/Project-Resurrected/resurrected-launcher/issues/272)): every failure toast (operation outcomes, failed actions, tray requests, Settings) is player wording chosen by error code (`operationFailureText` in `format.ts`); Rust's message is never shown, and insufficient_space shows its sizes ("2.0 GB needed, 1.0 GB free"). Update or Install that finds edited files or settings (`conflicts`) opens the Clean install consent dialog with an explanation instead of starting.
 - **Dialogs open on the click**: a consent dialog that needs an inspection (Clean install, Uninstall) opens at once with a spinner and "Checking…" line in place of its body; its confirm button waits until the inspection answers. Not now closes it meanwhile, and the page's actions are free again at once. Update inspects first (busy) because only the answer says whether edited files or settings need Clean install. There is no save compatibility warning or acknowledgement before Install, Update or Clean install ([#350](https://github.com/Project-Resurrected/resurrected-launcher/issues/350)).
 
@@ -200,7 +204,7 @@ Every state keeps the hero, ribbon, title and description. The state appears in 
 | Repair | `repair` | Progress with files checked and to restore, and "saves and edited filters are kept". |
 | Repair didn't finish | `repair-needed` | A Repair was ended (launcher killed, failure or cancel) before it committed, so readiness is `repair_needed` until one finishes ([#155](https://github.com/Project-Resurrected/resurrected-launcher/issues/155)): solid "Repair", ghost "Update" when a newer release is offered, ghost "Play <version>", `⋯`, and an error notice that files may be missing or damaged. `!` badge. |
 | Manage menu | `manage` | `⋯` open: Repair, Clean install…, Open saves folder, Open settings folder, then Uninstall…. |
-| Uninstall | `uninstall` | Accent-topped dialog: removes PD2R's files only; when changed release files exist it says "N changed files move to a backup folder next to the PD2R folder." **Kept:** saves and settings with path and Open. **Not touched:** D2R, D2RLoader and other products. Once it succeeds, the dialog becomes a short result: "PD2R was uninstalled" and "Your saves and settings were kept.", plus "N files stayed in the PD2R folder: your edited settings and files the launcher didn't install." when any stayed, with **Done**, **Open saves folder**, **Open PD2R folder** (the product folder) when files stayed and **Open backup folder** when this uninstall made one. Managed files that differ from the release are not left behind: they move to a labelled backup beside the product folder (the clean-install backup naming); only edited shipped defaults and files the release doesn't list stay (#266). No file lists ([#156](https://github.com/Project-Resurrected/resurrected-launcher/issues/156)). |
+| Uninstall | `uninstall` | Red-bordered dialog: removes PD2R's files only; when changed release files exist it says "N changed files move to a backup folder next to the PD2R folder." **Kept:** saves and settings with path and Open. **Not touched:** D2R, D2RLoader and other products. Once it succeeds, the dialog becomes a short result: "PD2R was uninstalled" and "Your saves and settings were kept.", plus "N files stayed in the PD2R folder: your edited settings and files the launcher didn't install." when any stayed, with **Done**, **Open saves folder**, **Open PD2R folder** (the product folder) when files stayed and **Open backup folder** when this uninstall made one. Managed files that differ from the release are not left behind: they move to a labelled backup beside the product folder (the clean-install backup naming); only edited shipped defaults and files the release doesn't list stay (#266). No file lists ([#156](https://github.com/Project-Resurrected/resurrected-launcher/issues/156)). |
 | Offline | `offline` | Play still works: "Offline · alpha 0.4.1 verified · can't check for updates". The news feed reads "News needs a connection. Retry". When the catalog failed for another reason the line says that instead of Offline ([#272](https://github.com/Project-Resurrected/resurrected-launcher/issues/272)): "A launcher update is needed for the latest PD2R · Settings → Launcher → Check for updates", or "The latest PD2R release information couldn't be read · Try again later". |
 | Offline, never installed | `offline-empty` | No release to offer: Install is replaced by "Can't reach the release catalog" (or the same launcher-update and unreadable-release lines as Offline) with "Try again" (refreshes the catalog). Nothing is downloaded or installed until it loads. |
 | Coming soon | `coming-soon` | Ribbon, description and "Follow for updates on Discord ↗"; no tabs. |
@@ -216,12 +220,13 @@ Every state keeps the hero, ribbon, title and description. The state appears in 
 ## Motion
 
 Subtle only, with no video and no hero rotation: the hero changes only when the player picks a product.
-- Hero art fades in over 450ms ease-out. Hero copy lifts 8px and fades over 450ms.
-- Sidebar marks move with `--dur-glide` (480ms) and `--ease-glide`, which starts fast and lands softly without a bounce. Choosing a product glides the edge bar to it. The swirl turns a third of a turn on hover, over 960ms, and light crosses a mark in the same time. Nothing in the layout shifts. Under reduced motion each state shows at once, with no size change, turn or light.
-- Button background and transform transition over 150ms. Primary hover lifts 2px.
+- **Timing** is the website's: hover, press and everything that leaves takes 140ms; dialogs, menus, tabs and toasts arrive in 205ms; hero art and progress take 300ms. Entering and hover use `--ease-out` (`cubic-bezier(.22, 1, .36, 1)`), leaving uses `--ease-in`. Nothing bounces.
+- Dialogs and menus fade and scale from 98%; a menu also moves 5px away from its button. A tab's panel slides in 8px from its side and stays opaque. A new action row lifts 6px.
+- Sidebar marks settle over `--dur-glide` (480ms), with the same easing. Choosing a product glides the edge bar to it. The swirl turns a third of a turn on hover, over 960ms, and light crosses a mark in the same time. Nothing in the layout shifts. Under reduced motion each state shows at once, with no size change, turn or light.
+- Buttons change colour on hover without moving, and dip to 98.5% while pressed.
 - Progress width transitions over 300ms. The running dot pulses on a 1.6s cycle.
-- A busy button's spinner (a 14px square, three sides drawn) turns once every 800ms (#138). Under reduced motion it stays still.
-- A closing toast fades and drops 8px over 200ms ease-in ([#156](https://github.com/Project-Resurrected/resurrected-launcher/issues/156)).
+- A busy button's spinner (a 14px ring, three quarters drawn) turns once every 800ms (#138). Under reduced motion it stays still.
+- A closing toast fades and drops 8px over 140ms ease-in ([#156](https://github.com/Project-Resurrected/resurrected-launcher/issues/156)).
 - Switching tabs and ordinary scrolling are instant. A table-of-contents jump in Patch Notes scrolls smoothly over 300ms with `--ease-standard` (#231); under reduced motion it jumps.
 - No text in the window can be selected by dragging or double-clicking (`user-select: none` on `body`); text inputs stay selectable (#230).
 - **Under `prefers-reduced-motion: reduce`, every animation and transition is off.** The running pulse becomes a static dot, and progress bars jump to their value.
@@ -229,8 +234,7 @@ Subtle only, with no video and no hero rotation: the hero changes only when the 
 ## Accessibility
 
 Target **WCAG 2.2 AA**: 4.5:1 for text, 3:1 for large text (24px, or 18.66px bold) and UI components. Measurements: [launcher shell contrast](../research/launcher-shell-contrast.md).
-- Every token pair on `--bg`/`--rail`/`--panel` passes (5.21–17.47:1), as do white on `--button` (5.44) and `--ribbon` (6.25), and text over the hero art (worst 6.35). The tightest pass is the window-control glyphs over art (4.54).
-- 10px labels are never large text and need 4.5:1.
+- Every text token passes on `--bg`, `--panel` and `--hover`, as do white on `--button` (5.44) and on `--button-hover`; `src/gate/contrast.gate.test.ts` measures them. A quiet button's outline is at least 3:1.
 - Hero art has no visible credit line. Each hero has an accessible name (e.g. "Reign of the Warlock key art (official D2R promotional art)"). The art credit is not shown in the launcher.
 
 **Keyboard and focus** (drafted in #20; check them in implementation):
@@ -238,7 +242,7 @@ Target **WCAG 2.2 AA**: 4.5:1 for text, 3:1 for large text (24px, or 18.66px bol
 - Arrow keys move within the sidebar list, the tab list and open menus. Enter and Space activate. The vertical Settings section list takes ← → as well as ↑ ↓ (#127).
 - Esc closes the open menu or dialog.
 - Dialogs trap focus and return it to the control that opened them. Menus return focus to the control that opened them (`⋯` or the account/settings menu trigger).
-- Every focusable element shows the 3px `--focus` ring at a 2px offset. The window controls use an **inset** ring, because an outset ring is clipped at the window's top edge.
+- Every focusable element shows the 2px `--focus` ring at a 3px offset, at once: it never animates. Selection is a fill, never an outline. The window controls use an **inset** ring, because an outset ring is clipped at the window's top edge.
 - Tabs use `tablist`/`tab`/`tabpanel` roles. The Overview attention dot has an accessible label ("needs attention").
 - Disabled controls keep their visible label and explain why next to them (e.g. "Quit the game to change this").
 

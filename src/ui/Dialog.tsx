@@ -4,7 +4,7 @@ import { useExitGhost } from "./motion";
 
 export interface DialogProps {
   title: string;
-  /** "risk" draws the accent top rule, for destructive or risky actions. */
+  /** "risk" outlines the dialog in red, for destructive or risky actions. */
   tone?: "info" | "risk";
   /** Esc and the backdrop call this; omit it while the dialog must stay open. */
   onClose?: () => void;
@@ -13,7 +13,7 @@ export interface DialogProps {
   actions: ReactNode;
 }
 
-/** A modal dialog: square, on `--panel`, over a backdrop. Traps focus and returns it to its opener. */
+/** A modal dialog on `--panel`, over a backdrop. Traps focus and returns it to its opener. */
 export function Dialog({ title, tone = "info", onClose, children, actions }: DialogProps) {
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
