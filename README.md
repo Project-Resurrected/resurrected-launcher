@@ -1,15 +1,42 @@
-# Resurrected Launcher
+<p align="center">
+  <img src="docs/images/readme-banner.png" alt="Resurrected Launcher" width="100%">
+</p>
 
-Resurrected Launcher installs, updates and starts Diablo II: Resurrected mods. It runs on top of your own Diablo II: Resurrected installation.
+<h3 align="center">Install, update and play Resurrected mods.</h3>
 
-[![CI](https://github.com/Project-Resurrected/resurrected-launcher/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Project-Resurrected/resurrected-launcher/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<p align="center">
+  A single launcher for your Diablo II: Resurrected installation.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Project-Resurrected/resurrected-launcher/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Project-Resurrected/resurrected-launcher?style=flat-square&amp;color=B58A54&amp;labelColor=252127"></a>
+  <a href="#requirements"><img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-455F78?style=flat-square&amp;labelColor=252127"></a>
+  <a href="https://github.com/Project-Resurrected/resurrected-launcher/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Project-Resurrected/resurrected-launcher/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-367C73?style=flat-square&amp;labelColor=252127"></a>
+  <a href="https://discord.com/invite/KWGqVxmpDR"><img alt="Discord" src="https://img.shields.io/badge/-Discord-5865F2?style=flat&amp;logo=discord&amp;logoColor=white&amp;labelColor=222226"></a>
+</p>
+
+<p align="center">
+  <strong><a href="https://github.com/Project-Resurrected/resurrected-launcher/releases/latest">Download launcher</a></strong>
+  &nbsp;·&nbsp; <a href="https://projectd2r.com/">Website</a>
+  &nbsp;·&nbsp; <a href="https://discord.com/invite/KWGqVxmpDR">Join Discord</a>
+</p>
+
+<p align="center">
+  <a href="#products">Products</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#requirements">Requirements</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="#build-from-source">Build from source</a>
+</p>
+
+---
 
 ## Products
 
-- **Project Diablo 2: Resurrected**: alpha, available now.
-- **Era of Destruction** (EOD): Lord of Destruction as it played in 1.09d.
-- **Resurrected Classic**: Diablo II as it played in 1.06b, before the expansion.
+- **[Project Diablo 2: Resurrected](https://projectd2r.com/)**: alpha, available now.
+- **[Era of Destruction](https://projectd2r.com/09/)** (EOD): Lord of Destruction as it played in 1.09d.
+- **[Resurrected Classic](https://projectd2r.com/classic/)**: Diablo II as it played in 1.06b, before the expansion.
 
 PD2R and the other two need different D2RLoader versions, and one Diablo II: Resurrected folder holds one
 D2RLoader. To play both, keep a second copy of the game folder and choose it under Settings → EOD or Classic.
