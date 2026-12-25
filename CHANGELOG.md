@@ -7,8 +7,9 @@ Optional account sign-in, and your account's looks in PD2R Standard.
 ### New
 
 - You can sign in with Discord from the new round button at the top right. It opens in your browser. Signing in is optional: everything you could play before still needs no account. (#332)
-- Signed in, Project Diablo 2: Resurrected starts Standard with the looks your account owns. Equip them in game: open your inventory and choose Cosmetics. This needs PD2R 0.10.0-alpha or newer; Era of Destruction and Resurrected Classic don't show account looks yet. (#399)
-- Your looks also work without a connection, once this PC has started Standard online while signed in. (#432)
+- Signed in, Project Diablo 2: Resurrected starts Standard with the looks your account owns. Equip them in game: open your inventory and choose Cosmetics. This needs PD2R 0.10.0-alpha or newer; Era of Destruction and Resurrected Classic don't show account looks yet. (#403)
+- Your looks also work without a connection while you stay signed in, once this PC has started Standard online. (#434)
+- While you play Standard, time-limited looks end on time and renewed ones return without a restart. (#404)
 
 ### Changed
 
