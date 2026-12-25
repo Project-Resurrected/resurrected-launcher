@@ -210,7 +210,8 @@
   transition: transform calc(2 * var(--dur-glide)) var(--ease-glide);
 }
 
-.brand-mark:hover {
+/* Hover belongs to the still box: the mark's own corners turn out from under the pointer. */
+.brand:hover .brand-mark {
   transform: scale(0.5) rotate(120deg);
 }
 
@@ -474,7 +475,7 @@
 /* styles.css turns the transitions off; here the marks also keep their size and place.
    Tile, edge bar, glow and name still show each state, at once. */
 @media (prefers-reduced-motion: reduce) {
-  .brand-mark:hover,
+  .brand:hover .brand-mark,
   .item:hover .logomark,
   .item:active .logomark {
     transform: scale(0.5);
