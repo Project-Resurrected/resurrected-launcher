@@ -59,7 +59,7 @@ The launcher's own:
 
 ## Layout
 
-**Sidebar** (113px, `--rail`), marks only, from the owner's brand sheet:
+**Sidebar** (113px, on `--bg`), marks only, from the owner's brand sheet:
 - The red Project Resurrected swirl at the top, 72px, above a 72px divider. The name is its accessible name; it is provisional and lives in one swappable place.
 - The products' marks in this order: ivory PD/2R, ice-blue 09, crimson C. Each is 64px in a 76px tile, 12px apart. The product's full name is the button's accessible name, and opens beside the mark on hover and keyboard focus.
 - Mark states, all in the product's own colour:
@@ -235,6 +235,7 @@ Subtle only, with no video and no hero rotation: the hero changes only when the 
 
 Target **WCAG 2.2 AA**: 4.5:1 for text, 3:1 for large text (24px, or 18.66px bold) and UI components. Measurements: [launcher shell contrast](../research/launcher-shell-contrast.md).
 - Every text token passes on `--bg`, `--panel` and `--hover`, as do white on `--button` (5.44) and on `--button-hover`; `src/gate/contrast.gate.test.ts` measures them. A quiet button's outline is at least 3:1.
+- Over the hero art, measured against the pixels behind each line at both window sizes: PD2R and Classic pass everywhere. On 09 less than 0.5% of the area behind a line is below the target, where a spark or a lit edge passes behind a letter.
 - Hero art has no visible credit line. Each hero has an accessible name (e.g. "Reign of the Warlock key art (official D2R promotional art)"). The art credit is not shown in the launcher.
 
 **Keyboard and focus** (drafted in #20; check them in implementation):

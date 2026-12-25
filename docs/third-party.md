@@ -54,3 +54,16 @@ The product page logo lockup sets its "Project" line in Cinzel Regular (#262).
 | License | SIL Open Font License 1.1, shipped unchanged as `src/product/fonts/OFL.txt` |
 
 Files: `src/product/fonts/cinzel-regular.woff2` and `src/product/fonts/OFL.txt`. The CSP has no `font-src`, so `default-src 'self'` allows the bundled file.
+
+## Inter (bundled font)
+
+The launcher's interface font, as on the website.
+
+| | |
+| --- | --- |
+| Product | Inter, variable, weights 400 to 900, latin subset (`inter-latin-variable.woff2`, 48,368 bytes) |
+| Authors | The Inter Project Authors (<https://github.com/rsms/inter>) |
+| Source | resurrected-web `site/assets/fonts/inter-latin-variable.woff2` at `0851d29`, unchanged |
+| License | SIL Open Font License 1.1, shipped unchanged as `src/ui/fonts/OFL-Inter.txt` |
+
+Characters outside the subset use the system font.

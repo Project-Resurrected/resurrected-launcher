@@ -159,6 +159,12 @@
     margin: 12px 0 8px;
     font-size: clamp(30px, calc((100cqi - 83px - var(--feed-width)) / 13), 50px);
   }
+
+  /* 09's line would run onto the bright figure; the other two still fit on one line. */
+  .copy .description {
+    max-width: 540px;
+    text-wrap: balance;
+  }
 }
 
 .title span {
@@ -318,7 +324,7 @@
   white-space: nowrap;
 }
 
-/* The owner found the 3px white ring too strong here (#328): a 2px muted ring, keyboard only. */
+/* The owner found the standard ring too strong here (#328): a muted one, keyboard only. */
 .btn.mode-select:focus-visible,
 .mode-menu [role="menuitemradio"]:focus-visible {
   outline: 2px solid var(--muted);
@@ -355,6 +361,7 @@
   top: calc(100% + 6px);
   bottom: auto;
   transform-origin: top left;
+  --pop: -5px;
 }
 
 /* #328: news, then the active league, in the news column. It never grows past the Overview | Patch Notes
@@ -876,7 +883,7 @@
   color: var(--hero-copy);
 }
 
-/* The divider, then tag · date. */
+/* Tag · date. */
 .notes-meta {
   display: flex;
   justify-content: center;
@@ -949,7 +956,7 @@
 }
 
 .notes-toc-panel.closing {
-  animation: toc-close var(--dur-base) var(--ease-in) forwards;
+  animation: toc-close var(--dur-fast) var(--ease-in) forwards;
 }
 
 .notes-toc ol {
@@ -958,7 +965,7 @@
   padding: 0;
 }
 
-/* Clip only while the panel grows or shrinks; steady, the entries' 3px focus ring shows whole. */
+/* Clip only while the panel grows or shrinks; steady, the entries' focus ring shows whole. */
 .notes-toc-panel.animating ol {
   overflow: hidden;
 }

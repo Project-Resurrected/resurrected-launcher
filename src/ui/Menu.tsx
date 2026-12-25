@@ -37,7 +37,7 @@ export interface MenuProps {
 
 const ITEM = "[role=menuitem], [role=menuitemradio]";
 
-/** The square `⋯` menu. Arrow keys move, Esc closes, focus returns to `⋯`. */
+/** The `⋯` menu. Arrow keys move, Esc closes, focus returns to `⋯`. */
 export function Menu({ label, items, defaultOpen = false, className = "", blocked = false, glyph = "⋯", wide = false, menuClassName = "" }: MenuProps) {
   const [wantOpen, setOpen] = useState(defaultOpen);
   // A menu open when an action starts closes; it doesn't reopen by itself afterwards.

@@ -177,11 +177,19 @@
 }
 
 .fine {
-  margin-top: 0;
   font-size: 15px;
   color: var(--hero-copy);
-  padding: 0 24px;
   text-wrap: balance;
+}
+
+/* Under the panels, on their text's left edge; inside one, a last row. */
+.spanel > .fine {
+  padding: 0 24px;
+}
+
+.ssec > .fine {
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
 }
 
 .dialog .report {

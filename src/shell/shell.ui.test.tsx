@@ -91,10 +91,16 @@ describe("shell", () => {
 
   it("a selected product or Settings tab has no outline of its own: only keyboard focus does", () => {
     const shell = readFileSync("src/shell/shell.css", "utf8");
-    const selected = /\.item\[aria-current\]::before \{([^}]*)\}/g;
-    for (const [, body] of shell.matchAll(selected)) expect(body).not.toMatch(/border|outline|box-shadow/);
-    // The Settings thumb finds the selected tab by its place, so there is a rule for each tab after the first.
     const settings = readFileSync("src/settings/settings.css", "utf8");
+    for (const [css, selected] of [
+      [shell, /\.item\[aria-current\]::before \{([^}]*)\}/g],
+      [settings, /\[aria-selected="true"\] \{([^}]*)\}/g],
+    ] as const) {
+      const rules = [...css.matchAll(selected)];
+      expect(rules).not.toHaveLength(0);
+      for (const [, body] of rules) expect(body).not.toMatch(/border|outline|box-shadow/);
+    }
+    // The Settings thumb finds the selected tab by its place, so there is a rule for each tab after the first.
     SETTINGS_TABS.forEach((_, i) => {
       if (i > 0) expect(settings).toMatch(new RegExp(`:nth-child\\(${i + 1}\\)\\[aria-selected="true"\\]\\) \\{\\s+--at: ${i};`));
     });
