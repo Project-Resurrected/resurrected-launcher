@@ -63,7 +63,7 @@ The launcher's own:
 
 **Sidebar** (113px, on `--bg`), marks only, from the owner's brand sheet:
 - The red Project Resurrected swirl at the top, 44px in a 72px slot, above a 72px divider. The name is its accessible name; it is provisional and lives in one swappable place.
-- The products' marks in this order: ivory PD/2R, ice-blue EOD, crimson C. Each is about 34px tall (EOD, the widest, 31px) in a 76px tile, 12px apart: the Riot Client's proportion of mark to tile. PD2R, solid and brightest, is drawn at about 27px so the three look equally heavy, and each is centred by eye, not by its box (the C sits half a pixel right). The product's full name is the button's accessible name, and opens beside the mark on hover and keyboard focus.
+- The products' marks in this order: ivory PD/2R, ice-blue EOD, crimson C. The group is centred between the two dividers at every window height and never closer than 12px to either. Each is about 34px tall (EOD, the widest, 31px) in a 76px tile, 12px apart: the Riot Client's proportion of mark to tile. PD2R, solid and brightest, is drawn at about 27px so the three look equally heavy, and each is centred by eye, not by its box (the C sits half a pixel right). The product's full name is the button's accessible name, and opens beside the mark on hover and keyboard focus.
 - Mark states, all in the product's own colour:
   - **Idle**: the mark alone, in full colour.
   - **Hover**: a `--panel` tile, a mark 6% larger, light crossing it once, a short bar at the window's edge and the name.
