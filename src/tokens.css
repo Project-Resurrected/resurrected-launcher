@@ -29,6 +29,8 @@
   --shade: #0a0a0acc; /* hero gradient stop: --bg at 80% */
   --clear: #0a0a0a00; /* hero gradient end: --bg at 0% */
   --white: #fff; /* text on --button */
+  --raised: #1b1819; /* cards on the Settings dialog, itself --control */
+  --veil: #0000009e; /* behind Settings */
   --shadow: #00000088; /* under menus, dialogs, toasts and names */
 }
 

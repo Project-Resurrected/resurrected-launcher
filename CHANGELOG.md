@@ -8,7 +8,7 @@ Resurrected 09 and Resurrected Classic join Project Diablo 2: Resurrected.
 
 - Resurrected 09 and Resurrected Classic have their own pages, with install, update, repair, uninstall, Play and patch notes. (#436)
 - Each product can use its own Diablo II: Resurrected folder. PD2R and the other two need different D2RLoader versions, so they can't share one. PD2R keeps the folder it has today. (#436)
-- Settings has a tab for PD2R, 09 and Classic with that product's game location and folders. A change there never affects another product. (#436)
+- Settings opens over the page you're on, with a section for PD2R, 09 and Classic holding that product's game location and folders. A change there never affects another product. (#436)
 
 ### Changed
 
@@ -16,7 +16,7 @@ Resurrected 09 and Resurrected Classic join Project Diablo 2: Resurrected.
 - The sidebar shows each product's own mark. Point at one, or reach it with the keyboard, to see its name. (#436)
 - The app, its shortcuts, the tray and the installer have the red Project Resurrected swirl as their icon. (#436)
 - PD2R's logo has a new ember gold PROJECT line. (#436)
-- Settings is now at the top right, below the window controls. (#363)
+- Settings is now the gear at the top right, below the window controls. (#363)
 - The tray menu names the product in every item and lists each installed product. (#436)
 - Install and Update no longer show a save compatibility warning. Back up your saves folder before updating if you want a copy; the launcher still never converts or deletes your saves. Clean install still asks for consent. (#351)
 

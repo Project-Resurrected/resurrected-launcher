@@ -45,6 +45,8 @@ The launcher's own:
 | `--muted` | `#b1adac` | third text level: dates, status, unselected tabs |
 | `--accent` | `#e3353d` | attention dots |
 | `--fill` | `#353233` | progress track, badges, hovered quiet button |
+| `--raised` | `#1b1819` | cards and hovered sections in Settings |
+| `--veil` | `#0000009e` | the dimmed launcher behind Settings |
 
 - **Type**: Inter, the website's file, bundled in `src/ui/fonts` (OFL). Titles are weight 770 at −0.045em, section headings 730 at −0.036em, buttons 700. Everything is in sentence case. Text is at least 12px. Monospace (`Consolas`) is for file paths, file names and code; numbers that change use tabular figures. The extra lines in the logo lockups (PD2R's PROJECT, 09, CLASSIC) are art.
 - **Corners**: 12px for panels, dialogs, menus, toasts and sidebar tiles; 8px for controls; 6px for rows inside them; pills for badges, switches and the hero label.
@@ -54,7 +56,7 @@ The launcher's own:
 
 - Frameless with a **seamless title bar**: content runs to the top edge, and the minimise and close controls float top-right over it. There is no title-bar mark or name.
 - A fixed size, not resizable (#203): **1600×900**, or **1280×720** when the primary monitor's work area is smaller than that. Like the Riot Client, there is no maximise: no Maximise button, double-clicking the title bar does nothing and Windows maximise (Win+↑, snap to top) is off (#135). Every layout below is checked at both sizes.
-- Scrolling pages (Patch Notes, the Settings panel) start below the 32px title bar, so their scrollbar never sits under the window controls (#135).
+- Scrolling pages (Patch Notes) start below the 32px title bar, so their scrollbar never sits under the window controls (#135).
 - Closing the window keeps the launcher in the tray, and Quit lives in the tray menu (see [Tray](#tray)).
 
 ## Layout
@@ -75,8 +77,8 @@ The launcher's own:
 - Signed out: shows **Account** with a person icon and chevron; opens **Sign in** and **Settings**.
 - Waiting for the browser: shows **Signing in…** (or **Cancelling…**) with a spinner; opens **Cancel sign-in** (with "Finish in browser" or "Cancelling…", `aria-disabled` while cancelling) and **Settings**.
 - Signed in: shows the Discord display name, or a neutral **Signed in** label when native reports none or it is unusable (#375), with a person icon and chevron (never an account id). The name is plain text on one line, at most 180px wide, ending in an ellipsis when longer; opens **Settings** and **Sign out** (while signing out, shows **Signing out…** and disables Sign out).
-- A build without the account service (`unavailable`) renders a direct **Settings** button with a cog icon (no dropdown, no account label; [alpha-play-ui.md](alpha-play-ui.md), #328).
-- When a launcher self-update needs attention, the red dot appears on both the closed menu trigger and the **Settings** item inside the menu (or on the direct **Settings** button when the account service is unavailable), clearing when Settings opens.
+- A build without the account service (`unavailable`) renders a gear alone (no dropdown, no account label; [alpha-play-ui.md](alpha-play-ui.md), #328). Its accessible name is **Settings**, which also opens below it on hover and keyboard focus. The gear turns 45° on hover and further while Settings is open.
+- When a launcher self-update needs attention, the red dot appears on both the closed menu trigger and the **Settings** item inside the menu (or on the gear when the account service is unavailable), clearing when Settings opens.
 
 **Sidebar badges**: a small pill on the corner of the product's tile shows progress %, `↑` (update), `●` (running) or `!` (error, on `--button`).
 
@@ -104,19 +106,21 @@ The launcher's own:
 - **A product the cached feed offers no release of, and that isn't installed** (`ProductState.coming_soon`) shows no tabs. It gets only the Coming soon ribbon, the description and **Follow for updates on Discord ↗**, which opens the bundled project Discord directly (#135), with no install, date, signup or account. The page appears by itself once the feed offers a release.
 - **Default tab**: Overview. The first launch after an update installs opens Patch Notes once, on the new release.
 
-**Settings** (layout B, approved in [#19](https://github.com/Project-Resurrected/resurrected-launcher/issues/19)):
-- Type scale and contrast (#135): body 16px in `--text`; group titles 19px; row labels and sub-nav tabs 16px (unselected tabs in `--muted`); hints, notes and notices 15px in `--hero-copy`; the heading 30px. Each group is one `--panel`, with 16px of vertical padding per row and hairlines between rows. A `--hover` thumb slides to the selected tab.
-- Opens in the main area. A 220px sub-nav holds the tabs **PD2R · 09 · Classic · Launcher · Troubleshooting**, and opens on the product last shown. One panel shows at a time, and each row has a label, a hint and a right-hand control.
+**Settings** (concept C, a dialog after the Riot Client's; it replaced layout B of [#19](https://github.com/Project-Resurrected/resurrected-launcher/issues/19)):
+- A dialog over the page it was opened from, which stays as it was under a blurred `--veil`. It is up to 1240px × 820px, at least 48px from the window's sides and 40px from its top and bottom, so the title bar stays in reach. The ×, Esc and a press outside it close it, and focus returns to the control that opened it.
+- It is `--control`, with a 278px section list on the left and one section on the right: a title with the product's mark (the swirl for the launcher's own sections), a scrolling body and the line "Changes are saved automatically." Rows fade out at the body's edges while there is more to scroll to.
+- Type scale and contrast (#135): body 16px in `--text`; row labels and section tabs 16px (unselected tabs in `--muted`); hints, notes and notices 15px in `--hero-copy`; the section's title 22px and "Settings" 30px; a group's label is 13px capitals. Each group is one `--raised` card with hairlines between rows. A `--hover` thumb with a red bar at its edge slides to the selected tab.
+- The section list holds the tabs **PD2R · 09 · Classic**, a divider, then **Launcher · Troubleshooting**, and opens on the product last shown. One section shows at a time, and each row has a label, a hint and a right-hand control.
 - **One tab per product**. Nothing in it changes another product.
-  - **Game**: the D2R location with its store and build, and "Change…", which opens the location dialog for that product. Choosing a location moves nothing. When other products use the same folder, the row names them and says only this product moves.
+  - **Game installation**: the D2R location with its store and build, and "Change…", which opens the location dialog for that product. Choosing a location moves nothing. When other products use the same folder, the row names them and says only this product moves.
   - Browsing to a folder without `D2R.exe` shows an inline error, and a notice reports the recheck result.
   - While the game runs, the control is disabled with "Quit the game to change this"; while an operation runs, with "Wait for the update to finish" ([#272](https://github.com/Project-Resurrected/resurrected-launcher/issues/272)).
-  - **Folders**: saves, settings and filters, the product's plugins ("Loads only with PD2R"), and **Global plugins** of its D2R folder ("Loads for every product in this D2R folder"). Before the product is installed only Global plugins has a button.
+  - **PD2R folders** (09, Classic): saves, settings and filters, the product's plugins ("Loads only with PD2R"), and **Global plugins** of its D2R folder ("Loads for every product in this D2R folder"). Before the product is installed only Global plugins has a button.
   - Opening a missing plugins folder for the first time creates it. A failure shows a red toast and never asks for administrator rights.
-  - A note says the launcher doesn't list, enable or disable plugins.
-- **Launcher**: **Start with Windows** switch, off by default, which opens to the tray.
-- **Launcher → Launcher version** (#28): the version and its update status, with **Check for updates**. When an update is ready or has failed, the control becomes Restart to update or Try again (see [Launcher self-update](#launcher-self-update)).
-- **Launcher → Download launcher updates automatically** (#28): switch, on by default. Hint when on: "Updates download in the background and install when you restart or Quit." Hint when off: "You'll be told when an update is available. Nothing downloads until you choose Download."
+  - A note says where plugins are allowed: offline and in direct TCP/IP co-op.
+- **Launcher → Startup**: **Start with Windows** switch, off by default, which opens to the tray.
+- **Launcher → Updates → Launcher version** (#28): the version and its update status, with **Check for updates**. When an update is ready or has failed, the control becomes Restart to update or Try again (see [Launcher self-update](#launcher-self-update)).
+- **Launcher → Updates → Download launcher updates automatically** (#28): switch, on by default. Hint when on: "Updates download in the background and install when you restart or Quit." Hint when off: "You'll be told when an update is available. Nothing downloads until you choose Download."
 - **Troubleshooting**:
   - "Export diagnostics" on a product page opens Settings on this tab ([#272](https://github.com/Project-Resurrected/resurrected-launcher/issues/272)).
   - "Export diagnostics…" opens a review dialog: the full report text, a never-included list, the Windows user name replaced by `<you>`, and an optional launcher-log checkbox.
@@ -167,7 +171,7 @@ Variant C (toast, then a dot on Settings — moved to the top-right Account/Sett
 
 - **Download** happens in the background with no notice. Settings → Launcher shows "Downloading 1.3.0 · 38%".
 - **Automatic downloads off**: the launcher still checks for updates. When one exists, an information toast, "Launcher 1.3.0 is available", offers **Download**, **What's new** and **Later**, and Settings → Launcher shows **Download** in place of Check for updates. After Download, the flow is the same as above.
-- **Ready**: an information toast, "Launcher 1.3.0 is ready", with **Restart to update**, **What's new** and **Later**. It does not auto-dismiss. Later closes it and puts a red dot on the top-right Account/Settings menu trigger and its **Settings** item (or on the direct **Settings** button when the account service is unavailable) until the update installs or the player opens Settings (#363).
+- **Ready**: an information toast, "Launcher 1.3.0 is ready", with **Restart to update**, **What's new** and **Later**. It does not auto-dismiss. Later closes it and puts a red dot on the top-right Account/Settings menu trigger and its **Settings** item (or on the gear when the account service is unavailable) until the update installs or the player opens Settings (#363).
 - **Install** happens on Restart to update, or the next time the player quits the launcher (tray Quit or the window's Quit, #113). Both check the kept installer's signature again first. Quit installs without relaunching the launcher. Quit is refused while an operation runs, so it never installs during an install transaction. While a game runs, Quit still exits but leaves the update kept for a later Quit or Restart to update.
 - **Held restart**: while a product is running or any of its operations is in progress, Restart to update is disabled and the text says why, naming the operation: "Restarts after you quit PD2R", or "Restarts after PD2R finishes downloading" (install, update, clean install), "…finishes repairing", "…finishes uninstalling" or "…finishes setting up" (adopt). The ready toast adds what Quit does meanwhile. While a game runs, Quit closes the launcher without installing, and the update stays ready ("Quitting the launcher while PD2R runs doesn't install it; it stays ready for later"). While an operation runs, Quit itself waits, so the toast says "After that, it also installs when you Quit".
 - **Restarting**: the main area shows the mark, "Updating the launcher…" and "Back in a few seconds." When Quit installs the update instead, the second line is "The launcher closes now. Start it again whenever you like.", because Quit doesn't relaunch.
@@ -222,6 +226,7 @@ Every state keeps the hero, ribbon, title and description. The state appears in 
 Subtle only, with no video and no hero rotation: the hero changes only when the player picks a product.
 - **Timing** is the website's: hover, press and everything that leaves takes 140ms; dialogs, menus, tabs and toasts arrive in 205ms; hero art and progress take 300ms. Entering and hover use `--ease-out` (`cubic-bezier(.22, 1, .36, 1)`), leaving uses `--ease-in`. Nothing bounces.
 - Dialogs and menus fade and scale from 98%; a menu also moves 5px away from its button. A tab's panel slides in 8px from its side and stays opaque. A new action row lifts 6px.
+- Settings is solid throughout: it unfolds from the gear over `--dur-glide` while its sections and groups settle into place one after the other, and folds back in 205ms. Only the veil behind it fades. A section arrives 14px from the side its tab is on, and its mark turns upright.
 - Sidebar marks settle over `--dur-glide` (480ms), with the same easing. Choosing a product glides the edge bar to it. The swirl turns a third of a turn on hover, over 960ms, and light crosses a mark in the same time. Nothing in the layout shifts. Under reduced motion each state shows at once, with no size change, turn or light.
 - Buttons change colour on hover without moving, and dip to 98.5% while pressed.
 - Progress width transitions over 300ms. The running dot pulses on a 1.6s cycle.
@@ -241,7 +246,7 @@ Target **WCAG 2.2 AA**: 4.5:1 for text, 3:1 for large text (24px, or 18.66px bol
 **Keyboard and focus** (drafted in #20; check them in implementation):
 - Tab order: window controls (minimise, close) → account/settings menu → sidebar → tabs → main action and its row (or the Patch Notes action) → main content → news feed.
 - Arrow keys move within the sidebar list, the tab list and open menus. Enter and Space activate. The vertical Settings section list takes ← → as well as ↑ ↓ (#127).
-- Esc closes the open menu or dialog.
+- Esc closes the open menu or dialog, the topmost first.
 - Dialogs trap focus and return it to the control that opened them. Menus return focus to the control that opened them (`⋯` or the account/settings menu trigger).
 - Every focusable element shows the 2px `--focus` ring at a 3px offset, at once: it never animates. Selection is a fill, never an outline. The window controls use an **inset** ring, because an outset ring is clipped at the window's top edge.
 - Tabs use `tablist`/`tab`/`tabpanel` roles. The Overview attention dot has an accessible label ("needs attention").

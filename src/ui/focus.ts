@@ -4,23 +4,26 @@ const TABBABLE = 'a[href], button:not([disabled]), input:not([disabled]), select
 
 /** Elements inside `root` reachable with Tab, in DOM order. */
 export function tabbables(root: HTMLElement): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(TABBABLE)].filter((el) => !el.closest("[inert]") && !el.hidden);
+  return [...root.querySelectorAll<HTMLElement>(TABBABLE)].filter((el) => el.tabIndex >= 0 && !el.closest("[inert]") && !el.hidden);
 }
 
 /**
  * While mounted, keeps Tab inside `ref` and focuses its `[data-autofocus]` element (or the first
  * tabbable). On unmount, returns focus to whatever was focused before: the control that opened it.
+ * `toasts` lets Tab reach the open notifications after the last control, for a dialog that raises them and stays open.
  */
-export function useFocusTrap(ref: RefObject<HTMLElement | null>): void {
+export function useFocusTrap(ref: RefObject<HTMLElement | null>, toasts = false): void {
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const first = root.querySelector<HTMLElement>("[data-autofocus]") ?? tabbables(root)[0] ?? root;
     first.focus();
+    const notes = toasts ? document.querySelector<HTMLElement>(".toasts") : null;
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== "Tab") return;
-      const items = tabbables(root);
+      // A dialog opened from inside this one has already moved focus.
+      if (e.key !== "Tab" || e.defaultPrevented) return;
+      const items = [...tabbables(root), ...(notes ? tabbables(notes) : [])];
       if (items.length === 0) {
         e.preventDefault();
         return;
@@ -31,11 +34,13 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>): void {
       items[next].focus();
     };
     root.addEventListener("keydown", onKey);
+    notes?.addEventListener("keydown", onKey);
     return () => {
       root.removeEventListener("keydown", onKey);
+      notes?.removeEventListener("keydown", onKey);
       if (opener?.isConnected) opener.focus();
     };
-  }, [ref]);
+  }, [ref, toasts]);
 }
 
 /** `both` takes ↑ ← as previous and ↓ → as next, for a vertical list people also expect ← → on. */

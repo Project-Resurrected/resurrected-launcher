@@ -91,8 +91,7 @@
 }
 
 .account-menu-trigger:hover,
-.account-menu-trigger[aria-expanded="true"],
-.account-menu-trigger[aria-current="page"] {
+.account-menu-trigger[aria-expanded="true"] {
   background: var(--hover);
 }
 
@@ -133,6 +132,59 @@
   margin-left: 0;
 }
 
+/* The gear alone opens Settings. It turns a tooth or two under the pointer, and once more as Settings opens. */
+.settings-gear {
+  position: relative;
+  justify-content: center;
+  width: var(--header-height);
+  padding: 0;
+}
+
+.settings-gear .gear {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.7;
+  transition: transform var(--dur-glide) var(--ease-out);
+}
+
+.settings-gear:hover .gear {
+  transform: rotate(45deg);
+}
+
+.settings-gear[aria-expanded="true"] .gear {
+  transform: rotate(135deg);
+}
+
+.settings-gear .su-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+}
+
+/* Its name, as beside the sidebar's marks. It stays the button's name when unseen. */
+.gear-name {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  padding: 10px 14px;
+  line-height: 1.3;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  box-shadow: var(--pop-shadow);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-6px);
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-slow) var(--ease-out);
+}
+
+.settings-gear:not([aria-expanded="true"]):is(:hover, :focus-visible) .gear-name {
+  opacity: 1;
+  transform: none;
+}
+
 .menu.account-menu {
   top: calc(100% + 4px);
   bottom: auto;
@@ -140,10 +192,6 @@
   min-width: 200px;
   transform-origin: top right;
   --pop: -5px;
-}
-
-.menu.account-menu [role="menuitem"][aria-current="page"] {
-  background: var(--hover);
 }
 
 .account-menu-item-row {
@@ -273,10 +321,6 @@
 
 .products::before {
   transform: translateY(calc(var(--at) * (var(--tile) + var(--tile-gap))));
-}
-
-.products:not([data-at])::before {
-  opacity: 0;
 }
 
 .products li::before {
@@ -491,7 +535,8 @@
     transform: scale(0.5);
   }
 
-  .social-link:hover .social-icon {
+  .social-link:hover .social-icon,
+  .settings-gear .gear.gear {
     transform: none;
   }
 

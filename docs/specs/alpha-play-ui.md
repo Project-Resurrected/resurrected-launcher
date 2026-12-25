@@ -7,7 +7,7 @@ Issue [#328](https://github.com/Project-Resurrected/resurrected-launcher/issues/
 - A compact top-right **Account / Settings** dropdown in a header row below the window controls (never beside minimise/close; #363), the same on every product. States: **Account** (menu: **Sign in**, **Settings**); **Signing in…** (menu: **Cancel sign-in** with "Finish in browser", **Settings**), switching to **Cancelling…** (`aria-disabled` on **Cancel sign-in**) until native answers; the account's Discord display name, or **Signed in** when it has none (#375; plain text on one line, cut with an ellipsis; menu: **Settings**, **Sign out**); **Signing out…** (menu: **Settings**, disabled **Sign out**). One action at a time.
 - After every request the UI reads `get_account_status` again and shows that, never the reply it was waiting on, so a late answer cannot show a sign-in that was cancelled or signed out of. Native enforces the same (see project-account.md).
 - A cancelled, declined or timed-out sign-in shows nothing; any other failure shows one toast. No account id, token or service address is ever shown. Fixtures: `account=signed_in_named` (a display name), `account=signed_in_long` (32 characters) and `account=signed_in` (none).
-- A build without the account service (`unavailable`, every shipped build today) shows a direct **Settings** button in that header row (no account dropdown or label) and no mode choice: the page is as before.
+- A build without the account service (`unavailable`, every shipped build today) shows a gear that opens Settings in that header row (no account dropdown or label) and no mode choice: the page is as before.
 
 ## Play mode
 

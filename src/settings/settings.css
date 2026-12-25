@@ -1,118 +1,304 @@
-/* Settings and troubleshooting (spec: Settings, layout B): a sub-nav and one panel per group. */
+/* Settings (spec: Settings, concept C): a large dialog over the dimmed page. It stops short of the title bar, so the
+   window can still be moved, minimised and closed. */
 
-.settings-page {
+.settings-layer {
   position: absolute;
   inset: 0;
+  z-index: 4; /* over the sidebar and header, under the title bar (5), dialogs (6) and toasts (7) */
   display: grid;
-  grid-template-columns: 220px 1fr;
+  place-items: center;
+}
+
+/* The veil fades on its own: a fade on the layer would show the page through the dialog. */
+.settings-layer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--veil);
+  backdrop-filter: blur(5px);
+  animation: fade var(--dur-slow) var(--ease-out);
+}
+
+.settings {
+  position: relative;
+  width: min(1240px, 100% - 96px);
+  height: min(820px, 100% - 80px);
+  display: grid;
+  grid-template: 1fr 48px / 278px 1fr;
+  background: var(--control);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  box-shadow: var(--pop-shadow);
   /* Readable at a glance (issue 135): body text in --text, hints in --hero-copy. */
   color: var(--text);
   font-size: 16px;
   line-height: 1.6;
+  transform-origin: calc(100% - 60px) 0; /* the gear */
+  animation: settings-in var(--dur-glide) var(--ease-out);
 }
 
-.subnav {
-  display: flex;
-  flex-direction: column;
-  padding-top: 48px;
+/* Solid from its first frame: it unfolds from the gear and folds back into it. The clip ends outside the dialog, clear
+   of its shadow. */
+@keyframes settings-in {
+  from {
+    clip-path: inset(0 0 100% 72% round var(--r-panel));
+    transform: translateY(-14px) scale(0.97);
+  }
+
+  to {
+    clip-path: inset(-80px round var(--r-panel));
+  }
+}
+
+@keyframes settings-out {
+  from {
+    clip-path: inset(0 round var(--r-panel));
+  }
+
+  to {
+    clip-path: inset(0 0 100% 72% round var(--r-panel));
+    transform: translateY(-14px) scale(0.97);
+  }
+}
+
+/* ---- Sections ---- */
+
+.snav {
+  grid-row: 1 / -1;
+  position: relative;
+  padding: 28px 19px 0 40px;
+}
+
+/* From the first row's top to the footer's line. */
+.snav::after {
+  content: "";
+  position: absolute;
+  inset: 106px 0 48px auto;
   border-right: 1px solid var(--line);
 }
 
-.subnav h1 {
-  padding: 0 28px 20px;
+.snav h2 {
+  height: 40px;
+  margin-bottom: 38px;
   font-size: 30px;
   font-weight: 770;
   letter-spacing: -0.045em;
-  line-height: 1.2;
-  color: var(--text);
+  line-height: 40px;
 }
 
 /* Every tab is the same height, so the thumb slides to the selected one by its place (--at). */
-.subnav [role="tablist"] {
-  --tab: 44px;
-  --gap: 4px;
+.snav [role="tablist"] {
+  --tab: 48px;
+  --gap: 5px;
+  --rule: 27px; /* the divider between the products and the launcher's own sections */
   --at: 0;
+  --past: 0;
   position: relative;
+  isolation: isolate; /* hover fill, then thumb, then labels */
   display: grid;
-  grid-auto-rows: var(--tab);
+  grid-template-rows: repeat(3, var(--tab)) calc(var(--tab) + var(--rule)) var(--tab);
   gap: var(--gap);
-  margin: 0 12px;
 }
 
-.subnav [role="tablist"]::before {
+.snav [role="tablist"]::before,
+.snav [role="tablist"]::after {
   content: "";
   position: absolute;
   inset: 0 0 auto;
   height: var(--tab);
   background: var(--hover);
   border-radius: var(--r-control);
-  transform: translateY(calc(var(--at) * (var(--tab) + var(--gap))));
-  transition: transform var(--dur-base) var(--ease-out);
+  transform: translateY(calc(var(--at) * (var(--tab) + var(--gap)) + var(--past) * var(--rule)));
+  transition: transform var(--dur-glide) var(--ease-out);
 }
 
-.subnav [role="tablist"]:has(> :nth-child(2)[aria-selected="true"]) {
+/* The bar at the thumb's edge, as beside the sidebar's current product. */
+.snav [role="tablist"]::after {
+  inset: 10px auto auto 0;
+  width: 3px;
+  height: calc(var(--tab) - 20px);
+  background: var(--accent);
+  border-radius: 0 3px 3px 0;
+}
+
+.snav [role="tablist"]:has(> :nth-child(2)[aria-selected="true"]) {
   --at: 1;
 }
 
-.subnav [role="tablist"]:has(> :nth-child(3)[aria-selected="true"]) {
+.snav [role="tablist"]:has(> :nth-child(3)[aria-selected="true"]) {
   --at: 2;
 }
 
-.subnav [role="tablist"]:has(> :nth-child(4)[aria-selected="true"]) {
+.snav [role="tablist"]:has(> :nth-child(4)[aria-selected="true"]) {
   --at: 3;
+  --past: 1;
 }
 
-.subnav [role="tablist"]:has(> :nth-child(5)[aria-selected="true"]) {
+.snav [role="tablist"]:has(> :nth-child(5)[aria-selected="true"]) {
   --at: 4;
+  --past: 1;
 }
 
-.subnav [role="tab"] {
+.snav [role="tab"] {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 0 16px;
-  text-align: left;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 650;
   color: var(--muted);
   border-radius: var(--r-control);
   transition: color var(--dur-fast) var(--ease-out);
 }
 
-.subnav [role="tab"]:hover,
-.subnav [role="tab"][aria-selected="true"] {
+.snav [role="tab"]:hover,
+.snav [role="tab"][aria-selected="true"] {
   color: var(--text);
 }
 
-/* Starts below the title bar, so its scrollbar stays clear of the window controls (issue 135). The
-   first row lines up with the "Settings" heading (48px from the top). */
+/* Hover fills the row from its centre, a shade under the thumb. */
+.snav [role="tab"]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: var(--raised);
+  border-radius: inherit;
+  opacity: 0;
+  transform: scale(0.94);
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-glide) var(--ease-out);
+}
+
+.snav [role="tab"]:not([aria-selected="true"]):hover::before {
+  opacity: 1;
+  transform: none;
+}
+
+.snav [role="tab"] img {
+  width: 30px;
+  height: 30px;
+  margin: 0 -2px 0 -6px;
+  opacity: 0.72;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-glide) var(--ease-out);
+}
+
+.snav [role="tab"]:hover img,
+.snav [role="tab"][aria-selected="true"] img {
+  opacity: 1;
+}
+
+.snav [role="tab"]:hover img {
+  transform: scale(1.08);
+}
+
+.snav [role="tab"]:nth-child(4) {
+  align-self: end;
+  height: var(--tab);
+}
+
+.snav [role="tab"]:nth-child(4)::after {
+  content: "";
+  position: absolute;
+  inset: calc((var(--rule) + var(--gap)) / -2) 0 auto;
+  border-top: 1px solid var(--line);
+}
+
+/* ---- One section ---- */
+
 .spanel {
+  position: relative;
+  min-width: 0;
   min-height: 0;
-  margin-top: var(--titlebar-height);
+  display: grid;
+  grid-template-rows: 90px 1fr;
+  padding-left: 27px;
+  timeline-scope: --settings;
+}
+
+.spanel h3 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 40px;
+  margin: 28px 96px 0 0; /* clear of the close button */
+  font-size: 22px;
+  font-weight: 730;
+  letter-spacing: -0.036em;
+  white-space: nowrap;
+}
+
+.spanel h3 img {
+  width: 44px;
+  height: 44px;
+  margin: 0 -4px 0 -8px;
+}
+
+/* The swirl fills its frame; the products' marks have room around them. */
+.spanel h3 .swirl {
+  width: 34px;
+  height: 34px;
+  margin: 0 0 0 -1px;
+}
+
+.sscroll {
+  min-height: 0;
+  margin-right: 10px;
+  padding: 16px 20px 24px 0; /* the top keeps a section that arrives from above in view */
   overflow-y: auto;
-  padding: calc(48px - var(--titlebar-height)) 48px 40px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
   scrollbar-color: var(--fill) transparent;
+  scroll-timeline: --settings;
 }
 
-.spanel > * {
-  max-width: 720px; /* clear of the Settings button at 1280 wide */
+/* Rows meet the edges softly while there is more to scroll to. */
+.spanel::before,
+.spanel::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 90px 30px auto 0;
+  height: 28px;
+  background: linear-gradient(var(--control), transparent);
+  opacity: 0;
+  pointer-events: none;
+  animation: fade-out linear reverse both;
+  animation-timeline: --settings;
+  animation-range: 0 28px;
 }
 
-/* One panel per group: its title, then a row per setting between hairlines. */
+.spanel::after {
+  inset: auto 30px 0 0;
+  transform: scaleY(-1);
+  animation-direction: normal;
+  animation-range: calc(100% - 28px) 100%;
+}
+
+/* A group: a small label, then a card with a row per setting between hairlines. */
 .ssec {
   display: grid;
-  margin-bottom: 16px;
-  padding: 20px 24px 6px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--r-panel);
+  gap: 10px;
+  margin-bottom: 24px;
 }
 
 .slabel {
-  padding-bottom: 14px;
-  font-size: 19px;
-  font-weight: 730;
-  letter-spacing: -0.025em;
-  line-height: 1.3;
-  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.scard {
+  padding: 0 18px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
 }
 
 .srow {
@@ -120,7 +306,10 @@
   grid-template-columns: 1fr auto;
   gap: 24px;
   align-items: center;
-  padding: 16px 0;
+  padding: 13px 0;
+}
+
+.srow + .srow {
   border-top: 1px solid var(--line);
 }
 
@@ -129,15 +318,15 @@
   font-size: 16px;
   font-weight: 650;
   line-height: 1.4;
-  color: var(--text);
 }
 
-.settings-page .hint {
+.settings .hint {
   display: block;
-  margin-top: 2px;
+  max-width: 640px;
   font-size: 15px;
   color: var(--hero-copy);
   line-height: 1.5;
+  text-wrap: pretty;
 }
 
 .ctl {
@@ -148,48 +337,162 @@
   text-align: right;
 }
 
-.settings-page code,
+.fine {
+  margin-top: -8px;
+  font-size: 15px;
+  color: var(--hero-copy);
+  text-wrap: balance;
+}
+
+.sfoot {
+  display: flex;
+  align-items: center;
+  padding: 0 27px;
+  font-size: 14px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+}
+
+.sclose {
+  position: absolute;
+  top: 28px;
+  right: 40px;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  border-radius: var(--r-control);
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+
+.sclose:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.sclose svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: transform var(--dur-glide) var(--ease-out);
+}
+
+.sclose:hover svg {
+  transform: rotate(90deg);
+}
+
+/* ---- Motion ----
+   Opening: the dialog grows from the gear while the sections and the groups settle into place, one after the other.
+   Switching: the new section arrives from the side its tab is on. Everything on the dialog moves without fading, so no
+   row is ever see-through. */
+
+.snav [role="tab"] {
+  animation: nav-in var(--dur-glide) var(--ease-out) backwards;
+}
+
+.spanel > h3,
+.sscroll > :not(.backdrop) {
+  --shift: 22px;
+  animation: arrive var(--dur-glide) var(--ease-out) backwards;
+}
+
+.spanel[data-from="above"] :is(h3, .sscroll > *) {
+  --shift: -14px;
+}
+
+.spanel[data-from="below"] :is(h3, .sscroll > *) {
+  --shift: 14px;
+}
+
+.spanel h3 img {
+  animation: mark-in calc(2 * var(--dur-glide)) var(--ease-out);
+}
+
+.snav [role="tab"]:nth-child(2),
+.sscroll > :nth-child(1) {
+  animation-delay: calc(var(--dur-fast) / 5);
+}
+
+.snav [role="tab"]:nth-child(3),
+.sscroll > :nth-child(2) {
+  animation-delay: calc(2 * var(--dur-fast) / 5);
+}
+
+.snav [role="tab"]:nth-child(4),
+.sscroll > :nth-child(3) {
+  animation-delay: calc(3 * var(--dur-fast) / 5);
+}
+
+.snav [role="tab"]:nth-child(5) {
+  animation-delay: calc(4 * var(--dur-fast) / 5);
+}
+
+@keyframes nav-in {
+  from {
+    transform: translateX(-14px);
+  }
+}
+
+@keyframes arrive {
+  from {
+    transform: translateY(var(--shift));
+  }
+}
+
+@keyframes mark-in {
+  from {
+    transform: scale(0.7) rotate(-14deg);
+  }
+}
+
+.ghost-out.settings-layer {
+  animation: none !important;
+}
+
+/* Its end removes the copy (useExitGhost). */
+.ghost-out.settings-layer::before {
+  animation: fade-out var(--dur-base) var(--ease-in) forwards;
+}
+
+.ghost-out .settings {
+  animation: settings-out var(--dur-base) var(--ease-in) forwards !important;
+}
+
+/* ---- Details ---- */
+
+.settings code,
 .dialog .report {
   font-family: Consolas, monospace;
   border-radius: var(--r-control);
   font-size: 13px;
 }
 
-.settings-page .path {
+.settings .path {
   word-break: break-all;
 }
 
-.settings-page .notice {
+.settings .notice {
   max-width: none;
-  margin: 12px 0 0;
+  margin: 0 0 16px;
   font-size: 15px;
+  background: var(--control);
 }
 
 /* Shared controls, one step up inside Settings (issue 135). */
-.settings-page .btn.small {
+.settings .btn.small {
   min-height: 40px;
   font-size: 14px;
 }
 
-.settings-page .why,
-.settings-page .inline-error {
+.settings .why,
+.settings .inline-error {
   font-size: 15px;
-}
-
-.fine {
-  font-size: 15px;
-  color: var(--hero-copy);
-  text-wrap: balance;
-}
-
-/* Under the panels, on their text's left edge; inside one, a last row. */
-.spanel > .fine {
-  padding: 0 24px;
-}
-
-.ssec > .fine {
-  padding: 16px 0;
-  border-top: 1px solid var(--line);
 }
 
 .dialog .report {

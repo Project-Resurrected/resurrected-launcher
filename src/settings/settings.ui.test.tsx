@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApiContext } from "../api/context";
 import { createFixtureApi, sceneByKey, type FixtureApi } from "../api/fixtures";
@@ -25,12 +26,15 @@ async function openSettings(key: string, prepare?: (api: FixtureApi) => void, re
   await user.click(await screen.findByRole("button", { name: "Account" }));
   await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
   // Product state has loaded once the location row shows a store or the "not found" hint.
-  await screen.findByText(ready);
+  await within(settings()).findByText(ready);
   return { api, user };
 }
 
 const tab = (name: string) => screen.getByRole("tab", { name });
-const panel = () => screen.getByRole("tabpanel");
+const settings = () => screen.getByRole("dialog", { name: "Settings" });
+const panel = () => within(settings()).getByRole("tabpanel");
+/** A dialog Settings opened: never Settings itself. */
+const NESTED = { name: /^(?!Settings$)/ };
 const names = (a: FixtureApi) => a.calls.map((c) => c.name);
 const reject = (code: LauncherError["code"]) => () => Promise.reject({ code, message: code } satisfies LauncherError);
 
@@ -44,11 +48,11 @@ afterEach(() => {
 describe("settings sub-nav", () => {
   it("lists a section per product and the shared ones, and shows one panel at a time", async () => {
     const { user } = await openSettings("ready");
-    expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeTruthy();
+    expect(within(settings()).getByRole("heading", { name: "Settings", level: 2 })).toBeTruthy();
     const tabs = within(screen.getByRole("tablist", { name: "Settings sections" })).getAllByRole("tab");
     expect(tabs.map((t) => t.textContent)).toEqual(["PD2R", "09", "Classic", "Launcher", "Troubleshooting"]);
     expect(tab("PD2R").getAttribute("aria-selected")).toBe("true");
-    expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+    expect(within(settings()).getAllByRole("tabpanel")).toHaveLength(1);
     expect(panel().getAttribute("aria-labelledby")).toBe(tab("PD2R").id);
     // Every aria-controls points at a rendered panel.
     for (const t of tabs) {
@@ -59,7 +63,7 @@ describe("settings sub-nav", () => {
     expect(tab("Launcher").hasAttribute("aria-controls")).toBe(false);
 
     await user.click(tab("Troubleshooting"));
-    expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+    expect(within(settings()).getAllByRole("tabpanel")).toHaveLength(1);
     expect(within(panel()).getByRole("button", { name: "Export diagnostics…" })).toBeTruthy();
     expect(within(panel()).queryByText("Diablo II: Resurrected location")).toBeNull();
   });
@@ -110,6 +114,72 @@ describe("settings sub-nav", () => {
   });
 });
 
+describe("the Settings dialog", () => {
+  it("opens on its selected tab over the page, and Esc, the close button and the backdrop each close it", async () => {
+    const { user } = await openSettings("ready");
+    const page = screen.getByRole("main", { name: "Project Diablo 2: Resurrected" });
+    expect(document.activeElement).toBe(tab("PD2R"));
+    const close = [
+      () => user.keyboard("{Escape}"),
+      () => user.click(screen.getByRole("button", { name: "Close Settings" })),
+      () => user.click(document.querySelector(".settings-layer")!),
+    ];
+    for (const [i, act] of close.entries()) {
+      await act();
+      expect(screen.queryByRole("dialog"), `way ${i}`).toBeNull();
+      // The page underneath was never replaced, and focus is back on what opened Settings.
+      expect(screen.getByRole("main")).toBe(page);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Account" }));
+      await user.click(screen.getByRole("button", { name: "Account" }));
+      await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
+    }
+  });
+
+  it("a click inside doesn't close it", async () => {
+    const { user } = await openSettings("ready");
+    await user.click(within(panel()).getByRole("heading", { name: "Project Diablo 2: Resurrected" }));
+    expect(settings()).toBeTruthy();
+  });
+
+  it("keeps Tab inside, and Esc in a dialog it opened closes only that one", async () => {
+    const { user } = await openSettings("ready");
+    for (let i = 0; i < 10; i++) {
+      await user.tab();
+      expect(settings().contains(document.activeElement)).toBe(true);
+    }
+    await user.click(within(panel()).getByRole("button", { name: "Change…" }));
+    await screen.findByRole("dialog", NESTED);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", NESTED)).toBeNull();
+    expect(settings()).toBeTruthy();
+  });
+
+  it("a new section arrives from the side its tab is on", async () => {
+    const { user } = await openSettings("ready");
+    expect(panel().dataset.from).toBeUndefined();
+    await user.click(tab("Launcher"));
+    expect(panel().dataset.from).toBe("below");
+    await user.click(tab("09"));
+    expect(panel().dataset.from).toBe("above");
+  });
+
+  // The owner's rule: no view is ever see-through in motion.
+  it("the dialog and its sections move without fading", () => {
+    const css = readFileSync("src/settings/settings.css", "utf8").replaceAll("\r\n", "\n");
+    const rule = (selector: string) => css.split(`\n${selector} {`)[1].split("\n}")[0];
+    // A fade on the layer would fade the dialog in it, so the veil is a pseudo-element.
+    expect(rule(".settings-layer")).not.toMatch(/animation|opacity/);
+    expect(rule(".ghost-out.settings-layer")).toContain("animation: none !important");
+    expect(rule(".settings")).toContain("animation: settings-in ");
+    expect(rule(".ghost-out .settings")).toContain("animation: settings-out ");
+    for (const name of ["settings-in", "settings-out", "nav-in", "arrive", "mark-in"]) {
+      const body = new RegExp(`@keyframes ${name} \\{([\\s\\S]*?)\\n\\}`).exec(css)?.[1];
+      expect(body, name).toContain("transform");
+      expect(body, name).not.toContain("opacity");
+    }
+  });
+});
+
 describe("Product game section", () => {
   it("shows the D2R location with its store and build", async () => {
     await openSettings("ready");
@@ -124,7 +194,7 @@ describe("Product game section", () => {
     const dialog = await screen.findByRole("dialog", { name: "Choose PD2R's D2R installation" });
     await user.click(await within(dialog).findByRole("radio", { name: /D:\\Games/ }));
     await user.click(within(dialog).getByRole("button", { name: "Use this installation" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", NESTED)).toBeNull());
     expect(api.calls.find((c) => c.name === "selectGameLocation")?.args).toEqual(["pd2r", 1]);
     const notice = await screen.findByText(/Nothing was moved, copied or deleted/);
     expect(notice.textContent).toContain("D:\\Games\\Diablo II Resurrected");
@@ -140,7 +210,7 @@ describe("Product game section", () => {
     await user.click(screen.getByRole("button", { name: "Choose…" }));
     const dialog = await screen.findByRole("dialog", { name: "Choose PD2R's D2R installation" });
     await user.click(within(dialog).getByRole("button", { name: "Browse for another folder…" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", NESTED)).toBeNull());
   }
 
   it("Browse… for D2R shows the chosen folder in the location row, not only in the notice (issue 123)", async () => {
@@ -163,7 +233,7 @@ describe("Product game section", () => {
     });
     await browse(user);
     await waitFor(() => expect(within(panel()).queryByText(/wasn't found on this PC/)).toBeNull());
-    await user.click(screen.getByRole("button", { name: "Project Diablo 2: Resurrected" }));
+    await user.keyboard("{Escape}");
     expect(screen.getByRole("main", { name: "Project Diablo 2: Resurrected" })).toBeTruthy();
     await waitFor(() => expect(screen.queryByText(/wasn't found on this PC/)).toBeNull());
   });
@@ -173,10 +243,10 @@ describe("Product game section", () => {
       a.chooseGameLocation = reject("d2r_not_found");
     });
     await user.click(screen.getByRole("button", { name: "Change…" }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("dialog", NESTED);
     await user.click(within(dialog).getByRole("button", { name: "Browse for another folder…" }));
     expect((await within(dialog).findByRole("alert")).textContent).toMatch(/doesn't contain D2R\.exe/);
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("dialog", NESTED)).toBeTruthy();
   });
 
   it("is disabled while the game runs, with the reason next to it", async () => {
@@ -191,9 +261,9 @@ describe("Product game section", () => {
     await openSettings("ready", (a) => {
       a.getProductState = reject("internal");
     }, /couldn't be read/);
-    const change = screen.getByRole("button", { name: /Change…|Choose…/ }) as HTMLButtonElement;
+    const change = within(panel()).getByRole("button", { name: /Change…|Choose…/ }) as HTMLButtonElement;
     expect(change.disabled).toBe(true);
-    const why = screen.getByText(/Couldn't read the launcher's state/);
+    const why = within(panel()).getByText(/Couldn't read the launcher's state/);
     expect(change.getAttribute("aria-describedby")).toBe(why.id);
   });
 
@@ -245,7 +315,7 @@ describe("Product folders section", () => {
       ["pd2r", "product_plugins"],
       ["pd2r", "global_plugins"],
     ]);
-    expect(within(panel()).getByText(/doesn't list, enable or disable plugins/)).toBeTruthy();
+    expect(within(panel()).getByText(/Plugins are allowed offline and in direct TCP\/IP co-op only/)).toBeTruthy();
   });
 
   it("says a plugins folder was created on its first open only", async () => {
@@ -298,7 +368,7 @@ describe("product isolation", () => {
     const radios = await within(dialog).findAllByRole("radio");
     await user.click(radios.find((r) => r.getAttribute("aria-checked") !== "true" && !(r as HTMLInputElement).checked)!);
     await user.click(within(dialog).getByRole("button", { name: "Use this installation" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", NESTED)).toBeNull());
     await user.click(within(within(panel()).getByRole("region", { name: "09 folders" })).getAllByRole("button")[0]);
     for (const name of ["detectGameLocations", "selectGameLocation", "openFolder"]) {
       const calls = api.calls.filter((c) => c.name === name);
@@ -319,7 +389,7 @@ describe("product isolation", () => {
     for (const name of ["PD2R", "09", "Classic"]) {
       await user.click(tab(name));
       expect(within(panel()).queryByRole("switch")).toBeNull();
-      expect(within(panel()).getByRole("region", { name: `${name} game` })).toBeTruthy();
+      expect(within(panel()).getByRole("region", { name: "Game installation" })).toBeTruthy();
     }
   });
 });
@@ -353,10 +423,17 @@ describe("Troubleshooting", () => {
     expect(api.calls.filter((c) => c.name === "previewDiagnostics").map((c) => c.args)).toEqual([[false], [true]]);
 
     await user.click(within(dialog).getByRole("button", { name: "Save as file…" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", NESTED)).toBeNull());
     expect(api.calls.find((c) => c.name === "saveDiagnostics")?.args).toEqual([true]);
     expect(screen.getByText(/Diagnostics saved\. Nothing was sent/)).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Show in folder" }));
+    // Settings stays open, and Tab goes on from its last control to the notification, then round again.
+    const show = screen.getByRole("button", { name: "Show in folder" });
+    screen.getByRole("button", { name: "Close Settings" }).focus();
+    await user.tab();
+    expect(document.activeElement).toBe(show);
+    for (let i = 0; i < 12 && document.activeElement !== tab("Troubleshooting"); i++) await user.tab();
+    expect(document.activeElement).toBe(tab("Troubleshooting"));
+    await user.click(show);
     expect(names(api)).toContain("showDiagnosticsInFolder");
   });
 
@@ -365,14 +442,14 @@ describe("Troubleshooting", () => {
     await user.click(tab("Troubleshooting"));
     const exportButton = within(panel()).getByRole("button", { name: "Export diagnostics…" });
     await user.click(exportButton);
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("dialog", NESTED);
     await waitFor(() => expect((within(dialog).getByRole("button", { name: "Save as file…" }) as HTMLButtonElement).disabled).toBe(false));
     for (let i = 0; i < 8; i++) {
       await user.tab();
       expect(dialog.contains(document.activeElement)).toBe(true);
     }
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("dialog", NESTED)).toBeNull();
     expect(document.activeElement).toBe(exportButton);
   });
 
@@ -386,7 +463,7 @@ describe("Troubleshooting", () => {
     });
     await user.click(tab("Troubleshooting"));
     await user.click(within(panel()).getByRole("button", { name: "Export diagnostics…" }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("dialog", NESTED);
     const save = within(dialog).getByRole("button", { name: "Save as file…" }) as HTMLButtonElement;
     const log = within(dialog).getByRole("checkbox", { name: "Include the launcher log" }) as HTMLInputElement;
     await waitFor(() => expect(save.disabled).toBe(false));
@@ -406,12 +483,12 @@ describe("Troubleshooting", () => {
     });
     await user.click(tab("Troubleshooting"));
     await user.click(within(panel()).getByRole("button", { name: "Export diagnostics…" }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("dialog", NESTED);
     const save = within(dialog).getByRole("button", { name: "Save as file…" }) as HTMLButtonElement;
     await waitFor(() => expect(save.disabled).toBe(false));
     await user.click(save);
     await waitFor(() => expect(save.disabled).toBe(false));
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("dialog", NESTED)).toBeTruthy();
     expect(names(api)).not.toContain("showDiagnosticsInFolder");
   });
 });

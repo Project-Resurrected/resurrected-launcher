@@ -4,7 +4,7 @@ import type { Product } from "../products";
 import { motionAllowed } from "../ui/motion";
 
 /** The art on screen now. A product switch renders the new HeroArt while the old one is still mounted
- *  (cleared on unmount, so coming back from Settings finds nothing and just appears). */
+ *  (cleared on unmount, so a page that mounts again finds nothing and just appears). */
 let shown: { src: string; position: string; size: string } | null = null;
 
 function paint(el: HTMLDivElement | null, a: { src: string; position: string; size?: string }) {

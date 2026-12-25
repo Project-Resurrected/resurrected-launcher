@@ -38,7 +38,7 @@ async function openLauncherSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: /^Account/ }));
   await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
   await user.click(screen.getByRole("tab", { name: "Launcher" }));
-  return screen.getByRole("tabpanel");
+  return within(screen.getByRole("dialog", { name: "Settings" })).getByRole("tabpanel");
 }
 
 /**
@@ -176,7 +176,7 @@ describe("toasts", () => {
     await user.click(menuSettings);
     expect(screen.queryByRole("img", { name: "launcher update" })).toBeNull();
     // Leaving Settings doesn't bring it back.
-    await user.click(screen.getByRole("button", { name: /Project Diablo 2/ }));
+    await user.keyboard("{Escape}");
     expect(screen.queryByRole("img", { name: "launcher update" })).toBeNull();
   });
 

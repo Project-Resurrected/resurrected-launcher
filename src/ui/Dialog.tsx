@@ -21,7 +21,15 @@ export function Dialog({ title, tone = "info", onClose, children, actions }: Dia
   const backdrop = useRef<HTMLDivElement>(null);
   useExitGhost(backdrop);
   return (
-    <div ref={backdrop} className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
+    <div
+      ref={backdrop}
+      className="backdrop"
+      onMouseDown={(e) => {
+        if (e.target !== e.currentTarget || !onClose) return;
+        e.preventDefault(); // or the press takes focus from the control that closing returns it to
+        onClose();
+      }}
+    >
       <div
         ref={ref}
         className={`dialog ${tone}`}

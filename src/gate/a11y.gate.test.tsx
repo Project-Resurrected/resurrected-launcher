@@ -35,6 +35,8 @@ async function openSettings(user: ReturnType<typeof mount>["user"]) {
   }
 }
 
+const settingsPanel = () => within(screen.getByRole("dialog", { name: "Settings" })).getByRole("tabpanel");
+
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
@@ -99,8 +101,7 @@ describe("axe-core: every Settings panel", () => {
     await screen.findByRole("tablist");
     await openSettings(user);
     await user.click(screen.getByRole("tab", { name: panel }));
-    expect(screen.getByRole("tabpanel")).toBeTruthy();
-    await screen.findByText(/Diablo II: Resurrected location|Start with Windows|Export diagnostics…/);
+    await within(settingsPanel()).findByText(/Diablo II: Resurrected location|Start with Windows|Export diagnostics…/);
     expect(await violations()).toEqual([]);
   });
 
@@ -110,7 +111,7 @@ describe("axe-core: every Settings panel", () => {
     await openSettings(user);
     await user.click(screen.getByRole("tab", { name: "Troubleshooting" }));
     await user.click(screen.getByRole("button", { name: /Export diagnostics/ }));
-    await screen.findByRole("dialog");
+    await screen.findByRole("dialog", { name: /Review diagnostics/ });
     await screen.findByText(/Launcher diagnostics \(fixture\)/);
     expect(await violations()).toEqual([]);
   });
@@ -158,7 +159,7 @@ describe("axe-core: every self-update phase (flag on)", () => {
       await screen.findByRole("tablist");
       await openSettings(user);
       await user.click(screen.getByRole("tab", { name: "Launcher" }));
-      await within(screen.getByRole("tabpanel")).findByText("Launcher version");
+      await within(settingsPanel()).findByText("Launcher version");
       expect(await violations()).toEqual([]);
     },
   );
@@ -217,9 +218,9 @@ describe("keyboard", () => {
     await user.click(screen.getByRole("tab", { name: "Troubleshooting" }));
     const opener = screen.getByRole("button", { name: /Export diagnostics/ });
     await user.click(opener);
-    await screen.findByRole("dialog");
+    await screen.findByRole("dialog", { name: /Review diagnostics/ });
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Review diagnostics/ })).toBeNull());
     expect(document.activeElement).toBe(opener);
   });
 });

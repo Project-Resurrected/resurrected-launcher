@@ -68,7 +68,7 @@ describe("shell", () => {
     expect(await within(header as HTMLElement).findByRole("button", { name: "Account" })).toBeTruthy();
   });
 
-  it("marks the current product in the sidebar, and none in Settings", async () => {
+  it("marks the current product in the sidebar, behind Settings too", async () => {
     const { user } = mount("ready");
     await loaded();
     const at = () => screen.getByRole("list", { name: "Products" }).dataset.at;
@@ -77,7 +77,7 @@ describe("shell", () => {
     expect(at()).toBe("classic");
     await user.click(screen.getByRole("button", { name: "Account" }));
     await user.click(screen.getByRole("menuitem", { name: "Settings" }));
-    expect(at()).toBeUndefined();
+    expect(at()).toBe("classic");
   });
 
   it("the sidebar styles cover every product: colour, light and the edge bar's place", () => {
@@ -233,11 +233,13 @@ describe("top-right account menu (#363)", () => {
     await waitFor(() => expect(names(api)).toContain("playProduct"));
   });
 
-  it("when account is unavailable: direct Settings button stays reachable with no account label", async () => {
+  it("when account is unavailable: a gear opens Settings, with no account label", async () => {
     const { api, user } = mount("ready", undefined, 60_000, { account: "unavailable" });
     await loaded();
     const settings = await screen.findByRole("button", { name: "Settings" });
-    expect(settings.getAttribute("aria-haspopup")).toBeNull();
+    expect(settings.getAttribute("aria-haspopup")).toBe("dialog");
+    // The gear is all it shows; its name is a label beside it on hover and focus.
+    expect(settings.querySelector(".gear-name")!.textContent).toBe("Settings");
     expect(screen.queryByRole("button", { name: "Account" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Play" }));
     await waitFor(() => expect(names(api)).toContain("playProduct"));

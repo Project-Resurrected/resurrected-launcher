@@ -768,7 +768,7 @@ describe("Alpha League setup progress and outcomes (#365)", () => {
     // Leaving PD2R for Settings and returning keeps progress visible and Play locked.
     await user.click(await screen.findByRole("button", { name: "Signed in" }));
     await user.click(screen.getByRole("menuitem", { name: "Settings" }));
-    await user.click(screen.getByRole("button", { name: /^Project Diablo 2: Resurrected/ }));
+    await user.keyboard("{Escape}");
     expect(await screen.findByRole("progressbar", { name: "Preparing Alpha League MPQ" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Play" })).toBeNull();
 
@@ -1035,7 +1035,7 @@ describe("Alpha League direct Update (#367)", () => {
 
     await user.click(await screen.findByRole("button", { name: "Signed in" }));
     await user.click(screen.getByRole("menuitem", { name: "Settings" }));
-    await user.click(screen.getByRole("button", { name: /^Project Diablo 2: Resurrected/ }));
+    await user.keyboard("{Escape}");
     expect(await screen.findByRole("progressbar", { name: "Preparing Alpha League MPQ" })).toBeTruthy();
 
     emit("verifying", null, [32_558, 32_558]);

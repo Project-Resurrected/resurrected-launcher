@@ -7,6 +7,7 @@ import type { Product } from "../products";
 import { Notice } from "../ui/Notice";
 import { BusyButton, usePending } from "../ui/pending";
 import { Switch } from "../ui/Switch";
+import { useSelfUpdate } from "../selfupdate/SelfUpdate";
 import { SelfUpdateRows } from "../selfupdate/SettingsRows";
 import { useToast } from "../ui/Toast";
 import {
@@ -73,7 +74,7 @@ function GameSection({ product, state, stateFailed = false, sharedWith, refresh 
   };
 
   return (
-    <Section title={`${product.short} game`}>
+    <Section title="Game installation">
       <Row
         label="Diablo II: Resurrected location"
         hint={
@@ -170,7 +171,7 @@ function FoldersSection({ product, state }: ProductPanelProps) {
             </Row>
             <Row
               label={`${product.short} plugins`}
-              hint={`Loads only with ${product.short}. The plugins it came with are part of the mod: leave them in place.`}
+              hint={`Loads only with ${product.short}. Keep the plugins it came with.`}
             >
               {openButton("product_plugins", "Open plugins folder")}
             </Row>
@@ -186,8 +187,7 @@ function FoldersSection({ product, state }: ProductPanelProps) {
       </Section>
       <p className="fine">
         {!state.installed && `${product.short} isn't installed, so it has no folders of its own yet. `}
-        The launcher doesn't list, enable or disable plugins. Plugins are allowed offline and in direct TCP/IP co-op
-        only.
+        Plugins are allowed offline and in direct TCP/IP co-op only.
       </p>
     </>
   );
@@ -203,6 +203,7 @@ export function LauncherPanel() {
   const api = useApi();
   const toast = useToast();
   const [startup, setStartup] = useState<boolean | null>(null);
+  const updates = useSelfUpdate() !== null;
 
   useEffect(() => {
     let live = true;
@@ -227,15 +228,19 @@ export function LauncherPanel() {
 
   return (
     <>
-      <Section title="Launcher">
+      <Section title="Startup">
         <Row
           label="Start with Windows"
           hint="Opens in the tray when you sign in to Windows, with no window. Closing the window always keeps the launcher in the tray; use Quit in the tray menu to exit."
         >
           <Switch label="Start with Windows" checked={startup ?? false} onChange={(on) => void change(on)} />
         </Row>
-        <SelfUpdateRows />
       </Section>
+      {updates && (
+        <Section title="Updates">
+          <SelfUpdateRows />
+        </Section>
+      )}
     </>
   );
 }
@@ -274,40 +279,42 @@ export function TroubleshootingPanel() {
   };
 
   return (
-    <Section title="Troubleshooting">
-      <Row
-        label="Diagnostics"
-        hint="A report of launcher logs and your setup, for bug reports. Nothing is sent: you review it, then save it as a file to share yourself."
-      >
-        <button type="button" className="btn ghost small" onClick={() => setReviewing(true)}>
-          Export diagnostics…
-        </button>
-      </Row>
-      <Row
-        label="Launcher log"
-        hint="Copy log puts the end of the log on your clipboard, with your user name and credentials removed like in Export diagnostics."
-      >
-        <BusyButton
-          className="ghost small"
-          busy={pending.key === "copy"}
-          blocked={pending.key !== null}
-          onClick={() => void pending.run("copy", copyLog)}
+    <>
+      <Section title="Reports and logs">
+        <Row
+          label="Diagnostics"
+          hint="A report of launcher logs and your setup, for bug reports. Nothing is sent: you review it, then save it as a file to share yourself."
         >
-          Copy log
-        </BusyButton>
-        <BusyButton
-          className="ghost small"
-          busy={pending.key === "open"}
-          blocked={pending.key !== null}
-          onClick={() => void pending.run("open", openLogs)}
+          <button type="button" className="btn ghost small" onClick={() => setReviewing(true)}>
+            Export diagnostics…
+          </button>
+        </Row>
+        <Row
+          label="Launcher log"
+          hint="Copy log puts the end of the log on your clipboard, with your user name and credentials removed like in Export diagnostics."
         >
-          Open logs folder
-        </BusyButton>
-      </Row>
+          <BusyButton
+            className="ghost small"
+            busy={pending.key === "copy"}
+            blocked={pending.key !== null}
+            onClick={() => void pending.run("copy", copyLog)}
+          >
+            Copy log
+          </BusyButton>
+          <BusyButton
+            className="ghost small"
+            busy={pending.key === "open"}
+            blocked={pending.key !== null}
+            onClick={() => void pending.run("open", openLogs)}
+          >
+            Open logs folder
+          </BusyButton>
+        </Row>
+      </Section>
       <p className="fine">
         For game problems, Repair is in the product's ⋯ Manage menu next to Play.
       </p>
       {reviewing && <DiagnosticsDialog onClose={() => setReviewing(false)} />}
-    </Section>
+    </>
   );
 }
