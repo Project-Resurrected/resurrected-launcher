@@ -26,8 +26,7 @@
       "nsis": {
         "installMode": "currentUser",
         "installerIcon": "icons/icon.ico",
-        "uninstallerIcon": "icons/icon.ico",
-        "installerHooks": "installer-hooks.nsh"
+        "uninstallerIcon": "icons/icon.ico"
       },
       "webviewInstallMode": { "type": "embedBootstrapper" }
     }
