@@ -200,9 +200,9 @@
    The swirl's three arms repeat every third of a turn, so it comes to rest looking unmoved. */
 .brand-mark {
   display: block;
-  width: 144px;
-  height: 144px;
-  margin: -36px;
+  width: 88px;
+  height: 88px;
+  margin: -8px; /* 44px, centred in a 72px slot as wide as the divider */
   transform: scale(0.5);
   pointer-events: none; /* hover belongs to the still box: turning corners would leave and re-enter the pointer */
   will-change: transform;

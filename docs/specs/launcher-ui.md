@@ -60,8 +60,8 @@ The launcher's own:
 ## Layout
 
 **Sidebar** (113px, on `--bg`), marks only, from the owner's brand sheet:
-- The red Project Resurrected swirl at the top, 72px, above a 72px divider. The name is its accessible name; it is provisional and lives in one swappable place.
-- The products' marks in this order: ivory PD/2R, ice-blue 09, crimson C. Each is about 34px tall in a 76px tile, 12px apart: the Riot Client's proportion of mark to tile. PD2R, solid and brightest, is drawn at 28px so the three look equally heavy, and each is centred by eye, not by its box (the C sits half a pixel right). The product's full name is the button's accessible name, and opens beside the mark on hover and keyboard focus.
+- The red Project Resurrected swirl at the top, 44px in a 72px slot, above a 72px divider. The name is its accessible name; it is provisional and lives in one swappable place.
+- The products' marks in this order: ivory PD/2R, ice-blue 09, crimson C. Each is about 34px tall in a 76px tile, 12px apart: the Riot Client's proportion of mark to tile. PD2R, solid and brightest, is drawn at about 27px so the three look equally heavy, and each is centred by eye, not by its box (the C sits half a pixel right). The product's full name is the button's accessible name, and opens beside the mark on hover and keyboard focus.
 - Mark states, all in the product's own colour:
   - **Idle**: the mark alone, in full colour.
   - **Hover**: a `--panel` tile, a mark 6% larger, light crossing it once, a short bar at the window's edge and the name.
@@ -83,7 +83,7 @@ The launcher's own:
 **Product page, Overview tab** (layout E, approved in #20):
 - Full-bleed hero art behind the whole main area, under a top, left and bottom gradient.
 - **Overview | Patch Notes** is one segmented control, top-centre, on `--frame` (`--bg` at 92%) with a `--line` border. Both tabs are the same width, and a `--hover` thumb slides to the selected one.
-- Hero copy sits left at about 44% height: a quiet pill ("Playable alpha"), a **title that is always exactly two lines** (scaling between 30px and 58px, or 50px in the 1280×720 window, instead of wrapping), and one line of description.
+- Hero copy sits left at about 44% height: a quiet pill ("Playable alpha"), a **title that is always exactly two lines** (scaling between 30px and 58px, or 50px in the 1280×720 window, instead of wrapping), and one line of description (two for 09 at 1280×720).
 - The bottom-left holds the action row. Play is solid red, at least 260px × 60px. Next to it is the 60px `⋯` **Manage** menu (Repair, Clean install…, Open saves folder, Open settings folder, divider, Uninstall… in `--detail`) and one readiness line ("● Ready · alpha 0.4.2 (latest)"). When a secondary button shares the row, the primary narrows to 200px.
 - **Notices** sit directly above the action row: a panel with a `--line` border, or a red one for errors.
 - The bottom-right holds a text-only news feed of cards stacked vertically ([#139](https://github.com/Project-Resurrected/resurrected-launcher/issues/139)), `clamp(300px, 32vw, 440px)` wide (about 330px at 1024, 410px at 1280). Each card is one link on a `--scrim` panel with a 1px `--line` border and 16px × 18px padding: tag · relative date, a 17px headline with ↗, and the item's optional 14px summary in up to two lines. The hero copy narrows so it stays left of the feed. It has no images and no in-launcher article view. **The feed shows announcements and guides only; release notes live in Patch Notes.** An empty feed renders nothing: no NEWS heading and no placeholder ([#183](https://github.com/Project-Resurrected/resurrected-launcher/issues/183)). Source, format and link rules: `docs/specs/news-feed.md`. On PD2R with the account service, the Alpha League panel sits below the cards in the same column, which scrolls when the window is short ([alpha-play-ui.md](alpha-play-ui.md), #328).
