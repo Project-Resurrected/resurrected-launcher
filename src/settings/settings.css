@@ -408,7 +408,7 @@
 }
 
 .spanel > h3,
-.sscroll > :not(.backdrop) {
+.sscroll > * {
   --shift: 22px;
   animation: arrive var(--dur-glide) var(--ease-out) backwards;
 }
@@ -501,8 +501,7 @@
   font-size: 14px;
 }
 
-.settings .why,
-.settings .inline-error {
+.settings .why {
   font-size: 15px;
 }
 
