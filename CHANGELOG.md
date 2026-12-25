@@ -14,6 +14,7 @@ Resurrected 09 and Resurrected Classic join Project Diablo 2: Resurrected.
 
 - The launcher has the Project Resurrected website's look: the same type, colours, rounded panels and buttons, and quicker, calmer motion. (#436)
 - The sidebar shows each product's own mark. Point at one, or reach it with the keyboard, to see its name. (#436)
+- The app, its shortcuts, the tray and the installer have the red Project Resurrected swirl as their icon. (#436)
 - Settings is now at the top right, below the window controls. (#363)
 - The tray menu names the product in every item and lists each installed product. (#436)
 - Install and Update no longer show a save compatibility warning. Back up your saves folder before updating if you want a copy; the launcher still never converts or deletes your saves. Clean install still asks for consent. (#351)

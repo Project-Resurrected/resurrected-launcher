@@ -137,7 +137,7 @@ The launcher's own:
 
 Variant A (plain menu), approved in [#27](https://github.com/Project-Resurrected/resurrected-launcher/issues/27). Variants B (status menu with notifications) and C (launcher-styled flyout) are kept on the prototype branch for the record only.
 
-- **Icon**: the mark at 16px with its strokes thickened so they survive at that size, plus one overlay per state:
+- **Icon**: the swirl at 16px, simplified so it survives at that size, plus one overlay per state:
   - Idle: no overlay.
   - Update available: `↑` on an accent square, bottom-right.
   - Game running: a white dot, bottom-right.
