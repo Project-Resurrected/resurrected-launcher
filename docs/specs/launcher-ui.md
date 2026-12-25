@@ -69,7 +69,7 @@ The launcher's own:
   - **Hover**: a `--panel` tile, a mark 6% larger, light crossing it once, a short bar at the window's edge and the name.
   - **Selected**: a tile filled with a faint tint of the product's colour, a full 40px edge bar and a glow. It has no outline, so an outline always means keyboard focus. The name does not open on hover: the page shows it.
   - **Focus**: the 2px `--focus` ring around the tile, and the name. **Pressed**: a mark 3% smaller.
-- Community links (GitHub, Discord, Ko-fi) are stacked at the bottom of the sidebar, 34px from the bottom edge.
+- Community links (GitHub, Discord, Ko-fi) are one group at the foot of the sidebar that mirrors its head: a 72px divider, 22px, then three 48px squares 4px apart on the products' axis, with the last mark as far from the bottom edge as the swirl is from the top. The marks are scaled to look equally heavy. Hover is a `--panel` tile and a mark 6% larger, pressed 3% smaller, as on the products.
 - There is no Home entry; the launcher opens on a product. D2R Tools does not appear.
 
 **Launcher header** (separate row below the 32px title bar, right-aligned over the main area; #363):

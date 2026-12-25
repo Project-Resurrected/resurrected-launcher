@@ -258,7 +258,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 40px 0 34px;
+  padding: 40px 0;
   background: var(--bg);
   border-right: 1px solid var(--line);
 }
@@ -496,18 +496,23 @@
   transform: translate(0, -50%);
 }
 
+/* The foot of the rail mirrors its head: the brand's divider and inset, then three equal squares. */
 .social {
+  width: 72px;
   margin-top: auto;
-  display: flex;
-  flex-direction: column;
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  justify-content: center;
+  gap: 4px;
 }
 
 .social-link {
   display: grid;
   place-items: center;
-  width: 46px;
-  height: 42px;
-  border-radius: var(--r-control);
+  width: 48px;
+  height: 48px;
+  border-radius: var(--r-panel);
   color: var(--muted);
   transition:
     color var(--dur-fast) var(--ease-out),
@@ -516,7 +521,7 @@
 
 .social-link:hover {
   color: var(--text);
-  background: var(--hover);
+  background: var(--panel);
 }
 
 .social-icon {
@@ -527,7 +532,12 @@
 }
 
 .social-link:hover .social-icon {
-  transform: scale(1.1);
+  transform: scale(1.06);
+}
+
+.social-link:active .social-icon {
+  transform: scale(0.97);
+  transition-duration: var(--dur-fast);
 }
 
 /* On the tile's top right corner, ringed in the sidebar's colour so it reads over the mark. */
@@ -563,6 +573,7 @@
   }
 
   .social-link:hover .social-icon,
+  .social-link:active .social-icon,
   .settings-gear .gear.gear {
     transform: none;
   }
