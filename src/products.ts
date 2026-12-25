@@ -1,4 +1,4 @@
-import { SUBTITLE_SRC, type HeroProductId } from "./art";
+import { LOCKUP_SRC, type HeroProductId } from "./art";
 // Short names and "About <product>" pages, also bundled by Rust (`app::news`).
 import TABLE from "./products.json";
 
@@ -13,7 +13,7 @@ export interface Product {
   short: string;
   /** Ribbon tag above the title; "Coming soon" until the catalog offers a release. */
   ribbon: string;
-  /** The rest of the logo lockup: a line above the Diablo II: Resurrected logo (PD2R), or art below it. */
+  /** The rest of the logo lockup: art above the Diablo II: Resurrected logo (PD2R) or below it. */
   wordmark: { above?: string; below?: string };
   /** The hero title: always exactly these two lines. */
   title: [string, string];
@@ -27,7 +27,7 @@ export const PRODUCTS: readonly Product[] = [
     hero: "pd2r",
     name: "Project Diablo 2: Resurrected",
     short: TABLE["pd2r"].short,
-    wordmark: { above: "Project" },
+    wordmark: { above: LOCKUP_SRC.pd2r },
     ribbon: "Playable alpha",
     title: ["The game you know.", "A world reborn."],
     description: "The Project Diablo 2 experience, rebuilt on Diablo II: Resurrected.",
@@ -37,7 +37,7 @@ export const PRODUCTS: readonly Product[] = [
     hero: "09",
     name: "Resurrected 09",
     short: TABLE["project-09"].short,
-    wordmark: { below: SUBTITLE_SRC["09"] },
+    wordmark: { below: LOCKUP_SRC["09"] },
     ribbon: "Patch 1.09d",
     title: ["An earlier era.", "A world revisited."],
     description: "Lord of Destruction as it played in 1.09d, with D2R's graphics, sound and interface.",
@@ -47,7 +47,7 @@ export const PRODUCTS: readonly Product[] = [
     hero: "classic",
     name: "Resurrected Classic",
     short: TABLE["project-classic"].short,
-    wordmark: { below: SUBTITLE_SRC.classic },
+    wordmark: { below: LOCKUP_SRC.classic },
     ribbon: "Patch 1.06b",
     title: ["Before the expansion.", "Where it began."],
     description: "Diablo II as it played in 1.06b: five classes, four acts and no expansion.",

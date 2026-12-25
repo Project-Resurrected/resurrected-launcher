@@ -60,7 +60,7 @@ export function HeroCopy({ product, soon = false }: { product: Product; soon?: b
     <>
       {/* Decorative: the h1 below stays the one heading; the sidebar and hero art name the product. */}
       <div className="wordmark" aria-hidden="true" data-testid="wordmark">
-        {product.wordmark.above && <span className="wordmark-line">{product.wordmark.above}</span>}
+        {product.wordmark.above && <img className="above" src={product.wordmark.above} alt="" />}
         <img src={logo} alt="" />
         {product.wordmark.below && <img className={`below-${product.hero}`} src={product.wordmark.below} alt="" />}
       </div>

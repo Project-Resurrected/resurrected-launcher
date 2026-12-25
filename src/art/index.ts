@@ -9,6 +9,7 @@ import pd2rMark from "./mark-pd2r.svg?no-inline";
 import nineMark from "./mark-09.svg?no-inline";
 import classicMark from "./mark-classic.svg?no-inline";
 import logo from "./d2r-logo.webp?no-inline";
+import pd2rProject from "./pd2r-project.webp?no-inline";
 import nineSubtitle from "./09-subtitle.webp?no-inline";
 import classicSubtitle from "./classic-subtitle.webp?no-inline";
 
@@ -54,5 +55,5 @@ export const SIDEBAR_MARKS: Record<"project" | HeroProductId, string> = {
 
 export const LOGO_SRC: string = logo;
 
-/** The lines under the logo, cut from the selected concepts: 09's compact 02 and Classic's 05D. */
-export const SUBTITLE_SRC = { "09": nineSubtitle, classic: classicSubtitle } satisfies Partial<Record<HeroProductId, string>>;
+/** The line above or under the logo, cut from the selected concepts: PD2R's 04E, 09's compact 02 and Classic's 05D. */
+export const LOCKUP_SRC = { pd2r: pd2rProject, "09": nineSubtitle, classic: classicSubtitle } satisfies Record<HeroProductId, string>;

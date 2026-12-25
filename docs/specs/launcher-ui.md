@@ -46,7 +46,7 @@ The launcher's own:
 | `--accent` | `#e3353d` | attention dots |
 | `--fill` | `#353233` | progress track, badges, hovered quiet button |
 
-- **Type**: Inter, the website's file, bundled in `src/ui/fonts` (OFL). Titles are weight 770 at −0.045em, section headings 730 at −0.036em, buttons 700. Everything is in sentence case. Text is at least 12px. Monospace (`Consolas`) is for file paths, file names and code; numbers that change use tabular figures. The Cinzel line in the logo lockup is part of the logo.
+- **Type**: Inter, the website's file, bundled in `src/ui/fonts` (OFL). Titles are weight 770 at −0.045em, section headings 730 at −0.036em, buttons 700. Everything is in sentence case. Text is at least 12px. Monospace (`Consolas`) is for file paths, file names and code; numbers that change use tabular figures. The extra lines in the logo lockups (PD2R's PROJECT, 09, CLASSIC) are art.
 - **Corners**: 12px for panels, dialogs, menus, toasts and sidebar tiles; 8px for controls; 6px for rows inside them; pills for badges, switches and the hero label.
 - **Surfaces**: a neutral 1px `--line` border. Only what floats (menus, dialogs, toasts, a mark's name) has a shadow. Red means the main action, an error or a risk, never decoration.
 
