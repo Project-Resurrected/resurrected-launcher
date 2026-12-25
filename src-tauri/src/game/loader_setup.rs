@@ -3,11 +3,14 @@
 //! player to the page offering the version the release pins, and "Check again" reassesses readiness.
 
 use crate::catalog::{Compatibility, ReleaseManifest};
-use crate::contract::{LoaderGuidance, Readiness, LOADER_DOWNLOAD_PAGE, LOADER_RELEASES_PAGE};
+use crate::contract::{
+    LoaderGuidance, Readiness, LOADER_1_3_1_PAGE, LOADER_DOWNLOAD_PAGE, LOADER_RELEASES_PAGE,
+};
 
 /// The official page for a release's loader pin (#320). One exact version of 1.4 or
 /// later: its GitHub release tag (the manifest parser limits it to semver characters).
-/// Only pins older than 1.4: the website, as GitHub has no releases that old.
+/// Exactly 1.3.1-beta: its Nexus Mods file. Other pins older than 1.4: all the Nexus Mods
+/// files, as GitHub has no releases that old.
 /// Anything else (a series, several versions): the releases list.
 pub fn download_page(compatibility: &Compatibility) -> String {
     // A series is `MAJOR.MINOR`, a version `MAJOR.MINOR.PATCH[-pre]`.
@@ -18,7 +21,9 @@ pub fn download_page(compatibility: &Compatibility) -> String {
         (n.next(), n.next()) < (Some(1), Some(4))
     };
     let versions = &compatibility.loader_versions;
-    if versions
+    if versions.as_slice() == ["1.3.1-beta"] && compatibility.loader_series.is_empty() {
+        LOADER_1_3_1_PAGE.to_string()
+    } else if versions
         .iter()
         .chain(&compatibility.loader_series)
         .all(legacy)
@@ -72,7 +77,8 @@ mod tests {
                 vec![],
                 "https://github.com/D2RLoader/D2RLoader/releases/tag/v1.4.0-beta",
             ),
-            (vec!["1.3.1-beta"], vec![], LOADER_DOWNLOAD_PAGE),
+            (vec!["1.3.1-beta"], vec![], LOADER_1_3_1_PAGE),
+            (vec!["1.3.0-beta"], vec![], LOADER_DOWNLOAD_PAGE),
             (vec!["1.3.1-beta", "1.4.0"], vec![], LOADER_RELEASES_PAGE),
             (vec![], vec!["1.4"], LOADER_RELEASES_PAGE),
             (vec![], vec!["1.3"], LOADER_DOWNLOAD_PAGE),

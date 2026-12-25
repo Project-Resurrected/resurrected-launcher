@@ -1051,13 +1051,16 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
         const g = state.loader_guidance;
         const found = g?.found ?? (r.status === "loader_unsupported" ? r.found : null);
         const allowed = g?.allowed ?? (r.status === "loader_unsupported" ? r.allowed : []);
+        // Versions before 1.4 are only on Nexus Mods, where the newest file is one this release refuses.
+        const oldFiles = g?.download_page.includes("nexusmods.com/") ?? false;
+        const page = oldFiles ? "Nexus Mods (listed under Old files, free account needed)" : "the official download page";
         if (r.status === "loader_modified") {
           return (
             <Notice>
               <b>
                 {r.file} doesn't match the official D2RLoader {r.version} download
               </b>
-              , so it may be damaged or changed. Reinstall D2RLoader from the official download page, then choose Check
+              , so it may be damaged or changed. Reinstall D2RLoader {r.version} from {page}, then choose Check
               again. The launcher never downloads or runs the installer.
             </Notice>
           );
@@ -1069,7 +1072,8 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                 {product.short} needs D2RLoader {allowed.join(", ")}, but {neededBy} needs the {found} in this D2R folder
               </b>
               . Keep this folder for {neededBy}. Make a second copy of your Diablo II: Resurrected folder, install
-              D2RLoader {allowed.join(", ")} in the copy, then choose the copy here. {neededBy} isn't changed.
+              D2RLoader {allowed.join(", ")} in the copy{oldFiles && " (on Nexus Mods it's under Old files)"}, then choose
+              the copy here. {neededBy} isn't changed.
             </Notice>
           );
         }
@@ -1085,8 +1089,8 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
               </>
             )}{" "}
             {allowed.length > 0 && <>This release allows {allowed.join(", ")}. </>}
-            Get it from the official download page, install it, then choose Check again. The launcher never downloads or
-            runs the installer.
+            Get {oldFiles ? "that version" : "it"} from {page}, install it, then choose Check again. The launcher never
+            downloads or runs the installer.
           </Notice>
         );
       }

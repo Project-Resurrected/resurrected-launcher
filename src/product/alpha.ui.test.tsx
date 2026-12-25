@@ -626,7 +626,7 @@ describe("the global Sign in", () => {
       "Settings",
     ]);
     await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "Resurrected 09" }));
+    await user.click(screen.getByRole("button", { name: "Era of Destruction" }));
     expect(screen.getByRole("button", { name: "Account" })).toBeTruthy();
     // The league panel is PD2R's only.
     expect(screen.queryByRole("region", { name: /^Alpha League/ })).toBeNull();

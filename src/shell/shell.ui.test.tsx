@@ -55,7 +55,7 @@ describe("shell", () => {
     const products = within(screen.getByRole("list", { name: "Products" })).getAllByRole("button");
     expect(products.map((b) => b.textContent)).toEqual([
       "Project Diablo 2: Resurrected",
-      "Resurrected 09",
+      "Era of Destruction",
       "Resurrected Classic",
     ]);
     expect(products[0].getAttribute("aria-current")).toBe("page");
@@ -109,7 +109,7 @@ describe("shell", () => {
   it("opens on the last product, or PD2R", async () => {
     localStorage.setItem(LAST_PRODUCT_KEY, "project-09");
     const { user } = mount("ready");
-    expect(screen.getByRole("button", { name: "Resurrected 09" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "Era of Destruction" }).getAttribute("aria-current")).toBe("page");
     await user.click(screen.getByRole("button", { name: "Project Diablo 2: Resurrected" }));
     expect(localStorage.getItem(LAST_PRODUCT_KEY)).toBe("pd2r");
   });
@@ -165,7 +165,7 @@ describe("shell", () => {
     await loaded();
     screen.getByRole("button", { name: "Project Diablo 2: Resurrected" }).focus();
     await user.keyboard("{ArrowDown}");
-    expect(focused().textContent).toBe("Resurrected 09");
+    expect(focused().textContent).toBe("Era of Destruction");
     await user.keyboard("{Enter}");
     expect(focused().getAttribute("aria-current")).toBe("page");
   });
@@ -1188,9 +1188,20 @@ describe("journey states", () => {
 
   it("loader-missing names the allowed versions and opens the official page natively", async () => {
     const { api, user } = mount("loader-missing");
-    expect(await screen.findByText(/This release allows 1\.3\.1-beta/)).toBeTruthy();
+    expect(await screen.findByText(/This release allows 1\.3\.1-beta\. Get that version from Nexus Mods \(listed under Old files/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Get D2RLoader" }));
     expect(api!.calls).toContainEqual({ name: "openLoaderDownloadPage", args: ["pd2r"] });
+  });
+
+  it.each([
+    ["09-shared-loader", "project-09", "EOD"],
+    ["classic-shared-loader", "project-classic", "Classic"],
+  ])("%s offers 1.3.1-beta, says where it is, and opens its own product's page", async (key, id, short) => {
+    const { api, user } = mount(key);
+    expect(await screen.findByText(`${short} needs D2RLoader 1.3.1-beta, but PD2R needs the 1.4.0-beta in this D2R folder`)).toBeTruthy();
+    expect(screen.getByText(/on Nexus Mods it's under Old files/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Get D2RLoader 1.3.1-beta" }));
+    expect(api!.calls).toContainEqual({ name: "openLoaderDownloadPage", args: [id] });
   });
 
   // issue 148: an allowed version whose bytes differ from the pinned official file.

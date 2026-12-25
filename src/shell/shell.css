@@ -385,7 +385,7 @@
 }
 
 /* A 40px frame in the 76px tile. Each SVG's viewBox holds its mark's optical size and centre, so the
-   solid PD2R looks as heavy as the open 09 and C. */
+   solid PD2R looks as heavy as the open EOD and C. */
 .logomark {
   position: relative;
   z-index: 2;
@@ -427,7 +427,7 @@
 }
 
 [data-mark="09"] .sheen {
-  mask-image: url("../art/mark-09.svg?no-inline");
+  mask-image: url("../art/mark-eod.svg?no-inline");
 }
 
 [data-mark="classic"] .sheen {

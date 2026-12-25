@@ -110,7 +110,7 @@ const LOCATIONS: GameLocation[] = [
   { path: "D:\\Games\\Diablo II Resurrected", build: "3.3.0", store: "unknown", installed_products: [] },
 ];
 
-/** 09 and Classic need an older D2RLoader than PD2R, so they live in their own copy of D2R. */
+/** EOD and Classic need an older D2RLoader than PD2R, so they live in their own copy of D2R. */
 const SIBLING_LOCATION: GameLocation = {
   path: "D:\\Games\\Diablo II Resurrected (1.3.1)",
   build: "3.4.95032",
@@ -249,7 +249,7 @@ export const SCENES: readonly Scene[] = [
     label: "Loader not ready",
     state: base({
       readiness: { status: "loader_missing" },
-      loader_guidance: { found: null, allowed: ["1.3.1-beta"], download_page: "https://d2rloader.net/download.html", needed_by: [] },
+      loader_guidance: { found: null, allowed: ["1.3.1-beta"], download_page: "https://www.nexusmods.com/diablo2resurrected/mods/1119?tab=files&file_id=6442", needed_by: [] },
     }),
   }),
   scene({
@@ -257,7 +257,7 @@ export const SCENES: readonly Scene[] = [
     label: "Loader not official",
     state: base({
       readiness: { status: "loader_modified", file: "D2RLoader.exe", version: "1.3.1-beta" },
-      loader_guidance: { found: "1.3.1-beta", allowed: ["1.3.1-beta"], download_page: "https://d2rloader.net/download.html", needed_by: [] },
+      loader_guidance: { found: "1.3.1-beta", allowed: ["1.3.1-beta"], download_page: "https://www.nexusmods.com/diablo2resurrected/mods/1119?tab=files&file_id=6442", needed_by: [] },
     }),
   }),
   scene({ key: "install", label: "Ready to install", state: base(notInstalled), notes: [r("0.4.2", 3, NOTES_042)] }),
@@ -380,7 +380,7 @@ export const SCENES: readonly Scene[] = [
     state: base({
       installed: installed("0.4.1"),
       readiness: { status: "loader_unsupported", found: "1.4.0", allowed: ["1.3.1-beta"], update_fixes: true },
-      loader_guidance: { found: "1.4.0", allowed: ["1.3.1-beta"], download_page: "https://d2rloader.net/download.html", needed_by: [] },
+      loader_guidance: { found: "1.4.0", allowed: ["1.3.1-beta"], download_page: "https://www.nexusmods.com/diablo2resurrected/mods/1119?tab=files&file_id=6442", needed_by: [] },
     }),
     notes: NOTES_UPDATE,
   }),
@@ -467,7 +467,7 @@ export const SCENES: readonly Scene[] = [
           loader_guidance: {
             found: "1.4.0-beta",
             allowed: ["1.3.1-beta"],
-            download_page: "https://d2rloader.net/download.html",
+            download_page: "https://www.nexusmods.com/diablo2resurrected/mods/1119?tab=files&file_id=6442",
             needed_by: ["pd2r"],
           },
         }),

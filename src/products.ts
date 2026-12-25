@@ -35,7 +35,7 @@ export const PRODUCTS: readonly Product[] = [
   {
     id: "project-09",
     hero: "09",
-    name: "Resurrected 09",
+    name: "Era of Destruction",
     short: TABLE["project-09"].short,
     wordmark: { below: LOCKUP_SRC["09"] },
     ribbon: "Patch 1.09d",

@@ -58,7 +58,7 @@
 }
 
 /* Game logo in the hero's top-left corner, left edge shared with ribbon and title, above the
-   tabs' row and left of them. The extra line (PROJECT above, 09 below) is centred on the logo.
+   tabs' row and left of them. The extra line (PROJECT above, ERA OF DESTRUCTION or CLASSIC below) is centred on the logo.
    --wm-k scales the lockup; every length is rounded to whole pixels so text and image stay crisp. */
 .wordmark {
   position: absolute;
@@ -78,8 +78,8 @@
 }
 
 /* The selected lockups, at the size their logo has in the concept: PD2R is 04E, set into the logo's
-   empty top rows so the letters nearly touch the flames; 09 is compact concept 02, whose 09 is
-   as tall as Classic's lettering, and Classic is 05D.
+   empty top rows so the letters nearly touch the flames; EOD is wordmark concept 09, and Classic
+   is 05D.
    The logo image already ends in the flame both start under. */
 .wordmark .above {
   width: round(calc(183px * var(--wm-k, 0.7)), 1px);
@@ -89,7 +89,7 @@
 }
 
 .wordmark .below-09 {
-  width: round(calc(181px * var(--wm-k, 0.7)), 1px);
+  width: round(calc(191px * var(--wm-k, 0.7)), 1px);
   height: auto;
   margin-top: round(calc(2px * var(--wm-k, 0.7)), 1px);
 }
@@ -128,7 +128,7 @@
   font-size: clamp(30px, calc((100cqi - 83px - var(--feed-width)) / 11.5), 58px);
 }
 
-/* 1280x720: the tallest logo (09's) still clears the copy. */
+/* 1280x720: the tallest logo (Classic's) still clears the copy. */
 @media (max-height: 760px) {
   .copy {
     top: 47%;
@@ -139,7 +139,7 @@
     font-size: clamp(30px, calc((100cqi - 83px - var(--feed-width)) / 13), 50px);
   }
 
-  /* 09's line would run onto the bright figure; the other two still fit on one line. */
+  /* EOD's line would run onto the bright figure; the other two still fit on one line. */
   .copy .description {
     max-width: 540px;
     text-wrap: balance;

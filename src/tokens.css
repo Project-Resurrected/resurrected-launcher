@@ -46,9 +46,10 @@
 :root {
   --mark-red: #eb2e33; /* the swirl */
   --mark-ivory: #f2eee6; /* PD2R */
-  --mark-ice: #7ba7d6; /* 09, light to shadow */
-  --mark-ice-mid: #6893c4;
-  --mark-ice-shade: #3b5e86;
+  --mark-ice-light: #a0c6e3; /* EOD, light to shadow */
+  --mark-ice: #73a0c7;
+  --mark-ice-low: #4a7aa2;
+  --mark-ice-shade: #3a668c;
   --mark-crimson: #dc2b3d; /* Classic, light to shadow */
   --mark-crimson-mid: #c62437;
   --mark-crimson-low: #a5192a;

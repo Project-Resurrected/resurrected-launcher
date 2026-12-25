@@ -152,9 +152,9 @@ describe("a game the launcher didn't start", () => {
         </ToastProvider>
       </ApiContext.Provider>,
     );
-    expect(await screen.findByText(/^Diablo II: Resurrected is running from the same D2R folder · Quit it to install 09$/)).toBeTruthy();
+    expect(await screen.findByText(/^Diablo II: Resurrected is running from the same D2R folder · Quit it to install EOD$/)).toBeTruthy();
     expect(screen.queryByText("Playing")).toBeNull();
-    expect(screen.getByRole("button", { name: "Resurrected 09" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Era of Destruction" })).toBeTruthy();
   });
 });
 
@@ -246,14 +246,14 @@ describe("quit while two products are busy", () => {
       busy.delete("pd2r");
       api.emitOutcome({ status: "cancelled", product_id: "pd2r", kind: "install" });
     });
-    await screen.findByRole("dialog", { name: "Quit while 09 is downloading?" });
+    await screen.findByRole("dialog", { name: "Quit while EOD is downloading?" });
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("leaves one page when a tray item switches product behind the dialog", async () => {
     const { api } = await twoBusy();
     await act(async () => api.emitTrayRequest({ action: "show_what_happened", product_id: "project-09", error: null }));
-    await waitFor(() => expect(screen.getByRole("main", { name: "Resurrected 09" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("main", { name: "Era of Destruction" })).toBeTruthy());
     expect(document.querySelectorAll(".main > .view")).toHaveLength(1);
   });
 });

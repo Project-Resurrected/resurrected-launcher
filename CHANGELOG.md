@@ -2,13 +2,14 @@
 
 ## 0.3.0
 
-Resurrected 09 and Resurrected Classic join Project Diablo 2: Resurrected.
+Era of Destruction and Resurrected Classic join Project Diablo 2: Resurrected.
 
 ### New
 
-- Resurrected 09 and Resurrected Classic have their own pages, with install, update, repair, uninstall, Play and patch notes. (#436)
+- Era of Destruction (EOD) and Resurrected Classic have their own pages, with install, update, repair, uninstall, Play and patch notes. (#436)
 - Each product can use its own Diablo II: Resurrected folder. PD2R and the other two need different D2RLoader versions, so they can't share one. PD2R keeps the folder it has today. (#436)
-- Settings opens over the page you're on, with a section for PD2R, 09 and Classic holding that product's game location and folders. A change there never affects another product. (#436)
+- For EOD and Classic, Get D2RLoader opens D2RLoader 1.3.1-beta on Nexus Mods, the version they need. PD2R's link is unchanged. (#436)
+- Settings opens over the page you're on, with a section for PD2R, EOD and Classic holding that product's game location and folders. A change there never affects another product. (#436)
 
 ### Changed
 

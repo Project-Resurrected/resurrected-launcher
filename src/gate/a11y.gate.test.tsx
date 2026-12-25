@@ -93,7 +93,7 @@ describe("axe-core: every journey state, Patch Notes", () => {
   });
 });
 
-const PANELS = ["PD2R", "09", "Classic", "Launcher", "Troubleshooting"];
+const PANELS = ["PD2R", "EOD", "Classic", "Launcher", "Troubleshooting"];
 
 describe("axe-core: every Settings panel", () => {
   it.each(PANELS)("%s", async (panel) => {

@@ -12,7 +12,7 @@ it.each(PRODUCTS.map((p) => [p.id, p] as const))("%s renders the logo and its ex
   render(<HeroCopy product={product} />);
   const mark = screen.getByTestId("wordmark");
   const kids = [...mark.children];
-  // PROJECT sits above the logo; 09 and Classic sit below it.
+  // PROJECT sits above the logo; EOD and Classic sit below it.
   expect(kids.map((e) => e.getAttribute("src"))).toEqual(
     [product.wordmark.above, LOGO_SRC, product.wordmark.below].filter(Boolean),
   );

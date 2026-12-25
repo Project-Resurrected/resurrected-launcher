@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use resurrected_launcher_lib::contract::{Readiness, LOADER_DOWNLOAD_PAGE};
+use resurrected_launcher_lib::contract::{Readiness, LOADER_1_3_1_PAGE};
 use serde_json::json;
 
 use crate::fake_loader::FakeLoader;
@@ -83,7 +83,7 @@ fn build_loader_matrix_missing_game_or_loader_file_refuses_play() {
         let guidance = state.loader_guidance.unwrap();
         assert_eq!(guidance.found, None);
         assert_eq!(guidance.allowed, [LOADER_VERSION]);
-        assert_eq!(guidance.download_page, LOADER_DOWNLOAD_PAGE);
+        assert_eq!(guidance.download_page, LOADER_1_3_1_PAGE);
         play_refused(&rig, "loader_not_ready");
         back();
     }
@@ -194,7 +194,7 @@ fn build_loader_matrix_unsupported_loader_version_refuses_play_with_guidance() {
         );
         let guidance = state.loader_guidance.unwrap();
         assert_eq!(guidance.found.as_deref(), Some(found));
-        assert_eq!(guidance.download_page, LOADER_DOWNLOAD_PAGE);
+        assert_eq!(guidance.download_page, LOADER_1_3_1_PAGE);
         play_refused(&rig, "loader_not_ready");
         rig.host.set_version(file, LOADER_VERSION);
     }

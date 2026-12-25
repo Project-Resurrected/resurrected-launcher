@@ -48,7 +48,7 @@ The launcher's own:
 | `--raised` | `#1b1819` | cards and hovered sections in Settings |
 | `--veil` | `#0000009e` | the dimmed launcher behind Settings |
 
-- **Type**: Inter, the website's file, bundled in `src/ui/fonts` (OFL). Titles are weight 770 at −0.045em, section headings 730 at −0.036em, buttons 700. Everything is in sentence case. Text is at least 12px. Monospace (`Consolas`) is for file paths, file names and code; numbers that change use tabular figures. The extra lines in the logo lockups (PD2R's PROJECT, 09, CLASSIC) are art.
+- **Type**: Inter, the website's file, bundled in `src/ui/fonts` (OFL). Titles are weight 770 at −0.045em, section headings 730 at −0.036em, buttons 700. Everything is in sentence case. Text is at least 12px. Monospace (`Consolas`) is for file paths, file names and code; numbers that change use tabular figures. The extra lines in the logo lockups (PD2R's PROJECT, ERA OF DESTRUCTION, CLASSIC) are art.
 - **Corners**: 12px for panels, dialogs, menus, toasts and sidebar tiles; 8px for controls; 6px for rows inside them; pills for badges, switches and the hero label.
 - **Surfaces**: a neutral 1px `--line` border. Only what floats (menus, dialogs, toasts, a mark's name) has a shadow. Red means the main action, an error or a risk, never decoration.
 
@@ -63,7 +63,7 @@ The launcher's own:
 
 **Sidebar** (113px, on `--bg`), marks only, from the owner's brand sheet:
 - The red Project Resurrected swirl at the top, 44px in a 72px slot, above a 72px divider. The name is its accessible name; it is provisional and lives in one swappable place.
-- The products' marks in this order: ivory PD/2R, ice-blue 09, crimson C. Each is about 34px tall in a 76px tile, 12px apart: the Riot Client's proportion of mark to tile. PD2R, solid and brightest, is drawn at about 27px so the three look equally heavy, and each is centred by eye, not by its box (the C sits half a pixel right). The product's full name is the button's accessible name, and opens beside the mark on hover and keyboard focus.
+- The products' marks in this order: ivory PD/2R, ice-blue EOD, crimson C. Each is about 34px tall (EOD, the widest, 31px) in a 76px tile, 12px apart: the Riot Client's proportion of mark to tile. PD2R, solid and brightest, is drawn at about 27px so the three look equally heavy, and each is centred by eye, not by its box (the C sits half a pixel right). The product's full name is the button's accessible name, and opens beside the mark on hover and keyboard focus.
 - Mark states, all in the product's own colour:
   - **Idle**: the mark alone, in full colour.
   - **Hover**: a `--panel` tile, a mark 6% larger, light crossing it once, a short bar at the window's edge and the name.
@@ -85,7 +85,7 @@ The launcher's own:
 **Product page, Overview tab** (layout E, approved in #20):
 - Full-bleed hero art behind the whole main area, under a top, left and bottom gradient.
 - **Overview | Patch Notes** is one segmented control, top-centre, on `--frame` (`--bg` at 92%) with a `--line` border. Both tabs are the same width, and a `--hover` thumb slides to the selected one.
-- Hero copy sits left at about 44% height: a quiet pill ("Playable alpha"), a **title that is always exactly two lines** (scaling between 30px and 58px, or 50px in the 1280×720 window, instead of wrapping), and one line of description (two for 09 at 1280×720).
+- Hero copy sits left at about 44% height: a quiet pill ("Playable alpha"), a **title that is always exactly two lines** (scaling between 30px and 58px, or 50px in the 1280×720 window, instead of wrapping), and one line of description (two for EOD at 1280×720).
 - The bottom-left holds the action row. Play is solid red, at least 260px × 60px. Next to it is the 60px `⋯` **Manage** menu (Repair, Clean install…, Open saves folder, Open settings folder, divider, Uninstall… in `--detail`) and one readiness line ("● Ready · alpha 0.4.2 (latest)"). When a secondary button shares the row, the primary narrows to 200px.
 - **Notices** sit directly above the action row: a panel with a `--line` border, or a red one for errors.
 - The bottom-right holds a text-only news feed of cards stacked vertically ([#139](https://github.com/Project-Resurrected/resurrected-launcher/issues/139)), `clamp(300px, 32vw, 440px)` wide (about 330px at 1024, 410px at 1280). Each card is one link on a `--scrim` panel with a 1px `--line` border and 16px × 18px padding: tag · relative date, a 17px headline with ↗, and the item's optional 14px summary in up to two lines. The hero copy narrows so it stays left of the feed. It has no images and no in-launcher article view. **The feed shows announcements and guides only; release notes live in Patch Notes.** An empty feed renders nothing: no NEWS heading and no placeholder ([#183](https://github.com/Project-Resurrected/resurrected-launcher/issues/183)). Source, format and link rules: `docs/specs/news-feed.md`. On PD2R with the account service, the Alpha League panel sits below the cards in the same column, which scrolls when the window is short ([alpha-play-ui.md](alpha-play-ui.md), #328).
@@ -110,12 +110,12 @@ The launcher's own:
 - A dialog over the page it was opened from, which stays as it was under a blurred `--veil`. It is up to 1240px × 820px, at least 48px from the window's sides and 40px from its top and bottom, so the title bar stays in reach. The ×, Esc and a press outside it close it, and focus returns to the control that opened it.
 - It is `--control`, with a 278px section list on the left and one section on the right: a title with the product's mark (the swirl for the launcher's own sections), a scrolling body and the line "Changes are saved automatically." Rows fade out at the body's edges while there is more to scroll to.
 - Type scale and contrast (#135): body 16px in `--text`; row labels and section tabs 16px (unselected tabs in `--muted`); hints, notes and notices 15px in `--hero-copy`; the section's title 22px and "Settings" 30px; a group's label is 13px capitals. Each group is one `--raised` card with hairlines between rows. A `--hover` thumb with a red bar at its edge slides to the selected tab.
-- The section list holds the tabs **PD2R · 09 · Classic**, a divider, then **Launcher · Troubleshooting**, and opens on the product last shown. One section shows at a time, and each row has a label, a hint and a right-hand control.
+- The section list holds the tabs **PD2R · EOD · Classic**, a divider, then **Launcher · Troubleshooting**, and opens on the product last shown. One section shows at a time, and each row has a label, a hint and a right-hand control.
 - **One tab per product**. Nothing in it changes another product.
   - **Game installation**: the D2R location with its store and build, and "Change…", which opens the location dialog for that product. Choosing a location moves nothing. When other products use the same folder, the row names them and says only this product moves.
   - Browsing to a folder without `D2R.exe` shows an inline error, and a notice reports the recheck result.
   - While the game runs, the control is disabled with "Quit the game to change this"; while an operation runs, with "Wait for the update to finish" ([#272](https://github.com/Project-Resurrected/resurrected-launcher/issues/272)).
-  - **PD2R folders** (09, Classic): saves, settings and filters, the product's plugins ("Loads only with PD2R"), and **Global plugins** of its D2R folder ("Loads for every product in this D2R folder"). Before the product is installed only Global plugins has a button.
+  - **PD2R folders** (EOD, Classic): saves, settings and filters, the product's plugins ("Loads only with PD2R"), and **Global plugins** of its D2R folder ("Loads for every product in this D2R folder"). Before the product is installed only Global plugins has a button.
   - Opening a missing plugins folder for the first time creates it. A failure shows a red toast and never asks for administrator rights.
   - A note says where plugins are allowed: offline and in direct TCP/IP co-op.
 - **Launcher → Startup**: **Start with Windows** switch, off by default, which opens to the tray.
@@ -189,7 +189,7 @@ Every state keeps the hero, ribbon, title and description. The state appears in 
 | --- | --- | --- |
 | D2R not found | `d2r-missing` | "Locate D2R", a red dot with "wasn't found on this PC", and a notice to choose the folder with `D2R.exe`. Nothing is moved or copied. |
 | Choose D2R location | `d2r-choose` | Dialog with a radio list of detected installations (path, store, build, and the products installed there) and "Browse for another folder…". The choice is remembered and can be changed in Settings. |
-| Loader not ready | `loader-missing` | "Get D2RLoader" opens the official page for the release's loader pin in the system browser (see below), plus "Check again". The notice says D2RLoader is missing, or names the found version, and lists the versions this release allows. When an allowed version's bytes don't match the release's pinned official file (`loader_modified`, [#148](https://github.com/Project-Resurrected/resurrected-launcher/issues/148)), it says "D2RLoader.exe doesn't match the official D2RLoader 1.3.1-beta download, so it may be damaged or changed" and asks the player to reinstall it from the official page. The launcher never downloads or runs the loader installer ([#60](https://github.com/Project-Resurrected/resurrected-launcher/issues/60)). |
+| Loader not ready | `loader-missing` | "Get D2RLoader" opens the official page for the release's loader pin in the system browser (see below), plus "Check again". The notice says D2RLoader is missing, or names the found version, and lists the versions this release allows; for a page on Nexus Mods it adds "under Old files". When an allowed version's bytes don't match the release's pinned official file (`loader_modified`, [#148](https://github.com/Project-Resurrected/resurrected-launcher/issues/148)), it says "D2RLoader.exe doesn't match the official D2RLoader 1.3.1-beta download, so it may be damaged or changed" and asks the player to reinstall it from the official page. The launcher never downloads or runs the loader installer ([#60](https://github.com/Project-Resurrected/resurrected-launcher/issues/60)). |
 | Loader another product needs | `loader-missing` | The D2R folder's loader is not one this product allows, but another installed product there needs it (`loader_guidance.needed_by`): "Choose another D2R folder…" is primary and "Get D2RLoader <version>" is outlined. The notice says to keep this folder for the other product and use a second copy of the D2R folder. One D2R folder holds one D2RLoader. |
 | Ready to install | `install` | "Install", plus the release, download size and free space needed. When some of the release's files are already in the product folder and none differ, the line also says how many are missing; Install adds only those ([#126](https://github.com/Project-Resurrected/resurrected-launcher/issues/126)). |
 | Existing install to adopt | `adopt` | Nothing installed by the launcher, but the product folder already holds every file of the offered release: "Adopt" replaces Install, with "alpha 0.4.2 is already in your game folder · Adopt uses it without downloading". Adopt writes only the launcher's record ([#126](https://github.com/Project-Resurrected/resurrected-launcher/issues/126)). |
@@ -202,7 +202,7 @@ Every state keeps the hero, ribbon, title and description. The state appears in 
 | Ready | `ready` | Play, `⋯`, and the readiness line. |
 | Update vs play installed | `update` | "Update" (primary) next to "Play 0.4.1" (outlined), plus an `↑` badge. |
 | Blocked prerequisites | `blocked` | Play disabled, "Check again", and an error notice with the reason, recovery steps and "How to fix". `!` badge. When a loader the installed release doesn't allow is allowed by the recommended release, the `update` row shows instead (Update, `⋯`, a notice). While recovery is pending (`recovery_required`), Check again reports why recovery failed (Explorer windows open in the folder, or the game running), "Export diagnostics" is offered, and `⋯` Repair, Clean install… and Uninstall… are disabled ([#267](https://github.com/Project-Resurrected/resurrected-launcher/issues/267)). |
-| Running, another product | `running` | The launcher started another product from the same D2R folder: Play is disabled with "PD2R is running from the same D2R folder · Quit it to play 09", and this product has no `●` badge. |
+| Running, another product | `running` | The launcher started another product from the same D2R folder: Play is disabled with "PD2R is running from the same D2R folder · Quit it to play EOD", and this product has no `●` badge. |
 | Running | `running` | Disabled panel-coloured "Playing" with a pulsing dot, `⋯`, "Started 12 min ago · Repair and updates wait until you quit", and a `●` badge. When the start time is unknown (the process listing failed) the line reads "Can't tell whether D2R is running · Check again" ([#272](https://github.com/Project-Resurrected/resurrected-launcher/issues/272)). The `⋯` menu stays: the folder items work, and Repair, Clean install… and Uninstall… are `aria-disabled` (still focusable) with "Quit PD2R first" under each ([#156](https://github.com/Project-Resurrected/resurrected-launcher/issues/156)). |
 | Startup failure | `startup-failed` | "Try again", "Repair", "Export diagnostics" and `⋯`, with an error notice giving the exit code and next steps. When an update is available, the `update` row shows instead, with the same notice above it ([#267](https://github.com/Project-Resurrected/resurrected-launcher/issues/267)). |
 | Repair | `repair` | Progress with files checked and to restore, and "saves and edited filters are kept". |
@@ -218,7 +218,8 @@ Every state keeps the hero, ribbon, title and description. The state appears in 
 | Pin | Page |
 | --- | --- |
 | One exact version, 1.4 or later | `https://github.com/D2RLoader/D2RLoader/releases/tag/v<version>` |
-| Only versions or series before 1.4 | `https://d2rloader.net/download.html` (GitHub has no releases that old) |
+| Exactly 1.3.1-beta (EOD, Classic) | `https://www.nexusmods.com/diablo2resurrected/mods/1119?tab=files&file_id=6442`, its file under Old files |
+| Other versions or series before 1.4 | `https://www.nexusmods.com/diablo2resurrected/mods/1119?tab=files` (GitHub has no releases that old, and D2RLoader's website offers only the latest) |
 | A series, or several versions | `https://github.com/D2RLoader/D2RLoader/releases` |
 
 ## Motion
@@ -240,7 +241,7 @@ Subtle only, with no video and no hero rotation: the hero changes only when the 
 
 Target **WCAG 2.2 AA**: 4.5:1 for text, 3:1 for large text (24px, or 18.66px bold) and UI components. Measurements: [launcher shell contrast](../research/launcher-shell-contrast.md).
 - Every text token passes on `--bg`, `--panel` and `--hover`, as do white on `--button` (5.44) and on `--button-hover`; `src/gate/contrast.gate.test.ts` measures them. A quiet button's outline is at least 3:1.
-- Over the hero art, measured against the pixels behind each line at both window sizes: PD2R and Classic pass everywhere. On 09 less than 0.5% of the area behind a line is below the target, where a spark or a lit edge passes behind a letter.
+- Over the hero art, measured against the pixels behind each line at both window sizes: PD2R and Classic pass everywhere. On EOD less than 0.5% of the area behind a line is below the target, where a spark or a lit edge passes behind a letter.
 - Hero art has no visible credit line. Each hero has an accessible name (e.g. "Reign of the Warlock key art (official D2R promotional art)"). The art credit is not shown in the launcher.
 
 **Keyboard and focus** (drafted in #20; check them in implementation):
@@ -259,7 +260,7 @@ Official D2R promotional art, © Blizzard Entertainment, **never presented as mo
 | Product | Image | Framing |
 | --- | --- | --- |
 | PD2R | Reign of the Warlock key art | `55% center`, cover |
-| 09 | Assassin and Druid art, 2048×863 ([#262](https://github.com/Project-Resurrected/resurrected-launcher/issues/262)) | `2% 0%`, `cover` |
+| EOD | Assassin and Druid art, 2048×863 ([#262](https://github.com/Project-Resurrected/resurrected-launcher/issues/262)) | `2% 0%`, `cover` |
 | Classic | The five original classes around the portal, set at 88% to the right of a 1660×1080 black canvas | `100% 45%`, cover |
 
 The sidebar marks are vector tracings of the owner's brand sheet, one transparent SVG each in `src/art/mark-*.svg`, in the `--mark-*` colours of `src/tokens.css`.

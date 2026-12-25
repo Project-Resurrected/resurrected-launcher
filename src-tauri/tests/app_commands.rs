@@ -21,7 +21,7 @@ use resurrected_launcher_lib::app::{
 use resurrected_launcher_lib::catalog::{GameBuild, Platform, ReleaseManifest};
 use resurrected_launcher_lib::contract::{
     ErrorCode, GameLocation, LauncherError, OperationKind, Phase, ProductId, ProgressEvent,
-    Readiness, RelativePath, RunningGame, Versioned, CONTRACT_VERSION, LOADER_DOWNLOAD_PAGE,
+    Readiness, RelativePath, RunningGame, Versioned, CONTRACT_VERSION, LOADER_1_3_1_PAGE,
 };
 use resurrected_launcher_lib::game::GameHost;
 use resurrected_launcher_lib::install::download::Downloader;
@@ -983,11 +983,11 @@ fn loader_readiness_carries_guidance_from_the_assessed_manifest() {
     let guidance = state.loader_guidance.unwrap();
     assert_eq!(guidance.found, None);
     assert_eq!(guidance.allowed, r1.manifest.compatibility.loader_versions);
-    assert_eq!(guidance.download_page, LOADER_DOWNLOAD_PAGE);
+    assert_eq!(guidance.download_page, LOADER_1_3_1_PAGE);
 
     rig.invoke("open_loader_download_page", json!({ "product_id": "pd2r" }))
         .unwrap();
-    assert_eq!(*rig.desktop.opened.lock().unwrap(), [LOADER_DOWNLOAD_PAGE]);
+    assert_eq!(*rig.desktop.opened.lock().unwrap(), [LOADER_1_3_1_PAGE]);
     // "Check again" after the player installs the loader.
     fs::write(rig.game.d2r().join("D2RCore.dll"), b"core").unwrap();
     let state = rig.state();
@@ -1143,6 +1143,34 @@ fn get_d2rloader_opens_the_pinned_release_page() {
     assert_eq!(*rig.desktop.opened.lock().unwrap(), [page]);
 }
 
+// EOD and Classic pin 1.3.1-beta, PD2R 1.4: each button follows its own product's release.
+#[test]
+fn get_d2rloader_opens_each_products_own_version() {
+    let rig = Rig::new();
+    let pin = |id: &'static str, version: &'static str| {
+        move |m: &mut ReleaseManifest| {
+            m.product_id = ProductId(id.into());
+            m.compatibility.loader_versions = vec![version.into()];
+            m.compatibility.loader_builds.clear();
+        }
+    };
+    rig.publish_with(PD2R_1, pin("pd2r", "1.4.0-beta"));
+    rig.publish_with(FOREVER_1, pin("project-09", "1.3.1-beta"));
+    rig.publish_with(FOREVER_1, pin("project-classic", "1.3.1-beta"));
+    rig.start_up();
+    let old = "https://www.nexusmods.com/diablo2resurrected/mods/1119?tab=files&file_id=6442";
+    let new = "https://github.com/D2RLoader/D2RLoader/releases/tag/v1.4.0-beta";
+    for (product, page) in [("project-09", old), ("project-classic", old), ("pd2r", new)] {
+        rig.invoke(
+            "open_loader_download_page",
+            json!({ "product_id": product }),
+        )
+        .unwrap();
+        let opened = rig.desktop.opened.lock().unwrap().last().cloned();
+        assert_eq!(opened.as_deref(), Some(page), "{product}");
+    }
+}
+
 #[test]
 fn game_commands_take_no_paths_or_urls() {
     let rig = Rig::new();
@@ -1158,7 +1186,7 @@ fn game_commands_take_no_paths_or_urls() {
         json!({ "product_id": "pd2r", "url": "https://evil.example" }),
     )
     .unwrap();
-    assert_eq!(*rig.desktop.opened.lock().unwrap(), [LOADER_DOWNLOAD_PAGE]);
+    assert_eq!(*rig.desktop.opened.lock().unwrap(), [LOADER_1_3_1_PAGE]);
     assert_eq!(rig.state().location.unwrap().location.path, rig.game.d2r());
 }
 
@@ -2200,7 +2228,7 @@ fn hashes(dir: &Path) -> std::collections::BTreeMap<PathBuf, String> {
     found
 }
 
-/// The release gate for staged 09 and Classic packages. `STAGED_RELEASES` is a folder
+/// The release gate for staged EOD and Classic packages. `STAGED_RELEASES` is a folder
 /// laid out as [`stage`] reads it, with `old` and `new` per product; `STAGED_D2R` is a
 /// D2R folder with the tested game build and D2RLoader 1.3.1, of which only
 /// `D2R.exe`, `D2RLoader.exe` and `D2RCore.dll` are copied. No game starts.

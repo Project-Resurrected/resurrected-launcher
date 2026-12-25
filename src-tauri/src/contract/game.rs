@@ -142,8 +142,14 @@ pub struct LoaderGuidance {
     pub needed_by: Vec<ProductId>,
 }
 
-/// D2RLoader's website, for pins older than its GitHub releases (before 1.4).
-pub const LOADER_DOWNLOAD_PAGE: &str = "https://d2rloader.net/download.html";
+/// D2RLoader's Nexus Mods files, with earlier versions under "Old files": for pins older than its
+/// GitHub releases (before 1.4). D2RLoader's own website downloads only the latest version.
+pub const LOADER_DOWNLOAD_PAGE: &str =
+    "https://www.nexusmods.com/diablo2resurrected/mods/1119?tab=files";
+
+/// The D2RLoader 1.3.1-beta file there, which Era of Destruction and Resurrected Classic pin.
+pub const LOADER_1_3_1_PAGE: &str =
+    "https://www.nexusmods.com/diablo2resurrected/mods/1119?tab=files&file_id=6442";
 
 /// D2RLoader's GitHub releases: one `tag/v<version>` page per release from 1.4.0-beta.
 pub const LOADER_RELEASES_PAGE: &str = "https://github.com/D2RLoader/D2RLoader/releases";
@@ -301,7 +307,7 @@ mod tests {
             json!({
                 "found": null,
                 "allowed": ["1.3.1-beta"],
-                "download_page": "https://d2rloader.net/download.html",
+                "download_page": "https://www.nexusmods.com/diablo2resurrected/mods/1119?tab=files",
                 "needed_by": ["pd2r"]
             }),
         );

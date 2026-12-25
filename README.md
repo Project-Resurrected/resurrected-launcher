@@ -8,11 +8,11 @@ Resurrected Launcher installs, updates and starts Diablo II: Resurrected mods. I
 ## Products
 
 - **Project Diablo 2: Resurrected**: alpha, available now.
-- **Resurrected 09**: Lord of Destruction as it played in 1.09d.
+- **Era of Destruction** (EOD): Lord of Destruction as it played in 1.09d.
 - **Resurrected Classic**: Diablo II as it played in 1.06b, before the expansion.
 
 PD2R and the other two need different D2RLoader versions, and one Diablo II: Resurrected folder holds one
-D2RLoader. To play both, keep a second copy of the game folder and choose it under Settings → 09 or Classic.
+D2RLoader. To play both, keep a second copy of the game folder and choose it under Settings → EOD or Classic.
 
 ## Features
 
@@ -34,13 +34,15 @@ Download `Project-Resurrected_<version>_x64-setup.exe` from the [Releases page](
 
 - Windows 10 (22H2) or Windows 11, 64-bit
 - Your own Diablo II: Resurrected installation
-- [D2RLoader](https://github.com/D2RLoader/D2RLoader/releases). The launcher tells you if it is missing or the wrong version, and its **Get D2RLoader** button opens the version you need.
+- D2RLoader: [1.4](https://github.com/D2RLoader/D2RLoader/releases) for PD2R, or
+  [1.3.1-beta](https://www.nexusmods.com/diablo2resurrected/mods/1119?tab=files&file_id=6442) (on Nexus Mods, under
+  Old files) for EOD and Classic. The launcher tells you if it is missing or the wrong version, and its **Get D2RLoader** button opens the version you need.
 - An internet connection to install and update.
 
 ## Updates
 
 - The launcher updates itself.
-- Back up your saves before you update. Use Settings → PD2R, 09 or Classic → Open folder.
+- Back up your saves before you update. Use Settings → PD2R, EOD or Classic → Open folder.
 - A new game version can still reject or change saves. Going back to an older version does not restore them.
 
 ## Troubleshooting

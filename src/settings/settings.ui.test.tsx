@@ -50,7 +50,7 @@ describe("settings sub-nav", () => {
     const { user } = await openSettings("ready");
     expect(within(settings()).getByRole("heading", { name: "Settings", level: 2 })).toBeTruthy();
     const tabs = within(screen.getByRole("tablist", { name: "Settings sections" })).getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual(["PD2R", "09", "Classic", "Launcher", "Troubleshooting"]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["PD2R", "EOD", "Classic", "Launcher", "Troubleshooting"]);
     expect(tab("PD2R").getAttribute("aria-selected")).toBe("true");
     expect(within(settings()).getAllByRole("tabpanel")).toHaveLength(1);
     expect(panel().getAttribute("aria-labelledby")).toBe(tab("PD2R").id);
@@ -74,7 +74,7 @@ describe("settings sub-nav", () => {
     expect(tab("Launcher").tabIndex).toBe(-1);
     tab("PD2R").focus();
     await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(tab("09"));
+    expect(document.activeElement).toBe(tab("EOD"));
     await user.keyboard("{ArrowDown}{ArrowDown}");
     expect(document.activeElement).toBe(tab("Launcher"));
     expect(tab("Launcher").getAttribute("aria-selected")).toBe("true");
@@ -201,7 +201,7 @@ describe("the Settings dialog", () => {
     expect(panel().dataset.from).toBeUndefined();
     await user.click(tab("Launcher"));
     expect(panel().dataset.from).toBe("below");
-    await user.click(tab("09"));
+    await user.click(tab("EOD"));
     expect(panel().dataset.from).toBe("above");
   });
 
@@ -407,14 +407,14 @@ describe("Product folders section", () => {
 describe("product isolation", () => {
   it("changes and opens only the product whose section is shown", async () => {
     const { api, user } = await openSettings("09-ready", undefined, /· build 3\.4/);
-    expect(tab("09").getAttribute("aria-selected")).toBe("true");
+    expect(tab("EOD").getAttribute("aria-selected")).toBe("true");
     await user.click(screen.getByRole("button", { name: "Change…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Choose 09's D2R installation" });
+    const dialog = await screen.findByRole("dialog", { name: "Choose EOD's D2R installation" });
     const radios = await within(dialog).findAllByRole("radio");
     await user.click(radios.find((r) => r.getAttribute("aria-checked") !== "true" && !(r as HTMLInputElement).checked)!);
     await user.click(within(dialog).getByRole("button", { name: "Use this installation" }));
     await waitFor(() => expect(screen.queryByRole("dialog", NESTED)).toBeNull());
-    await user.click(within(within(panel()).getByRole("region", { name: "09 folders" })).getAllByRole("button")[0]);
+    await user.click(within(within(panel()).getByRole("region", { name: "EOD folders" })).getAllByRole("button")[0]);
     for (const name of ["detectGameLocations", "selectGameLocation", "openFolder"]) {
       const calls = api.calls.filter((c) => c.name === name);
       expect(calls.length, name).toBeGreaterThan(0);
@@ -431,7 +431,7 @@ describe("product isolation", () => {
 
   it("keeps the shared preferences out of every product section", async () => {
     const { user } = await openSettings("ready");
-    for (const name of ["PD2R", "09", "Classic"]) {
+    for (const name of ["PD2R", "EOD", "Classic"]) {
       await user.click(tab(name));
       expect(within(panel()).queryByRole("switch")).toBeNull();
       expect(within(panel()).getByRole("region", { name: "Game installation" })).toBeTruthy();
