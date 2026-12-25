@@ -8,6 +8,7 @@ import { ApiContext } from "../api/context";
 import { createFixtureApi, sceneByKey, type AccountFixture, type FixtureApi } from "../api/fixtures";
 import { seenKey } from "../product/ProductPage";
 import type { NewsState, ProgressEvent } from "../api/types";
+import { PRODUCTS } from "../products";
 import { createSelfUpdateFixture } from "../selfupdate/api";
 import { SelfUpdateProvider } from "../selfupdate/SelfUpdate";
 import { ToastProvider } from "../ui/Toast";
@@ -48,7 +49,7 @@ describe("shell", () => {
   it("shows the branding, products in spec order and the top-right account menu", async () => {
     mount("ready");
     await loaded();
-    expect(screen.getByText(BRANDING.name)).toBeTruthy();
+    expect(screen.getByRole("img", { name: BRANDING.name })).toBeTruthy();
     const sidebar = screen.getByRole("navigation", { name: "Launcher" });
     const products = within(screen.getByRole("list", { name: "Products" })).getAllByRole("button");
     expect(products.map((b) => b.textContent)).toEqual([
@@ -64,6 +65,27 @@ describe("shell", () => {
     expect(within(titlebar as HTMLElement).queryByRole("button", { name: /^Account/ })).toBeNull();
     const header = document.querySelector(".launcher-header")!;
     expect(await within(header as HTMLElement).findByRole("button", { name: "Account" })).toBeTruthy();
+  });
+
+  it("marks the current product in the sidebar, and none in Settings", async () => {
+    const { user } = mount("ready");
+    await loaded();
+    const at = () => screen.getByRole("list", { name: "Products" }).dataset.at;
+    expect(at()).toBe("pd2r");
+    await user.click(screen.getByRole("button", { name: "Resurrected Classic" }));
+    expect(at()).toBe("classic");
+    await user.click(screen.getByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("menuitem", { name: "Settings" }));
+    expect(at()).toBeUndefined();
+  });
+
+  it("the sidebar styles cover every product: colour, light and the edge bar's place", () => {
+    const css = readFileSync("src/shell/shell.css", "utf8");
+    PRODUCTS.forEach(({ hero }, i) => {
+      expect(css).toContain(`.products[data-at="${hero}"]`);
+      expect(css).toContain(`[data-mark="${hero}"] .sheen`);
+      if (i > 0) expect(css).toMatch(new RegExp(`li:nth-child\\(${i + 1}\\) \\[aria-current\\]\\) \\{\\s+--at: ${i};`));
+    });
   });
 
   it("opens on the last product, or PD2R", async () => {

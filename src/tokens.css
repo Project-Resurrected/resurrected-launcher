@@ -34,6 +34,21 @@
   --glow-hover: #e3353d8c; /* hover glow: --accent at 55% */
 }
 
+/* Sidebar marks, matched to the approved brand sheet. The files in src/art/mark-*.svg use these values. */
+:root {
+  --mark-red: #eb2e33; /* the swirl */
+  --mark-ivory: #f2eee6; /* PD2R */
+  --mark-ice: #7ba7d6; /* 09, light to shadow */
+  --mark-ice-mid: #6893c4;
+  --mark-ice-shade: #3b5e86;
+  --mark-crimson: #dc2b3d; /* Classic, light to shadow */
+  --mark-crimson-mid: #c62437;
+  --mark-crimson-low: #a5192a;
+  --mark-crimson-shade: #8f1625;
+  --mark-crimson-deep: #77121e;
+  --sheen: #ffffff59; /* the light that crosses a mark on hover */
+}
+
 /* Type scale for dialogs. */
 :root {
   --text-body: 16px;
@@ -48,7 +63,9 @@
   --dur-fast: 150ms; /* hover, press, focus, menus, closing dialogs */
   --dur-base: 200ms; /* dialogs, tabs, toasts, state changes */
   --dur-slow: 300ms; /* progress, hero art and text, large surfaces */
+  --dur-glide: 480ms; /* sidebar marks only: the long settle after a quick start */
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1); /* both ends eased: moves between states */
   --ease-out: cubic-bezier(0, 0, 0.2, 1); /* entering */
   --ease-in: cubic-bezier(0.4, 0, 1, 1); /* leaving */
+  --ease-glide: cubic-bezier(0.16, 1, 0.3, 1); /* sidebar marks: fast start, soft landing, no bounce */
 }

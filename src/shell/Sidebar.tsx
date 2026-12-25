@@ -1,5 +1,6 @@
 import type { SettingsTab } from "../settings";
 import { useApi } from "../api/context";
+import { SIDEBAR_MARKS } from "../art";
 import { PRODUCTS } from "../products";
 import { operationFailureText } from "../product/format";
 import { useToast } from "../ui/Toast";
@@ -38,7 +39,7 @@ export interface SidebarProps {
   onSelect: (view: View) => void;
 }
 
-/** Branding, the products in spec order (arrow keys move between them), and the community links at the bottom. */
+/** The project's mark, the products' marks in spec order (arrow keys move between them), and the community links. */
 export function Sidebar({ view, badges, onSelect }: SidebarProps) {
   const api = useApi();
   const toast = useToast();
@@ -46,17 +47,19 @@ export function Sidebar({ view, badges, onSelect }: SidebarProps) {
   return (
     <nav className="sidebar" aria-label="Launcher">
       <div className="brand">
-        <span className="glyph" aria-hidden="true">
-          {BRANDING.glyph}
-        </span>
-        <span className="name">{BRANDING.name}</span>
+        <img className="brand-mark" src={SIDEBAR_MARKS.project} alt={BRANDING.name} draggable={false} />
       </div>
-      <ul className="products" aria-label="Products" onKeyDown={arrowKeys(".item", "vertical")}>
+      <ul
+        className="products"
+        data-at={PRODUCTS.find((p) => p.id === current)?.hero}
+        aria-label="Products"
+        onKeyDown={arrowKeys(".item", "vertical")}
+      >
         {PRODUCTS.map((p, i) => {
           const active = p.id === current;
           const badge = badges[p.id];
           return (
-            <li key={p.id}>
+            <li key={p.id} data-mark={p.hero}>
               <button
                 type="button"
                 className="item"
@@ -64,6 +67,10 @@ export function Sidebar({ view, badges, onSelect }: SidebarProps) {
                 tabIndex={active || (current === null && i === 0) ? 0 : -1}
                 onClick={() => onSelect({ kind: "product", id: p.id })}
               >
+                <span className="logomark">
+                  <img src={SIDEBAR_MARKS[p.hero]} alt="" draggable={false} />
+                  <span className="sheen" />
+                </span>
                 <span className="item-name">{p.name}</span>
                 {badge && <BadgeView badge={badge} />}
               </button>

@@ -5,6 +5,10 @@ import pd2r from "./pd2r.webp?no-inline";
 import classic from "./classic.webp?no-inline";
 import nine from "./09.webp?no-inline";
 import mark from "./mark.svg?no-inline";
+import projectMark from "./mark-project.svg?no-inline";
+import pd2rMark from "./mark-pd2r.svg?no-inline";
+import nineMark from "./mark-09.svg?no-inline";
+import classicMark from "./mark-classic.svg?no-inline";
 import logo from "./d2r-logo.webp?no-inline";
 import nineSubtitle from "./09-subtitle.webp?no-inline";
 import classicSubtitle from "./classic-subtitle.webp?no-inline";
@@ -38,10 +42,18 @@ export const HERO_ART: Record<HeroProductId, HeroArt> = {
     "The Barbarian, Necromancer, Amazon, Sorceress and Paladin around a blue portal in official Diablo II: Resurrected artwork",
     "100% 45%",
   ),
-  "09": { ...official(nine, "Official Diablo II: Resurrected Assassin and Druid artwork", "10% 0%"), scrim: true },
+  "09": { ...official(nine, "Official Diablo II: Resurrected Assassin and Druid artwork", "2% 0%"), scrim: true },
 };
 
 export const MARK_SRC: string = mark;
+
+/** The sidebar's marks, traced from the approved brand sheet. */
+export const SIDEBAR_MARKS: Record<"project" | HeroProductId, string> = {
+  project: projectMark,
+  pd2r: pd2rMark,
+  "09": nineMark,
+  classic: classicMark,
+};
 
 export const LOGO_SRC: string = logo;
 

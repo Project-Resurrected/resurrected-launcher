@@ -55,10 +55,15 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 
 ## Layout
 
-**Sidebar** (220px, `--rail`):
-- Umbrella branding at the top: `/` glyph in accent at 44px, plus **Project Resurrected** in uppercase, 16px, weight 900. The label is provisional and lives in one swappable place.
-- A text-only product list in this order: Project Diablo 2: Resurrected, Resurrected 09, Resurrected Classic. The active product is white with a 2px accent inset, and the others are muted. Items are 16px apart vertically (16px padding each side of the name; #135).
-- Community links (GitHub, Discord, Ko-fi) sit at the bottom of the sidebar, 34px from the bottom edge.
+**Sidebar** (113px, `--rail`), marks only, from the owner's brand sheet:
+- The red Project Resurrected swirl at the top, 72px, above a 72px divider. The name is its accessible name; it is provisional and lives in one swappable place.
+- The products' marks in this order: ivory PD/2R, ice-blue 09, crimson C. Each is 64px in a 76px tile, 12px apart. The product's full name is the button's accessible name, and opens beside the mark on hover and keyboard focus.
+- Mark states, all in the product's own colour:
+  - **Idle**: the mark alone, in full colour.
+  - **Hover**: a `--panel` tile, a mark 8% larger, light crossing it once, a short bar at the window's edge and the name.
+  - **Selected**: a tile with a `--line` border, a full 40px edge bar and a faint glow. The name does not open on hover: the page shows it.
+  - **Focus**: the 3px `--focus` ring around the tile, and the name. **Pressed**: a mark 3% smaller.
+- Community links (GitHub, Discord, Ko-fi) are stacked at the bottom of the sidebar, 34px from the bottom edge.
 - There is no Home entry; the launcher opens on a product. D2R Tools does not appear.
 
 **Launcher header** (separate row below the 32px title bar, right-aligned over the main area; #363):
@@ -69,7 +74,7 @@ Type: system Arial (`Arial, Helvetica, sans-serif`), with no bundled font. Headi
 - A build without the account service (`unavailable`) renders a direct **Settings** button with a cog icon (no dropdown, no account label; [alpha-play-ui.md](alpha-play-ui.md), #328).
 - When a launcher self-update needs attention, the red dot appears on both the closed menu trigger and the **Settings** item inside the menu (or on the direct **Settings** button when the account service is unavailable), clearing when Settings opens.
 
-**Sidebar badges**: a small square after the product name shows progress %, `↑` (update), `●` (running) or `!` (error, on `--button`).
+**Sidebar badges**: a small square on the corner of the product's tile shows progress %, `↑` (update), `●` (running) or `!` (error, on `--button`).
 
 **Product page, Overview tab** (layout E, approved in #20):
 - Full-bleed hero art behind the whole main area, under a top, left and bottom gradient.
@@ -212,6 +217,7 @@ Every state keeps the hero, ribbon, title and description. The state appears in 
 
 Subtle only, with no video and no hero rotation: the hero changes only when the player picks a product.
 - Hero art fades in over 450ms ease-out. Hero copy lifts 8px and fades over 450ms.
+- Sidebar marks move with `--dur-glide` (480ms) and `--ease-glide`, which starts fast and lands softly without a bounce. Choosing a product glides the edge bar to it. The swirl turns a third of a turn on hover, over 960ms, and light crosses a mark in the same time. Nothing in the layout shifts. Under reduced motion each state shows at once, with no size change, turn or light.
 - Button background and transform transition over 150ms. Primary hover lifts 2px.
 - Progress width transitions over 300ms. The running dot pulses on a 1.6s cycle.
 - A busy button's spinner (a 14px square, three sides drawn) turns once every 800ms (#138). Under reduced motion it stays still.
@@ -243,8 +249,10 @@ Official D2R promotional art, © Blizzard Entertainment, **never presented as mo
 | Product | Image | Framing |
 | --- | --- | --- |
 | PD2R | Reign of the Warlock key art | `55% center`, cover |
-| 09 | Assassin and Druid art, 2048×863 ([#262](https://github.com/Project-Resurrected/resurrected-launcher/issues/262)) | `10% 0%`, `cover` |
+| 09 | Assassin and Druid art, 2048×863 ([#262](https://github.com/Project-Resurrected/resurrected-launcher/issues/262)) | `2% 0%`, `cover` |
 | Classic | The five original classes around the portal, set at 88% to the right of a 1660×1080 black canvas | `100% 45%`, cover |
+
+The sidebar marks are vector tracings of the owner's brand sheet, one transparent SVG each in `src/art/mark-*.svg`, in the `--mark-*` colours of `src/tokens.css`.
 
 Source URLs are in the prototype's `src/data.js`. The real app **bundles or caches** the art instead of hotlinking it, so heroes still show offline.
 

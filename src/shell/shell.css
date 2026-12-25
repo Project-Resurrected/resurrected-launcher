@@ -5,6 +5,7 @@
 :root {
   --titlebar-height: 32px;
   --header-height: 38px;
+  --rail-width: 113px;
 }
 
 .window {
@@ -15,7 +16,7 @@
   width: 100%;
   height: 100%;
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: var(--rail-width) 1fr;
   overflow: hidden;
   background: var(--bg);
 }
@@ -49,7 +50,7 @@
   position: absolute;
   z-index: 4;
   top: var(--titlebar-height);
-  left: 220px;
+  left: var(--rail-width);
   right: 0;
   display: flex;
   align-items: center;
@@ -180,82 +181,252 @@
 
 .sidebar {
   position: relative;
-  z-index: 1;
+  z-index: 3; /* a product's name opens over the hero copy (2) and under the header (4) */
   display: flex;
   flex-direction: column;
+  align-items: center;
   padding: 40px 0 34px;
   background: var(--rail);
   border-right: 1px solid var(--line);
 }
 
 .brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 24px 34px;
+  width: 72px;
+  padding-bottom: 22px;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--line);
 }
 
-.brand .glyph {
-  color: var(--accent);
-  font-size: 44px;
-  line-height: 1;
-  font-weight: 900;
+/* Marks are laid out at twice their size and halved: a moving layer keeps the bitmap it started with, so
+   scaling one up from its shown size would blur until it stops.
+   The swirl's three arms repeat every third of a turn, so it comes to rest looking unmoved. */
+.brand-mark {
+  display: block;
+  width: 144px;
+  height: 144px;
+  margin: -36px;
+  transform: scale(0.5);
+  will-change: transform;
+  transition: transform calc(2 * var(--dur-glide)) var(--ease-glide);
 }
 
-.brand .name {
-  font-size: 16px;
-  font-weight: 900;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  line-height: 1.25;
+.brand-mark:hover {
+  transform: scale(0.5) rotate(120deg);
 }
 
+/* Every tile is the same height, so the edge bar finds the current one by its place (--at).
+   Hover and selection never change the layout. */
 .products {
+  --tile: 76px;
+  --tile-gap: 12px;
+  --at: 0;
+  position: relative;
+  width: 100%;
   list-style: none;
+}
+
+.products:has(li:nth-child(2) [aria-current]) {
+  --at: 1;
+}
+
+.products:has(li:nth-child(3) [aria-current]) {
+  --at: 2;
+}
+
+.products [data-mark="pd2r"],
+.products[data-at="pd2r"] {
+  --brand: var(--mark-ivory);
+}
+
+.products [data-mark="09"],
+.products[data-at="09"] {
+  --brand: var(--mark-ice);
+}
+
+.products [data-mark="classic"],
+.products[data-at="classic"] {
+  --brand: var(--mark-crimson);
+}
+
+.products li {
+  position: relative;
+  width: var(--tile);
+  height: var(--tile);
+  margin: 0 auto var(--tile-gap);
+}
+
+/* The bar at the window's edge: one that glides to the current product, and a short one per hovered tile. */
+.products::before,
+.products li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 18px;
+  width: 3px;
+  height: 40px;
+  background: var(--brand);
+  transition:
+    transform var(--dur-glide) var(--ease-glide),
+    background var(--dur-slow) var(--ease-standard),
+    opacity var(--dur-base) var(--ease-standard);
+}
+
+.products::before {
+  transform: translateY(calc(var(--at) * (var(--tile) + var(--tile-gap))));
+}
+
+.products:not([data-at])::before {
+  opacity: 0;
+}
+
+.products li::before {
+  left: calc((var(--tile) - var(--rail-width) + 1px) / 2);
+  opacity: 0;
+  transform: scaleY(0);
+}
+
+.products li:hover:not(:has([aria-current]))::before {
+  opacity: 1;
+  transform: scaleY(0.35);
+}
+
+/* The product's colour, cast on the rail behind the current tile. */
+.products li::after {
+  content: "";
+  position: absolute;
+  inset: calc((var(--tile) - var(--rail-width) + 1px) / 2);
+  background: radial-gradient(closest-side, var(--brand), transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-glide) var(--ease-glide);
+}
+
+.products li:has([aria-current])::after {
+  opacity: 0.2;
 }
 
 .sidebar .item {
   width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 16px 24px;
-  text-align: left;
+  height: 100%;
+  display: grid;
+  place-items: center;
+}
+
+.item::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  background: var(--panel);
+  opacity: 0;
+  transform: scale(0.86);
+  transition:
+    opacity var(--dur-base) var(--ease-standard),
+    transform var(--dur-glide) var(--ease-glide);
+}
+
+.item:hover::before,
+.item[aria-current]::before {
+  opacity: 1;
+  transform: none;
+}
+
+.item[aria-current]::before {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.logomark {
+  position: relative;
+  z-index: 2;
+  width: 128px;
+  height: 128px;
+  margin: -32px;
+  overflow: hidden;
+  transform: scale(0.5);
+  will-change: transform;
+  transition: transform var(--dur-glide) var(--ease-glide);
+}
+
+.logomark img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.item:hover .logomark {
+  transform: scale(0.54);
+}
+
+.item:active .logomark {
+  transform: scale(0.485);
+  transition-duration: var(--dur-fast);
+}
+
+/* Light crosses the mark once as the pointer arrives, cut to the mark's own shape. It is a moving background,
+   not a moving child: a child on its own layer lets a hairline of light through at the mask's edge. */
+.sheen {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 42%, var(--sheen) 50%, transparent 58%) 100% 0 / 300% 100% no-repeat;
+  mask-size: 100% 100%;
+}
+
+[data-mark="pd2r"] .sheen {
+  mask-image: url("../art/mark-pd2r.svg?no-inline");
+}
+
+[data-mark="09"] .sheen {
+  mask-image: url("../art/mark-09.svg?no-inline");
+}
+
+[data-mark="classic"] .sheen {
+  mask-image: url("../art/mark-classic.svg?no-inline");
+}
+
+.item:hover .sheen {
+  background-position: 0 0;
+  transition: background-position calc(2 * var(--dur-glide)) var(--ease-out);
+}
+
+/* The product's name, beside its mark on hover or keyboard focus. It stays the button's name when unseen. */
+.item-name {
+  position: absolute;
+  z-index: 3;
+  left: calc(100% + 28px);
+  top: 50%;
+  padding: 10px 14px;
   font-size: 14px;
   font-weight: 700;
   line-height: 1.3;
-  color: var(--muted);
+  white-space: nowrap;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-8px, -50%);
   transition:
-    color var(--dur-fast) var(--ease-standard),
-    box-shadow var(--dur-base) var(--ease-standard);
+    opacity var(--dur-fast) var(--ease-standard),
+    transform var(--dur-slow) var(--ease-glide);
 }
 
-.sidebar .item:hover {
-  color: var(--text);
-}
-
-.sidebar .item[aria-current] {
-  color: var(--text);
-  box-shadow: inset 2px 0 var(--accent);
-}
-
-/* Items touch the window's left edge, so their ring is inset too. */
-.sidebar .item:focus-visible {
-  outline-offset: -3px;
+.item:hover:not([aria-current]) .item-name,
+.item:focus-visible .item-name {
+  opacity: 1;
+  transform: translate(0, -50%);
 }
 
 .social {
   margin-top: auto;
   display: flex;
-  gap: 12px;
-  padding: 0 13px;
+  flex-direction: column;
 }
 
 .social-link {
   display: grid;
   place-items: center;
   width: 46px;
-  height: 46px;
+  height: 42px;
   color: var(--muted);
   transition: color var(--dur-fast) var(--ease-standard);
 }
@@ -265,19 +436,31 @@
 }
 
 .social-icon {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   fill: currentColor;
+  transition: transform var(--dur-glide) var(--ease-glide);
 }
 
+.social-link:hover .social-icon {
+  transform: scale(1.1);
+}
+
+/* On the tile's top right corner, ringed in the rail's colour so it reads over the mark. */
 .badge {
-  margin-left: auto;
-  flex: none;
-  padding: 2px 6px;
-  font-size: 10px;
+  position: absolute;
+  z-index: 3;
+  top: -5px;
+  right: -5px;
+  min-width: 24px;
+  padding: 2px 5px;
+  font-size: 12px;
   font-weight: 800;
+  line-height: 16px;
+  text-align: center;
   color: var(--text);
   background: var(--line);
+  border: 2px solid var(--rail);
 }
 
 .badge-progress {
@@ -286,6 +469,24 @@
 
 .badge-error {
   background: var(--button);
+}
+
+/* styles.css turns the transitions off; here the marks also keep their size and place.
+   Tile, edge bar, glow and name still show each state, at once. */
+@media (prefers-reduced-motion: reduce) {
+  .brand-mark:hover,
+  .item:hover .logomark,
+  .item:active .logomark {
+    transform: scale(0.5);
+  }
+
+  .social-link:hover .social-icon {
+    transform: none;
+  }
+
+  .sheen {
+    display: none;
+  }
 }
 
 .main {
