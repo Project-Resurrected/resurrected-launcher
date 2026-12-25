@@ -10,8 +10,10 @@ import { HeroArt } from "../product/Hero";
 import { PRODUCTS } from "../products";
 import { Ghosted, GHOST_MAX_MS, MOTION } from "./motion";
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await Promise.resolve();
+  document.querySelectorAll(".ghost-out").forEach((g) => g.remove()); // a dialog's copy is on the body
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -95,6 +97,18 @@ describe("ghost copies of a view", () => {
     const copy = document.querySelector(".ghost-out")!;
     expect(copy.parentElement!.lastElementChild).toBe(copy);
   });
+});
+
+it("a copy keeps the place its scroller was at", async () => {
+  motion(false);
+  const user = userEvent.setup();
+  render(<Opener />);
+  await user.click(screen.getByText("open"));
+  // jsdom lays nothing out, so a scroll position is only what was last set.
+  screen.getByText("body").scrollTop = 120;
+  await user.keyboard("{Escape}");
+  await act(async () => {});
+  expect(document.querySelector(".ghost-out p")!.scrollTop).toBe(120);
 });
 
 describe("view switches are never see-through", () => {

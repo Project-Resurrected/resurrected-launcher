@@ -154,6 +154,48 @@ describe("the Settings dialog", () => {
     expect(settings()).toBeTruthy();
   });
 
+  // A dismissed notification or a button that turns disabled drops focus on the body.
+  it("Tab and Esc still work once focus has left the dialog", async () => {
+    const { user } = await openSettings("ready");
+    (document.activeElement as HTMLElement).blur();
+    await user.tab();
+    expect(settings().contains(document.activeElement)).toBe(true);
+
+    await user.click(within(panel()).getByRole("button", { name: "Change…" }));
+    await screen.findByRole("dialog", NESTED);
+    (document.activeElement as HTMLElement).blur();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", NESTED)).toBeNull();
+    expect(settings()).toBeTruthy();
+    (document.activeElement as HTMLElement).blur();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a dialog opened from it isn't inside it, so its entrance can't clip or shift that dialog", async () => {
+    const { user } = await openSettings("ready");
+    await user.click(within(panel()).getByRole("button", { name: "Change…" }));
+    expect(settings().contains(await screen.findByRole("dialog", NESTED))).toBe(false);
+  });
+
+  it("opening it again reads the state again, as a section that couldn't read it says", async () => {
+    let fail = true;
+    const { user } = await openSettings(
+      "ready",
+      (a) => {
+        const read = a.getProductState.bind(a);
+        a.getProductState = (id) => (fail && id === "pd2r" ? reject("internal")() : read(id));
+      },
+      /couldn't be read/,
+    );
+    expect(within(panel()).getByText(/Reopen Settings to try again/)).toBeTruthy();
+    fail = false;
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Account" }));
+    await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
+    expect(await within(panel()).findByText(/build 3\.3\.0/)).toBeTruthy();
+  });
+
   it("a new section arrives from the side its tab is on", async () => {
     const { user } = await openSettings("ready");
     expect(panel().dataset.from).toBeUndefined();
@@ -177,6 +219,9 @@ describe("the Settings dialog", () => {
       expect(body, name).toContain("transform");
       expect(body, name).not.toContain("opacity");
     }
+    // The edge fades are clear at rest, and scrolling is what shows them.
+    expect(rule(".spanel::before,\n.spanel::after")).toMatch(/opacity: 0;[\s\S]*animation: edge linear both;/);
+    expect(css).toMatch(/@keyframes edge \{\s*to \{\s*opacity: 1;/);
   });
 });
 

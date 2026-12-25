@@ -49,7 +49,7 @@ function Window({ product, open, tab }: ShellProps) {
   const api = useApi();
   const { products, refresh, dismissBackups } = useProducts(api);
   const [currentId, setCurrentId] = useState(() => initialProduct(product));
-  /** The section Settings opened on, or null while it is closed. */
+  /** The section Settings shows, or null while it is closed. */
   const [settings, setSettings] = useState<SettingsTab | null>(null);
   /** The Quit dialog: for the product a tray Quit asked about, or (null) the busy one. */
   const [quit, setQuit] = useState<{ productId: string | null } | null>(open === "quit" ? { productId: null } : null);
@@ -151,7 +151,7 @@ function Window({ product, open, tab }: ShellProps) {
         )}
       </main>
       {settings !== null && !installing && (
-        <Settings initialTab={settings} products={products} refresh={refresh} onClose={() => setSettings(null)} />
+        <Settings tab={settings} onTab={setSettings} products={products} refresh={refresh} onClose={() => setSettings(null)} />
       )}
     </div>
   );

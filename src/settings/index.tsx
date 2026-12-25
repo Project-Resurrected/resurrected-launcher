@@ -1,5 +1,5 @@
 // Settings (spec: Settings, concept C): a large dialog over the page, with the sections on the left and one panel at a time.
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { SIDEBAR_MARKS } from "../art";
 import type { useProducts } from "../product/store";
 import { PRODUCTS, productById } from "../products";
@@ -18,23 +18,29 @@ export const SETTINGS_TABS: readonly [SettingsTab, string][] = [
 ];
 
 export interface SettingsProps extends Pick<ReturnType<typeof useProducts>, "products" | "refresh"> {
-  initialTab?: SettingsTab;
+  tab: SettingsTab;
+  onTab: (tab: SettingsTab) => void;
   onClose: () => void;
 }
 
-export function Settings({ initialTab = PRODUCTS[0].id, products, refresh, onClose }: SettingsProps) {
-  // `from` is where the last switch came from, so the new section arrives from that side.
-  const [{ tab, from }, setTab] = useState<{ tab: SettingsTab; from?: "above" | "below" }>({ tab: initialTab });
+export function Settings({ tab, onTab, products, refresh, onClose }: SettingsProps) {
+  /** The side the shown section's tab is on, seen from the last one: the section arrives from there. */
+  const [from, setFrom] = useState<"above" | "below">();
   const base = useId();
   const product = productById(tab);
   const layer = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
-  useFocusTrap(dialog, true);
+  useFocusTrap(dialog, { toasts: true, onEscape: onClose });
   useExitGhost(layer);
+  // Opening Settings reads the state again, as a section that couldn't read it says.
+  useEffect(() => void refresh(), [refresh]);
 
   const place = (key: SettingsTab) => SETTINGS_TABS.findIndex(([k]) => k === key);
-  const select = (key: SettingsTab) =>
-    setTab((now) => (now.tab === key ? now : { tab: key, from: place(key) > place(now.tab) ? "below" : "above" }));
+  const select = (key: SettingsTab) => {
+    if (key === tab) return;
+    setFrom(place(key) > place(tab) ? "below" : "above");
+    onTab(key);
+  };
 
   return (
     <div
@@ -53,11 +59,6 @@ export function Settings({ initialTab = PRODUCTS[0].id, products, refresh, onClo
         aria-modal="true"
         aria-labelledby={`${base}-title`}
         tabIndex={-1}
-        onKeyDown={(e) => {
-          if (e.key !== "Escape") return;
-          e.stopPropagation();
-          onClose();
-        }}
       >
         <div className="snav">
           <h2 id={`${base}-title`}>Settings</h2>

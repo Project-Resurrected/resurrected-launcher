@@ -247,7 +247,7 @@ Target **WCAG 2.2 AA**: 4.5:1 for text, 3:1 for large text (24px, or 18.66px bol
 - Tab order: window controls (minimise, close) → account/settings menu → sidebar → tabs → main action and its row (or the Patch Notes action) → main content → news feed.
 - Arrow keys move within the sidebar list, the tab list and open menus. Enter and Space activate. The vertical Settings section list takes ← → as well as ↑ ↓ (#127).
 - Esc closes the open menu or dialog, the topmost first.
-- Dialogs trap focus and return it to the control that opened them. Menus return focus to the control that opened them (`⋯` or the account/settings menu trigger).
+- Dialogs trap focus, take Tab and Esc even when a disabled or removed control has dropped it, and return it to the control that opened them. Menus return focus to the control that opened them (`⋯` or the account/settings menu trigger).
 - Every focusable element shows the 2px `--focus` ring at a 3px offset, at once: it never animates. Selection is a fill, never an outline. The window controls use an **inset** ring, because an outset ring is clipped at the window's top edge.
 - Tabs use `tablist`/`tab`/`tabpanel` roles. The Overview attention dot has an accessible label ("needs attention").
 - Disabled controls keep their visible label and explain why next to them (e.g. "Quit the game to change this").

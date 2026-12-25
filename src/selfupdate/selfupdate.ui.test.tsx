@@ -355,6 +355,20 @@ describe("toasts", () => {
     expect(accountTrigger().textContent).toBe("Account");
   });
 
+  it("Settings is hidden by the restarting screen and comes back on the same section", async () => {
+    useFakeClock();
+    const { user } = mount("ready");
+    await settle();
+    await user.click(accountTrigger());
+    await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
+    await user.click(screen.getByRole("tab", { name: "Launcher" }));
+    await user.click(within(screen.getByRole("tabpanel", { name: "Launcher" })).getByRole("button", { name: "Restart to update" }));
+    expect(screen.getByText("Updating the launcher…")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    await advance(100);
+    expect(screen.getByRole("tab", { name: "Launcher" }).getAttribute("aria-selected")).toBe("true");
+  });
+
   it("updated with release notes opens What's new once, instead of the Updated toast (#189)", async () => {
     const { user, su } = mount("updated-notes");
     const dialog = await screen.findByRole("dialog", { name: "What's new in launcher 1.3.0" });

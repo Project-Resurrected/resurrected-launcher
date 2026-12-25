@@ -192,8 +192,10 @@
   opacity: 1;
 }
 
-.snav [role="tab"]:hover img {
-  transform: scale(1.08);
+@media (prefers-reduced-motion: no-preference) {
+  .snav [role="tab"]:hover img {
+    transform: scale(1.08);
+  }
 }
 
 .snav [role="tab"]:nth-child(4) {
@@ -267,7 +269,7 @@
   background: linear-gradient(var(--control), transparent);
   opacity: 0;
   pointer-events: none;
-  animation: fade-out linear reverse both;
+  animation: edge linear both;
   animation-timeline: --settings;
   animation-range: 0 28px;
 }
@@ -275,8 +277,14 @@
 .spanel::after {
   inset: auto 30px 0 0;
   transform: scaleY(-1);
-  animation-direction: normal;
+  animation-direction: reverse;
   animation-range: calc(100% - 28px) 100%;
+}
+
+@keyframes edge {
+  to {
+    opacity: 1;
+  }
 }
 
 /* A group: a small label, then a card with a row per setting between hairlines. */
@@ -337,8 +345,11 @@
   text-align: right;
 }
 
-.fine {
+.sscroll > .fine {
   margin-top: -8px;
+}
+
+.fine {
   font-size: 15px;
   color: var(--hero-copy);
   text-wrap: balance;
@@ -348,7 +359,7 @@
   display: flex;
   align-items: center;
   padding: 0 27px;
-  font-size: 14px;
+  font-size: 15px;
   color: var(--muted);
   border-top: 1px solid var(--line);
 }
