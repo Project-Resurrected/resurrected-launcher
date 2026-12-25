@@ -1,6 +1,6 @@
-import type { HeroProductId } from "./art";
-// The one table of "About <product>" pages, also bundled by Rust (`app::news`).
-import PRODUCT_PAGES from "./product-pages.json";
+import { LOCKUP_SRC, type HeroProductId } from "./art";
+// Short names and "About <product>" pages, also bundled by Rust (`app::news`).
+import TABLE from "./products.json";
 
 /** A product as the sidebar and product page show it. Display copy is provisional (GLOSSARY.md). */
 export interface Product {
@@ -9,21 +9,15 @@ export interface Product {
   hero: HeroProductId;
   /** Display name, in the sidebar and dialogs. */
   name: string;
-  /** Short name for buttons and Patch Notes titles ("PD2R"). */
+  /** Short name for buttons, Settings and Patch Notes titles ("PD2R"). */
   short: string;
-  /** Ribbon tag above the title. */
+  /** Ribbon tag above the title; "Coming soon" until the catalog offers a release. */
   ribbon: string;
-  /** The extra line of the logo lockup: above (PD2R) or below (09) the Diablo II: Resurrected logo. */
+  /** The rest of the logo lockup: art above the Diablo II: Resurrected logo (PD2R) or below it. */
   wordmark: { above?: string; below?: string };
   /** The hero title: always exactly these two lines. */
   title: [string, string];
   description: string;
-  /** False for products without a release (09 today): no tabs, no install. */
-  hasRelease: boolean;
-  /** "About <product>" (products without a release) opens a public page: the product has an
-   *  entry in `product-pages.json`. 09 has no public page yet, so its About opens
-   *  "Follow for updates on Discord" instead (issue 135). */
-  aboutPage: boolean;
 }
 
 /** In the spec's sidebar order. */
@@ -32,25 +26,31 @@ export const PRODUCTS: readonly Product[] = [
     id: "pd2r",
     hero: "pd2r",
     name: "Project Diablo 2: Resurrected",
-    short: "PD2R",
-    wordmark: { above: "Project" },
+    short: TABLE["pd2r"].short,
+    wordmark: { above: LOCKUP_SRC.pd2r },
     ribbon: "Playable alpha",
     title: ["The game you know.", "A world reborn."],
     description: "The Project Diablo 2 experience, rebuilt on Diablo II: Resurrected.",
-    hasRelease: true,
-    aboutPage: "pd2r" in PRODUCT_PAGES,
   },
   {
     id: "project-09",
     hero: "09",
-    name: "Diablo II: Resurrected 09",
-    short: "09",
-    wordmark: { below: "09" },
-    ribbon: "Coming soon",
+    name: "Era of Destruction",
+    short: TABLE["project-09"].short,
+    wordmark: { below: LOCKUP_SRC["09"] },
+    ribbon: "Patch 1.09d",
     title: ["An earlier era.", "A world revisited."],
-    description: "Lord of Destruction 1.09d, ported to Diablo II: Resurrected.",
-    hasRelease: false,
-    aboutPage: "project-09" in PRODUCT_PAGES,
+    description: "Lord of Destruction as it played in 1.09d, with D2R's graphics, sound and interface.",
+  },
+  {
+    id: "project-classic",
+    hero: "classic",
+    name: "Resurrected Classic",
+    short: TABLE["project-classic"].short,
+    wordmark: { below: LOCKUP_SRC.classic },
+    ribbon: "Patch 1.06b",
+    title: ["Before the expansion.", "Where it began."],
+    description: "Diablo II as it played in 1.06b: five classes, four acts and no expansion.",
   },
 ];
 

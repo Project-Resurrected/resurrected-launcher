@@ -309,7 +309,7 @@ fn first_game_registers_once_before_departure_and_reloads_progress() {
     assert_eq!(r.host.processes.lock().unwrap()[0].pid, PID);
     r.host.processes.lock().unwrap().clear();
     wait_until("exit", || {
-        r.launcher.exit_watches.load(Ordering::SeqCst) == 0
+        r.launcher.exit_watches.lock().unwrap().is_empty()
     });
     r.play().unwrap();
     for (name, bytes) in progressed {
@@ -318,7 +318,7 @@ fn first_game_registers_once_before_departure_and_reloads_progress() {
     assert_eq!(revisions(), 3);
     r.host.processes.lock().unwrap().clear();
     wait_until("second exit", || {
-        r.launcher.exit_watches.load(Ordering::SeqCst) == 0
+        r.launcher.exit_watches.lock().unwrap().is_empty()
     });
 }
 
@@ -369,7 +369,7 @@ fn alpha_play_spawns_the_isolated_profile_and_syncs_on_departure_and_exit() {
         r.world.server("a", "softcore").len() == 3
     });
     wait_until("the receipt", || r.committed());
-    assert_eq!(r.launcher.exit_watches.load(Ordering::SeqCst), 0);
+    assert!(r.launcher.exit_watches.lock().unwrap().is_empty());
     assert_eq!(r.standard(), standard, "Standard untouched");
     assert!(r.world.server("a", "hardcore").len() == 1);
 }
@@ -550,7 +550,7 @@ fn a_game_counts_as_closed_while_its_progress_still_uploads() {
     r.host.processes.lock().unwrap().clear();
     sending.recv_timeout(Duration::from_secs(30)).unwrap();
     state_event.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert_eq!(r.launcher.exit_watches.load(Ordering::SeqCst), 0);
+    assert!(r.launcher.exit_watches.lock().unwrap().is_empty());
     r.launcher.refuse_running_game(&r.root).unwrap();
     assert_eq!(r.world.server("a", "softcore").len(), 1, "still uploading");
 
@@ -839,7 +839,7 @@ impl Rig {
     fn end_game(&self) {
         self.host.processes.lock().unwrap().clear();
         wait_until("the exit watch", || {
-            self.launcher.exit_watches.load(Ordering::SeqCst) == 0
+            self.launcher.exit_watches.lock().unwrap().is_empty()
         });
     }
 }
@@ -1879,7 +1879,7 @@ fn the_same_departure_survives_old_bytes_and_an_incomplete_pair() {
     r.world.play(&files);
     r.host.processes.lock().unwrap().clear();
     wait_until("exit", || {
-        r.launcher.exit_watches.load(Ordering::SeqCst) == 0
+        r.launcher.exit_watches.lock().unwrap().is_empty()
     });
     r.play().unwrap();
     for (name, bytes) in files {
@@ -1888,7 +1888,7 @@ fn the_same_departure_survives_old_bytes_and_an_incomplete_pair() {
     assert_eq!(r.world.server("a", "softcore").len(), 2);
     r.host.processes.lock().unwrap().clear();
     wait_until("second exit", || {
-        r.launcher.exit_watches.load(Ordering::SeqCst) == 0
+        r.launcher.exit_watches.lock().unwrap().is_empty()
     });
 }
 

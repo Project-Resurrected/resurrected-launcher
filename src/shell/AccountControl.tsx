@@ -13,10 +13,9 @@ const PERSON = (
 );
 
 const COG = (
-  <svg className="account-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-    <circle cx="12" cy="12" r="3.2" />
-    <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" />
-    <circle cx="12" cy="12" r="6.5" />
+  <svg className="account-icon gear" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <path d="M10.3 3.2a1.8 1.8 0 0 1 3.4 0l.3 1a1.8 1.8 0 0 0 2.5 1l1-.4a1.8 1.8 0 0 1 2.3 2.4l-.5 1a1.8 1.8 0 0 0 1 2.4l1 .4a1.8 1.8 0 0 1 0 3.3l-1 .4a1.8 1.8 0 0 0-1 2.4l.5 1a1.8 1.8 0 0 1-2.4 2.3l-1-.4a1.8 1.8 0 0 0-2.4 1l-.3 1a1.8 1.8 0 0 1-3.4 0l-.3-1a1.8 1.8 0 0 0-2.4-1l-1 .4a1.8 1.8 0 0 1-2.4-2.3l.5-1a1.8 1.8 0 0 0-1-2.4l-1-.4a1.8 1.8 0 0 1 0-3.3l1-.4a1.8 1.8 0 0 0 1-2.4l-.5-1a1.8 1.8 0 0 1 2.4-2.4l1 .5a1.8 1.8 0 0 0 2.4-1z" />
+    <circle cx="12" cy="12.6" r="3.2" />
   </svg>
 );
 
@@ -41,7 +40,6 @@ interface AccountMenuItem {
   divider?: boolean;
   disabled?: boolean;
   disabledReason?: string;
-  current?: boolean;
   onSelect: () => void;
 }
 
@@ -73,7 +71,7 @@ export function signedInLabel(status: { account_id: string; display_name?: strin
  * Single top-right account and Settings menu in the launcher header row below window controls (#363).
  * - Signed in: shows the Discord display name, else a neutral "Signed in" label (never account_id), and menu affordance; Settings and Sign out live inside.
  * - Signed out / signing in: compact menu keeping Sign in / Cancel sign-in and Settings reachable.
- * - Unavailable (no account service): direct Settings button so Settings stays reachable with no misleading account label.
+ * - Unavailable (no account service): a gear that opens Settings, named on hover and focus, with no misleading account label.
  */
 export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlProps) {
   const { status, busy, signIn, cancelSignIn, signOut } = useAccount();
@@ -128,12 +126,13 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
       <div className="account-menu-wrap">
         <button
           type="button"
-          className="account-menu-trigger"
-          aria-current={settingsOpen ? "page" : undefined}
-          onClick={() => onOpenSettings()}
+          className="account-menu-trigger settings-gear"
+          aria-haspopup="dialog"
+          aria-expanded={settingsOpen}
+          onClick={onOpenSettings}
         >
           {COG}
-          <span className="account-name">Settings</span>
+          <span className="gear-name">Settings</span>
           <SettingsDot />
         </button>
       </div>
@@ -170,7 +169,6 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
         icon: COG,
         dot: true,
         divider: true,
-        current: settingsOpen,
         onSelect: onOpenSettings,
       },
     ];
@@ -187,7 +185,6 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
         label: "Settings",
         icon: COG,
         dot: true,
-        current: settingsOpen,
         onSelect: onOpenSettings,
       },
       {
@@ -213,7 +210,6 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
         label: "Settings",
         icon: COG,
         dot: true,
-        current: settingsOpen,
         onSelect: onOpenSettings,
       },
       {
@@ -244,7 +240,6 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
         icon: COG,
         dot: true,
         divider: true,
-        current: settingsOpen,
         onSelect: onOpenSettings,
       },
     ];
@@ -303,7 +298,6 @@ export function AccountControl({ settingsOpen, onOpenSettings }: AccountControlP
                   type="button"
                   role="menuitem"
                   tabIndex={-1}
-                  aria-current={item.current ? "page" : undefined}
                   aria-disabled={blocked || undefined}
                   aria-describedby={item.disabledReason ? `${menuId}-why-${item.id}` : undefined}
                   onClick={(e) => {

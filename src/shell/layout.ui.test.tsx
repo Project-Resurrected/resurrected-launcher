@@ -128,11 +128,11 @@ describe("the sidebar with every stylesheet loaded (issue 123)", () => {
 });
 
 describe("scrolling pages and the window controls (issue 135)", () => {
-  /** Rules that scroll a whole page, not a box inside a dialog or the news column (#328), whose max-height keeps it under the tabs. */
+  /** Rules that scroll a whole page, not a box inside a dialog (Settings is one) or the news column (#328), whose max-height keeps it under the tabs. */
   const pageScrollers = () =>
     sheets
       .flatMap((file) => rules(file).map((r) => ({ file, r })))
-      .filter(({ r }) => /auto|scroll/.test(r.style.overflowY || r.style.overflow) && !r.selectorText.includes(".dialog") && r.selectorText !== ".side");
+      .filter(({ r }) => /auto|scroll/.test(r.style.overflowY || r.style.overflow) && !r.selectorText.includes(".dialog") && ![".side", ".sscroll"].includes(r.selectorText));
 
   it("the window controls are --titlebar-height tall and the launcher header sits below the title bar", () => {
     const own = rules("src/shell/shell.css");
@@ -146,10 +146,15 @@ describe("scrolling pages and the window controls (issue 135)", () => {
 
   it("every page scroller starts below the title bar, so its scrollbar is clear of the close button", () => {
     const found = pageScrollers().map(({ r }) => r.selectorText);
-    expect(found).toEqual(expect.arrayContaining([".notes", ".spanel"]));
+    expect(found).toEqual(expect.arrayContaining([".notes"]));
     for (const { file, r } of pageScrollers()) {
       const top = r.style.marginTop || r.style.top || r.style.inset;
       expect([file, r.selectorText, top]).toEqual([file, r.selectorText, expect.stringMatching(/^var\(--titlebar-height\)/)]);
     }
+    // Settings is centred with 40px above it, and its layer lies under the title bar.
+    const settings = readFileSync("src/settings/settings.css", "utf8");
+    expect(settings).toMatch(/\.settings \{[^}]*height: min\(820px, 100% - 80px\)/);
+    expect(settings).toMatch(/\.settings-layer \{[^}]*z-index: 4;/);
+    expect(rules("src/shell/shell.css").find((r) => r.selectorText === ".titlebar")!.style.zIndex).toBe("5");
   });
 });

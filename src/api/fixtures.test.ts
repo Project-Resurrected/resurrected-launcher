@@ -32,14 +32,16 @@ describe("fixtures", () => {
       repair: "ready",
       manage: "ready",
       uninstall: "ready",
-      "coming-soon": "ready",
+      "coming-soon": "offline-empty",
       "quit-busy": "downloading",
       "ready-then-update": "ready",
       adopt: "install",
       "clean-install": "install",
     };
+    // "09-install" is 09's "install"; a product in PD2R's D2R folder needs its own loader.
+    const named = (key: string) => key.replace(/^(09|classic)-/, "").replace("shared-loader", "loader-missing");
     for (const s of SCENES) {
-      expect(journeyOf(s.state, (s.progressAtEnd ? s.progress?.at(-1) : s.progress?.[0]) ?? null), s.key).toBe(overlays[s.key] ?? s.key);
+      expect(journeyOf(s.state, (s.progressAtEnd ? s.progress?.at(-1) : s.progress?.[0]) ?? null), s.key).toBe(overlays[s.key] ?? named(s.key));
     }
   });
 
@@ -69,18 +71,18 @@ describe("selectApi", () => {
 describe("fixture API (#74 bindings)", () => {
   it("selectGameLocation indexes the latest detectGameLocations reply", async () => {
     const api = createFixtureApi("d2r-missing");
-    await expect(api.selectGameLocation(0)).rejects.toMatchObject({ code: "invalid_request" });
-    const found = await api.detectGameLocations();
-    const chosen = await api.selectGameLocation(1);
+    await expect(api.selectGameLocation("pd2r", 0)).rejects.toMatchObject({ code: "invalid_request" });
+    const found = await api.detectGameLocations("pd2r");
+    const chosen = await api.selectGameLocation("pd2r", 1);
     expect(chosen).toEqual(found[1]);
-    await expect(api.selectGameLocation(found.length)).rejects.toMatchObject({ code: "invalid_request" });
+    await expect(api.selectGameLocation("pd2r", found.length)).rejects.toMatchObject({ code: "invalid_request" });
     expect((await api.getProductState("pd2r")).location).toEqual(found[1]);
   });
 
   it("selectGameLocation is refused while the game runs", async () => {
     const api = createFixtureApi("running");
-    await api.detectGameLocations();
-    await expect(api.selectGameLocation(0)).rejects.toMatchObject({ code: "game_running" });
+    await api.detectGameLocations("pd2r");
+    await expect(api.selectGameLocation("pd2r", 0)).rejects.toMatchObject({ code: "game_running" });
   });
 
   it("replays progress and advances one event per tick", async () => {
@@ -120,6 +122,6 @@ describe("fixture API (#74 bindings)", () => {
     expect(await api.openFolder("pd2r", "saves")).toBe(false);
     expect(await api.openFolder("pd2r", "product_plugins")).toBe(true);
     expect(await api.openFolder("pd2r", "product_plugins")).toBe(false);
-    expect(await api.openFolder(null, "global_plugins")).toBe(true);
+    expect(await api.openFolder("pd2r", "global_plugins")).toBe(true);
   });
 });

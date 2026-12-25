@@ -170,6 +170,8 @@ pub fn run() {
         }
         let window = window.build()?;
         position::restore(&window);
+        #[cfg(windows)]
+        refresh_shell_icons(&data);
         #[cfg(all(windows, not(debug_assertions)))]
         disable_browser_accelerator_keys(app);
         if !autostart {
@@ -195,6 +197,27 @@ fn window_size(work_area: Option<(f64, f64)>) -> (f64, f64) {
     match work_area {
         Some((w, h)) if w >= 1600.0 && h >= 900.0 => (1600.0, 900.0),
         _ => (1280.0, 720.0),
+    }
+}
+
+/// Tells Windows once that the app icon changed (#436): it caches icons by path, so
+/// shortcuts would keep the pre-0.3.0 icon after an update. Not in the installer,
+/// because Windows ignores this call from a 32-bit process.
+#[cfg(windows)]
+fn refresh_shell_icons(data: &std::path::Path) {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHChangeNotify(
+            event: i32,
+            flags: u32,
+            item1: *const std::ffi::c_void,
+            item2: *const std::ffi::c_void,
+        );
+    }
+    const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+    if std::fs::File::create_new(data.join("swirl-icon-refreshed")).is_ok() {
+        // SAFETY: this event takes no items.
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, 0, std::ptr::null(), std::ptr::null()) };
     }
 }
 

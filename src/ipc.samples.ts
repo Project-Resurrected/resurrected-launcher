@@ -410,14 +410,20 @@ export default {
         "1.4.x"
       ],
       "download_page": "https://example.invalid/loader",
-      "found": "1.3.1"
+      "found": "1.3.1",
+      "needed_by": [
+        "pd2r"
+      ]
     },
     {
       "allowed": [
         "1.4.x"
       ],
       "download_page": "https://example.invalid/loader",
-      "found": null
+      "found": null,
+      "needed_by": [
+        "pd2r"
+      ]
     }
   ],
   "NewsState": {
@@ -501,6 +507,7 @@ export default {
       "catalog": {
         "status": "not_refreshed"
       },
+      "coming_soon": false,
       "installed": {
         "d2r_location": "D2R",
         "display_version": "0.8.1",
@@ -519,7 +526,10 @@ export default {
           "1.4.x"
         ],
         "download_page": "https://example.invalid/loader",
-        "found": "1.3.1"
+        "found": "1.3.1",
+        "needed_by": [
+          "pd2r"
+        ]
       },
       "location": {
         "build": "3.4.95032",
@@ -544,6 +554,7 @@ export default {
         "pid": 7,
         "since": 1
       },
+      "running_product": "pd2r",
       "startup_failed": {
         "exit_code": 1
       }
@@ -553,6 +564,7 @@ export default {
       "catalog": {
         "status": "not_refreshed"
       },
+      "coming_soon": false,
       "installed": null,
       "loader_guidance": null,
       "location": null,
@@ -564,6 +576,7 @@ export default {
       "recommended": null,
       "running": null,
       "running_game": null,
+      "running_product": null,
       "startup_failed": null
     }
   ],

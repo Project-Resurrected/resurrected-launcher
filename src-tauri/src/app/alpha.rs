@@ -312,11 +312,11 @@ impl Launcher {
         }
     }
 
-    /// `game_running` while an exit watch runs (a Play may be in its loader
+    /// `game_running` while an exit watch runs for `root` (a Play may be in its loader
     /// hand-off with nothing listed yet) or a process runs under `root`. A listing
     /// failure refuses too.
     pub(super) fn refuse_running_game(&self, root: &Path) -> Result<(), LauncherError> {
-        if self.exit_watches.load(Ordering::SeqCst) > 0 || !self.games_under(root)?.is_empty() {
+        if self.watched(root).is_some() || !self.games_under(root)?.is_empty() {
             return Err(LauncherError::new(
                 ErrorCode::GameRunning,
                 "a game is running",

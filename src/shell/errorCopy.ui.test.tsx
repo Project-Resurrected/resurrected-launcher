@@ -125,8 +125,8 @@ describe("install inspection (#272)", () => {
     await screen.findByRole("button", { name: "Install" });
     await waitFor(() => expect(calls(api, "inspectOperation")).toHaveLength(1));
     await act(async () => {
-      await api.detectGameLocations();
-      await api.selectGameLocation(1);
+      await api.detectGameLocations("pd2r");
+      await api.selectGameLocation("pd2r", 1);
     });
     await waitFor(() => expect(calls(api, "inspectOperation").length).toBeGreaterThan(1));
   });

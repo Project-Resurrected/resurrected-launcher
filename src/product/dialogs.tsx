@@ -30,30 +30,31 @@ export function LocationDialog({ product, onClose }: { product: Product; onClose
 
   useEffect(() => {
     let live = true;
-    api.detectGameLocations().then(
+    api.detectGameLocations(product.id).then(
       (l) => live && setLocations(l),
       () => live && setLocations([]),
     );
     return () => {
       live = false;
     };
-  }, [api]);
+  }, [api, product.id]);
+
+  /** Why the location can't change now, or `other`. */
+  const refusal = (e: unknown, other: string) => {
+    const code = isLauncherError(e) ? e.code : null;
+    if (code === "game_running") return "Quit the game to change this.";
+    if (code === "operation_in_progress") return "Wait for the running operation to finish, then try again.";
+    return other;
+  };
 
   const use = async () => {
     setUsing(true);
     setError(null);
     try {
-      await api.selectGameLocation(picked);
+      await api.selectGameLocation(product.id, picked);
       onClose(true);
     } catch (e) {
-      const code = isLauncherError(e) ? e.code : null;
-      setError(
-        code === "game_running"
-          ? "Quit the game to change this."
-          : code === "operation_in_progress"
-            ? "Wait for the running operation to finish, then try again."
-            : "That installation can't be used any more. Pick another, or browse for one.",
-      );
+      setError(refusal(e, "That installation can't be used any more. Pick another, or browse for one."));
       setUsing(false);
     }
   };
@@ -63,12 +64,12 @@ export function LocationDialog({ product, onClose }: { product: Product; onClose
     setBrowsing(true);
     setError(null);
     try {
-      if (await api.chooseGameLocation()) return onClose(true);
+      if (await api.chooseGameLocation(product.id)) return onClose(true);
     } catch (e) {
       setError(
         isLauncherError(e) && e.code === "d2r_not_found"
           ? "That folder doesn't contain D2R.exe. Choose the folder Diablo II: Resurrected is installed in."
-          : "That folder can't be used.",
+          : refusal(e, "That folder can't be used."),
       );
     }
     setBrowsing(false);
@@ -77,7 +78,7 @@ export function LocationDialog({ product, onClose }: { product: Product; onClose
   const count = locations?.length ?? 0;
   return (
     <Dialog
-      title="Choose your D2R installation"
+      title={`Choose ${product.short}'s D2R installation`}
       onClose={() => onClose(false)}
       actions={
         <>
@@ -101,7 +102,7 @@ export function LocationDialog({ product, onClose }: { product: Product; onClose
           ? "Looking for installations…"
           : count === 0
             ? "No installations were found. Browse for the folder that contains D2R.exe."
-            : `${count === 1 ? "One installation was" : `${count} installations were`} found. The launcher remembers the one you pick, and you can change it later in Settings. Nothing is moved or copied.`}
+            : `${count === 1 ? "One installation was" : `${count} installations were`} found. ${product.short} uses the one you pick, and you can change it later in Settings. Nothing is moved or copied.`}
       </p>
       {count > 0 && (
         <div className="choices" role="radiogroup" aria-label="D2R installations">

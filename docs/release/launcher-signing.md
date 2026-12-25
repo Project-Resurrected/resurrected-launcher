@@ -43,13 +43,13 @@ No other secret is needed. `GITHUB_TOKEN` is read-only everywhere except `draft-
 
 ## Alpha League variables (#354)
 
-The signed build validates these public Actions variables before packaging. Use repository or `launcher-release` environment variables. Leave both service and season unset for Standard only. A partial pair fails the build. Never put a private or staging endpoint here.
+The signed build validates these public Actions variables before packaging. Use repository or `launcher-release` environment variables. League is off unless `PROJECT_REQUIRE_ALPHA` is `true`. Never put a private or staging endpoint here.
 
 | Variable | Value |
 | --- | --- |
 | `PROJECT_ACCOUNT_URL` | Exactly `https://api.projectd2r.com`, the permanent service address (#407). It is compiled in, so an installed launcher can never be moved to another host. The check refuses anything else. |
 | `PROJECT_ALPHA_SEASON` | Exact season ID, matching `[a-z0-9][a-z0-9-]{0,39}` as required by PD2R's `ValidSeason` in `plugin/core-rules/alpha/challenge_facts.h`. |
-| `PROJECT_REQUIRE_ALPHA` | Set to `true` for an intended Alpha release so that two missing inputs also fail. Unset or `false` permits Standard only when both are absent. |
+| `PROJECT_REQUIRE_ALPHA` | The switch. `true` builds an Alpha release and fails unless both other variables are valid. Unset or `false` builds Standard only, with no sign-in, League or account-service traffic, whatever the other two hold. |
 
 A release build provisions Alpha from the verified Standard install it finds on the player's machine (see `docs/specs/alpha-sync-release-builds.md`). `PROJECT_ALPHA_MANIFEST_SHA256` is for local staging builds only; never set it in this workflow.
 

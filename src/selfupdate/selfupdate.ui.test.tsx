@@ -38,7 +38,7 @@ async function openLauncherSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: /^Account/ }));
   await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
   await user.click(screen.getByRole("tab", { name: "Launcher" }));
-  return screen.getByRole("tabpanel");
+  return within(screen.getByRole("dialog", { name: "Settings" })).getByRole("tabpanel");
 }
 
 /**
@@ -176,7 +176,7 @@ describe("toasts", () => {
     await user.click(menuSettings);
     expect(screen.queryByRole("img", { name: "launcher update" })).toBeNull();
     // Leaving Settings doesn't bring it back.
-    await user.click(screen.getByRole("button", { name: /Project Diablo 2/ }));
+    await user.keyboard("{Escape}");
     expect(screen.queryByRole("img", { name: "launcher update" })).toBeNull();
   });
 
@@ -353,6 +353,20 @@ describe("toasts", () => {
     await advance(TOAST_MS);
     expect(within(notifications()).queryByText("Updated to launcher 1.3.0")).toBeNull();
     expect(accountTrigger().textContent).toBe("Account");
+  });
+
+  it("Settings is hidden by the restarting screen and comes back on the same section", async () => {
+    useFakeClock();
+    const { user } = mount("ready");
+    await settle();
+    await user.click(accountTrigger());
+    await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
+    await user.click(screen.getByRole("tab", { name: "Launcher" }));
+    await user.click(within(screen.getByRole("tabpanel", { name: "Launcher" })).getByRole("button", { name: "Restart to update" }));
+    expect(screen.getByText("Updating the launcher…")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    await advance(100);
+    expect(screen.getByRole("tab", { name: "Launcher" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("updated with release notes opens What's new once, instead of the Updated toast (#189)", async () => {

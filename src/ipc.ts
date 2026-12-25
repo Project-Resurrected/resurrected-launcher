@@ -138,6 +138,8 @@ export interface LoaderGuidance {
   found: string | null;
   allowed: string[];
   download_page: string;
+  /** Other installed products in this D2R folder that need the loader found there. */
+  needed_by: string[];
 }
 
 /** Mirrors `contract::RunningGame`. */
@@ -176,6 +178,10 @@ export interface ProductState {
   startup_failed: { exit_code: number | null } | null;
   /** The installed release's folder is gone: Play is refused until Repair restores it. */
   mod_missing?: boolean;
+  /** Not installed, and the catalog offers no release of it yet. */
+  coming_soon?: boolean;
+  /** The product the launcher started in this D2R folder; null when it can't tell. */
+  running_product?: string | null;
 }
 
 /** Mirrors `app::ConflictView`. */
@@ -279,21 +285,21 @@ export async function recoverProduct(productId: string): Promise<Recovery> {
 
 // ---- D2R location, readiness, catalog and Play (#60). Mirror `app::game`. ----
 
-/** Valid D2R locations, the remembered one first. */
-export async function detectGameLocations(): Promise<GameLocation[]> {
-  return current(await invoke<Versioned<GameLocation[]>>("detect_game_locations"));
+/** Valid D2R locations, this product's first. */
+export async function detectGameLocations(productId: string): Promise<GameLocation[]> {
+  return current(await invoke<Versioned<GameLocation[]>>("detect_game_locations", { product_id: productId }));
 }
 
 /** Selects entry `index` of the latest detectGameLocations() reply, validated again.
  *  Refused with invalid_request if the index is out of range or nothing was detected,
  *  and with game_running while the game runs. */
-export async function selectGameLocation(index: number): Promise<GameLocation> {
-  return current(await invoke<Versioned<GameLocation>>("select_game_location", { index }));
+export async function selectGameLocation(productId: string, index: number): Promise<GameLocation> {
+  return current(await invoke<Versioned<GameLocation>>("select_game_location", { product_id: productId, index }));
 }
 
 /** Opens the native folder picker; null when the player cancels. Sends no path. */
-export async function chooseGameLocation(): Promise<GameLocation | null> {
-  return current(await invoke<Versioned<GameLocation | null>>("choose_game_location"));
+export async function chooseGameLocation(productId: string): Promise<GameLocation | null> {
+  return current(await invoke<Versioned<GameLocation | null>>("choose_game_location", { product_id: productId }));
 }
 
 /** Starts a background catalog refresh; `onStateChanged` fires when it ends. */
@@ -352,10 +358,9 @@ export async function getReleaseNotes(productId: string): Promise<ReleaseNotes[]
 /** Mirrors `app::Folder`. */
 export type Folder = "saves" | "settings" | "product_plugins" | "global_plugins" | "clean_install_backup";
 
-/** Opens a folder in Explorer; pass `null` as the product for global plugins only.
- *  A missing plugins folder is created first; resolves `true` when this call
+/** Opens a folder in Explorer. A missing plugins folder is created first; resolves `true` when this call
  *  created it. Rejects with `access_denied` or `product_not_installed`. */
-export async function openFolder(productId: string | null, folder: Folder): Promise<boolean> {
+export async function openFolder(productId: string, folder: Folder): Promise<boolean> {
   return current(await invoke<Versioned<boolean>>("open_folder", { product_id: productId, folder }));
 }
 

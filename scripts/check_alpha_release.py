@@ -12,7 +12,8 @@ SERVICE_URL = "https://api.projectd2r.com"
 def validate(url, season, require_alpha):
     if require_alpha not in ("", "true", "false"):
         raise ValueError("PROJECT_REQUIRE_ALPHA must be true, false or unset")
-    if not url and not season and require_alpha != "true":
+    # League ships only when asked for: the other two variables stay set between League releases.
+    if require_alpha != "true":
         return False
     if not url or not season:
         raise ValueError("Alpha requires both PROJECT_ACCOUNT_URL and PROJECT_ALPHA_SEASON")

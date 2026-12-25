@@ -76,16 +76,17 @@ export interface LauncherApi {
   refreshCatalog(): Promise<void>;
 
   // D2R location (#60, #74)
-  detectGameLocations(): Promise<GameLocation[]>;
+  /** Valid D2R locations, this product's first. Selecting or choosing moves only this product. */
+  detectGameLocations(productId: string): Promise<GameLocation[]>;
   /** Selects entry `index` of the latest detectGameLocations() reply. */
-  selectGameLocation(index: number): Promise<GameLocation>;
-  chooseGameLocation(): Promise<GameLocation | null>;
+  selectGameLocation(productId: string, index: number): Promise<GameLocation>;
+  chooseGameLocation(productId: string): Promise<GameLocation | null>;
   openLoaderDownloadPage(productId: string): Promise<void>;
 
   // Patch Notes, folders, diagnostics, Start with Windows (#74)
   getReleaseNotes(productId: string): Promise<ReleaseNotes[]>;
   /** `true` when the call created the (plugins) folder. */
-  openFolder(productId: string | null, folder: Folder): Promise<boolean>;
+  openFolder(productId: string, folder: Folder): Promise<boolean>;
   previewDiagnostics(includeLog: boolean): Promise<DiagnosticsPreview>;
   saveDiagnostics(includeLog: boolean): Promise<boolean>;
   showDiagnosticsInFolder(): Promise<void>;

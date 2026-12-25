@@ -77,6 +77,7 @@ fn samples() -> Value {
         found: full.then(|| s("1.3.1")),
         allowed: vec![s("1.4.x")],
         download_page: s("https://example.invalid/loader"),
+        needed_by: vec![product()],
     };
     let state = |full: bool| ProductState {
         product_id: product(),
@@ -98,6 +99,8 @@ fn samples() -> Value {
         catalog: CatalogState::NotRefreshed,
         startup_failed: full.then_some(StartupFailed { exit_code: Some(1) }),
         mod_missing: false,
+        coming_soon: false,
+        running_product: full.then(product),
     };
     let progress = |full: bool| ProgressEvent {
         product_id: product(),

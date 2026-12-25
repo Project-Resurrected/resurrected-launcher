@@ -53,6 +53,8 @@ const busy = (b: HTMLElement) => b.getAttribute("aria-busy") === "true";
 const blocked = (b: HTMLElement) => b.getAttribute("aria-disabled") === "true";
 const loaded = () => screen.findByRole("tablist");
 
+const settingsPanel = () => within(screen.getByRole("dialog", { name: "Settings" })).getByRole("tabpanel");
+
 async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: /^(Account|Signed in)/ }));
   await user.click(screen.getByRole("menuitem", { name: /^Settings/ }));
@@ -338,9 +340,8 @@ describe("Settings folder buttons (issue 138)", () => {
     const { api, user } = mount("ready");
     await loaded();
     await openSettings(user);
-    await user.click(screen.getByRole("tab", { name: "Folders and plugins" }));
     const open = hold(api, "openFolder");
-    const region = within(screen.getByRole("tabpanel")).getByRole("region", { name: "PD2R" });
+    const region = within(settingsPanel()).getByRole("region", { name: "PD2R folders" });
     const [saves, other] = within(region).getAllByRole("button");
     await user.click(saves);
     await user.click(saves);
@@ -505,7 +506,7 @@ describe("self-update requests (issue 138)", () => {
     };
     await openSettings(user);
     await user.click(screen.getByRole("tab", { name: "Launcher" }));
-    const download = await within(screen.getByRole("tabpanel")).findByRole("button", { name: "Download" });
+    const download = await within(settingsPanel()).findByRole("button", { name: "Download" });
     await user.click(download);
     await new Promise((r) => setTimeout(r, 0));
     await user.click(download);
@@ -522,7 +523,7 @@ describe("self-update requests (issue 138)", () => {
     su.download = () => Promise.reject(new Error("offline"));
     await openSettings(user);
     await user.click(screen.getByRole("tab", { name: "Launcher" }));
-    const download = await within(screen.getByRole("tabpanel")).findByRole("button", { name: "Download" });
+    const download = await within(settingsPanel()).findByRole("button", { name: "Download" });
     await user.click(download);
     expect(await screen.findByText(/Couldn't start the launcher update/)).toBeTruthy();
     expect(busy(download)).toBe(false);
@@ -538,7 +539,7 @@ describe("self-update requests (issue 138)", () => {
     };
     await openSettings(user);
     await user.click(screen.getByRole("tab", { name: "Launcher" }));
-    const restart = await within(screen.getByRole("tabpanel")).findByRole("button", { name: "Restart to update" });
+    const restart = await within(settingsPanel()).findByRole("button", { name: "Restart to update" });
     await user.click(restart);
     await new Promise((r) => setTimeout(r, 0));
     await user.click(restart);

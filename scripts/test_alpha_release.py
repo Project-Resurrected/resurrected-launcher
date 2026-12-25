@@ -15,14 +15,18 @@ SEASON = "fixture-1"
 
 class ReleaseInputs(unittest.TestCase):
     def test_default_and_pair(self):
-        self.assertFalse(validate("", "", ""))
-        self.assertTrue(validate(URL, SEASON, ""))
         self.assertTrue(validate(URL, SEASON, "true"))
-        self.assertTrue(validate(URL, "x" * 40, ""))
-        self.assertTrue(validate(URL, "0", ""))
+        self.assertTrue(validate(URL, "x" * 40, "true"))
+        self.assertTrue(validate(URL, "0", "true"))
+
+    def test_standard_only_unless_asked(self):
+        for inputs in [("", ""), (URL, SEASON), (URL, ""), ("", SEASON)]:
+            for require in ["", "false"]:
+                with self.subTest(inputs=inputs, require=require):
+                    self.assertFalse(validate(*inputs, require))
 
     def test_missing_inputs(self):
-        for inputs in [(URL, "", ""), ("", SEASON, ""), ("", "", "true"), ("", "", "yes")]:
+        for inputs in [(URL, "", "true"), ("", SEASON, "true"), ("", "", "true"), (URL, SEASON, "yes")]:
             with self.subTest(inputs=inputs), self.assertRaises(ValueError):
                 validate(*inputs)
 
@@ -32,12 +36,12 @@ class ReleaseInputs(unittest.TestCase):
                     "https://user@api.projectd2r.com", "http://api.projectd2r.com", URL.upper(),
                     URL + ":443", URL + ".", URL + "/", URL + "?x", URL + "#x", URL + "\n", " " + URL]:
             with self.subTest(url=url), self.assertRaises(ValueError):
-                validate(url, SEASON, "")
+                validate(url, SEASON, "true")
 
     def test_invalid_season(self):
         for season in [" ", "fixture/test", "fixture\nOTHER=x", "x" * 41, "x\n", "Upper", "-x", "x_y"]:
             with self.subTest(season=season), self.assertRaises(ValueError):
-                validate(URL, season, "")
+                validate(URL, season, "true")
 
     def test_workflow_export(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -51,6 +55,8 @@ class ReleaseInputs(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(output.exists())
             env.update(PROJECT_ACCOUNT_URL=URL, PROJECT_ALPHA_SEASON=SEASON)
+            subprocess.run(command, env=env, check=True)
+            self.assertFalse(output.exists())
             subprocess.run(command + ["--require-alpha"], env=env, check=True)
             self.assertEqual(output.read_text(), f"PROJECT_ACCOUNT_URL={URL}\nPROJECT_ALPHA_SEASON={SEASON}\n")
 

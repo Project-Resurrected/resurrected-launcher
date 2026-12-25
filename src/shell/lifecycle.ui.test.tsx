@@ -51,7 +51,7 @@ describe("startup", () => {
     let finish!: () => void;
     api = createFixtureApi("ready");
     const recover = api.recoverProduct;
-    api.recoverProduct = (id) => new Promise((ok) => (finish = () => ok(recover(id))));
+    api.recoverProduct = (id) => (id === "pd2r" ? new Promise((ok) => (finish = () => ok(recover(id)))) : recover(id));
     render(
       <ApiContext.Provider value={api}>
         <ToastProvider>
@@ -70,7 +70,7 @@ describe("startup", () => {
     let finish!: () => void;
     api = createFixtureApi("blocked");
     const recover = api.recoverProduct;
-    api.recoverProduct = (id) => new Promise((ok) => (finish = () => ok(recover(id))));
+    api.recoverProduct = (id) => (id === "pd2r" ? new Promise((ok) => (finish = () => ok(recover(id)))) : recover(id));
     render(
       <ApiContext.Provider value={api}>
         <ToastProvider>
@@ -127,15 +127,34 @@ describe("state re-reads", () => {
   });
 
   it("coalesces a burst of events into at most two reads", async () => {
+    const reads = (a: FixtureApi) => a.calls.filter((c) => c.name === "getProductState" && c.args[0] === "pd2r").length;
     const { api } = mount("downloading");
     await loaded();
-    await waitFor(() => expect(count(api, "getProductState")).toBeGreaterThan(0));
-    const before = count(api, "getProductState");
+    await waitFor(() => expect(reads(api)).toBeGreaterThan(0));
+    const before = reads(api);
     await act(async () => {
       for (let i = 0; i < 20; i++) api.emitProgress(api.scene.progress![0]);
     });
-    await waitFor(() => expect(count(api, "getProductState")).toBeGreaterThan(before));
-    expect(count(api, "getProductState") - before).toBeLessThanOrEqual(2);
+    await waitFor(() => expect(reads(api)).toBeGreaterThan(before));
+    expect(reads(api) - before).toBeLessThanOrEqual(2);
+  });
+});
+
+describe("a game the launcher didn't start", () => {
+  it("is not the badge or the Play of a product that isn't installed", async () => {
+    api = createFixtureApi("09-install");
+    const read = api.getProductState;
+    api.getProductState = async (id) => ({ ...(await read(id)), readiness: { status: "running", since: 1_700_000_000 }, running_product: null });
+    render(
+      <ApiContext.Provider value={api}>
+        <ToastProvider>
+          <Shell product="project-09" />
+        </ToastProvider>
+      </ApiContext.Provider>,
+    );
+    expect(await screen.findByText(/^Diablo II: Resurrected is running from the same D2R folder · Quit it to install EOD$/)).toBeTruthy();
+    expect(screen.queryByText("Playing")).toBeNull();
+    expect(screen.getByRole("button", { name: "Era of Destruction" })).toBeTruthy();
   });
 });
 
@@ -202,6 +221,40 @@ describe("quit while busy", () => {
     await act(async () => api.emitOutcome({ status: "cancelled", product_id: "pd2r", kind: "install" }));
     await waitFor(() => expect(quits).toBe(1));
     expect(cancels).toBe(1);
+  });
+});
+
+describe("quit while two products are busy", () => {
+  async function twoBusy() {
+    const { api, user } = mount("downloading");
+    const read = api.getProductState;
+    const busy = new Set(["pd2r", "project-09"]);
+    api.getProductState = async (id) => ({ ...(await read("pd2r")), product_id: id, running: busy.has(id) ? "install" : null });
+    api.cancelOperation = () => Promise.resolve();
+    api.quitLauncher = () =>
+      busy.size ? Promise.reject({ code: "operation_in_progress", message: "busy" } satisfies LauncherError) : Promise.resolve();
+    await loaded();
+    await act(async () => api.emitTrayRequest({ action: "quit_while_busy", product_id: "pd2r", error: null }));
+    await screen.findByRole("dialog", { name: "Quit while PD2R is downloading?" });
+    return { api, user, busy };
+  }
+
+  it("asks about the second once the first has stopped, without an error", async () => {
+    const { api, user, busy } = await twoBusy();
+    await user.click(screen.getByRole("button", { name: "Cancel download and quit" }));
+    await act(async () => {
+      busy.delete("pd2r");
+      api.emitOutcome({ status: "cancelled", product_id: "pd2r", kind: "install" });
+    });
+    await screen.findByRole("dialog", { name: "Quit while EOD is downloading?" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("leaves one page when a tray item switches product behind the dialog", async () => {
+    const { api } = await twoBusy();
+    await act(async () => api.emitTrayRequest({ action: "show_what_happened", product_id: "project-09", error: null }));
+    await waitFor(() => expect(screen.getByRole("main", { name: "Era of Destruction" })).toBeTruthy());
+    expect(document.querySelectorAll(".main > .view")).toHaveLength(1);
   });
 });
 

@@ -14,7 +14,7 @@ import type {
   TrayRequest,
 } from "../api/types";
 import { isLauncherError } from "../api/types";
-import type { Product } from "../products";
+import { productById, type Product } from "../products";
 import { arrowKeys } from "../ui/focus";
 import type { SettingsTab } from "../settings";
 import { Menu, type MenuItem } from "../ui/Menu";
@@ -105,7 +105,7 @@ export interface ProductPageProps {
 }
 
 export function ProductPage(props: ProductPageProps) {
-  return props.product.hasRelease ? <ReleasedProduct {...props} /> : <ComingSoon product={props.product} />;
+  return props.data?.state?.coming_soon ? <ComingSoon product={props.product} /> : <ReleasedProduct {...props} />;
 }
 
 /** Shows the latest request's reply only: Rust resolves `openNewsLink` indexes against the
@@ -148,32 +148,24 @@ function useNews(productId: string, short: string) {
   };
 }
 
-/** 09 today: ribbon, description and one outlined link; no tabs. "About <product>"
- *  opens the product's public page when it has one; otherwise "Follow for updates on Discord"
- *  opens the project Discord (issue 135). */
+/** A product the catalog has no release of yet: ribbon, description and one outlined link to the
+ *  project Discord (issue 135); no tabs. */
 function ComingSoon({ product }: { product: Product }) {
   const api = useApi();
   const toast = useToast();
   const fail = (e: unknown) => toast.show({ tone: "error", text: operationFailureText(e, product.short) });
-  const about = () => void api.openProductPage(product.id).catch(fail);
   const follow = () => void api.openCommunityPage().catch(fail);
   const feed = useNews(product.id, product.short);
   return (
     <div className="page overview">
       <HeroArt product={product} />
-      <HeroCopy product={product} />
+      <HeroCopy product={product} soon />
       <div className="bottom">
         <div className="action-col">
           <div className="act">
-            {product.aboutPage ? (
-              <button type="button" className="btn ghost" onClick={about}>
-                About {product.short}
-              </button>
-            ) : (
-              <button type="button" className="btn ghost" onClick={follow}>
-                Follow for updates on Discord <span aria-hidden="true">↗</span>
-              </button>
-            )}
+            <button type="button" className="btn ghost" onClick={follow}>
+              Follow for updates on Discord <span aria-hidden="true">↗</span>
+            </button>
           </div>
         </div>
         <NewsFeed news={feed.news} onOpen={feed.open} onRetry={feed.retry} retrying={feed.retrying} failedAt={feed.failedAt} />
@@ -473,6 +465,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
     void Promise.resolve().then(() => setTab("overview"));
   }, [trayFocus]);
 
+  const neededBy = (state.loader_guidance?.needed_by ?? []).map((id) => productById(id)?.short ?? id).join(" and ") || null;
   const label = (releaseId: string, version: string) => releaseLabel(releaseId, version, releases ?? []);
   const installed = state.installed;
   const recommended = state.recommended;
@@ -480,7 +473,12 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
 
   // While the game runs the menu stays, and what needs it closed says why (issue 156).
   const recovering = state.readiness.status === "recovery_required";
-  const quitFirst = journey === "running" ? `Quit ${product.short} first` : recovering ? "Choose Check again first" : undefined;
+  // Another product's game in the same D2R folder (the launcher started it, so it knows which).
+  const otherId = state.running_product && state.running_product !== product.id ? state.running_product : null;
+  // A game started outside the launcher, in a folder this product isn't installed in, isn't this product either.
+  const notMine = Boolean(otherId) || (!state.running_product && !installed);
+  const playing = (otherId && productById(otherId)?.short) || (notMine ? "the game" : product.short);
+  const quitFirst = journey === "running" ? `Quit ${playing} first` : recovering ? "Choose Check again first" : undefined;
   const manageItems: MenuItem[] = [
     { label: "Repair", disabledReason: quitFirst, onSelect: () => void runAction("repair") },
     { label: "Clean install…", disabledReason: quitFirst, onSelect: () => void runAction("clean_install") },
@@ -578,6 +576,16 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
           </>
         );
       case "loader-missing":
+        // Another product needs the loader that is there: this one needs its own D2R folder instead.
+        if (neededBy) {
+          return (
+            <>
+              {primary("Choose another D2R folder…", () => setDialog({ kind: "locate" }))}
+              {!compact && busy("ghost", `Get D2RLoader ${state.loader_guidance!.allowed.join(", ")}`, "loader", () => api.openLoaderDownloadPage(product.id).catch(fail))}
+              {!compact && installed && manage}
+            </>
+          );
+        }
         return (
           <>
             {busy("primary", "Get D2RLoader", "loader", () => api.openLoaderDownloadPage(product.id).catch(fail))}
@@ -869,8 +877,8 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
         return (
           <>
             <button type="button" className="btn primary playing" disabled aria-describedby={compact ? undefined : ids.line}>
-              <span className="pulse" aria-hidden="true" />
-              Playing
+              {!notMine && <span className="pulse" aria-hidden="true" />}
+              {!notMine ? "Playing" : installed ? "Play" : "Install"}
             </button>
             {!compact && manage}
             {!compact &&
@@ -879,7 +887,11 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                 "none",
                 // since 0: the process listing failed, so the start time is unknown (app/game.rs).
                 state.readiness.since > 0 ? (
-                  `Started ${startedAgo(state.readiness.since)} · Repair and updates wait until you quit`
+                  notMine ? (
+                    `${otherId ? playing : "Diablo II: Resurrected"} is running from the same D2R folder · Quit it to ${installed ? "play" : "install"} ${product.short}`
+                  ) : (
+                    `Started ${startedAgo(state.readiness.since)} · Repair and updates wait until you quit`
+                  )
                 ) : (
                   <>
                     Can't tell whether D2R is running ·{" "}
@@ -1039,14 +1051,29 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
         const g = state.loader_guidance;
         const found = g?.found ?? (r.status === "loader_unsupported" ? r.found : null);
         const allowed = g?.allowed ?? (r.status === "loader_unsupported" ? r.allowed : []);
+        // Versions before 1.4 are only on Nexus Mods, where the newest file is one this release refuses.
+        const oldFiles = g?.download_page.includes("nexusmods.com/") ?? false;
+        const page = oldFiles ? "Nexus Mods (listed under Old files, free account needed)" : "the official download page";
         if (r.status === "loader_modified") {
           return (
             <Notice>
               <b>
                 {r.file} doesn't match the official D2RLoader {r.version} download
               </b>
-              , so it may be damaged or changed. Reinstall D2RLoader from the official download page, then choose Check
+              , so it may be damaged or changed. Reinstall D2RLoader {r.version} from {page}, then choose Check
               again. The launcher never downloads or runs the installer.
+            </Notice>
+          );
+        }
+        if (neededBy) {
+          return (
+            <Notice>
+              <b>
+                {product.short} needs D2RLoader {allowed.join(", ")}, but {neededBy} needs the {found} in this D2R folder
+              </b>
+              . Keep this folder for {neededBy}. Make a second copy of your Diablo II: Resurrected folder, install
+              D2RLoader {allowed.join(", ")} in the copy{oldFiles && " (on Nexus Mods it's under Old files)"}, then choose
+              the copy here. {neededBy} isn't changed.
             </Notice>
           );
         }
@@ -1062,8 +1089,8 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
               </>
             )}{" "}
             {allowed.length > 0 && <>This release allows {allowed.join(", ")}. </>}
-            Get it from the official download page, install it, then choose Check again. The launcher never downloads or
-            runs the installer.
+            Get {oldFiles ? "that version" : "it"} from {page}, install it, then choose Check again. The launcher never
+            downloads or runs the installer.
           </Notice>
         );
       }
@@ -1090,7 +1117,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                   <li>Quit Diablo II: Resurrected if it's open.</li>
                   <li>
                     {r.status === "build_unsupported"
-                      ? "Check for a launcher or PD2R update, or restore the supported D2R build."
+                      ? `Check for a launcher or ${product.short} update, or restore the supported D2R build.`
                       : `Choose Check again. If it keeps failing, close any File Explorer windows open in the ${product.short} folder, or use Export diagnostics.`}
                   </li>
                   <li>Choose Check again.</li>

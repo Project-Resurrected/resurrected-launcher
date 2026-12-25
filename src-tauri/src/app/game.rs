@@ -28,7 +28,7 @@ use crate::game::readiness::{self, Facts};
 use crate::game::{detect, launch, loader_setup, read_ahead};
 use crate::install::journal::refuse_pending_journal;
 use crate::install::plan::product_root;
-use crate::state::{InstalledRelease, Preferences};
+use crate::state::InstalledRelease;
 
 /// Event (`Versioned<()>`) telling the UI to read `get_product_state` again:
 /// startup recovery finished, a catalog refresh ended, a game started outside Play
@@ -290,7 +290,7 @@ pub struct ProductState {
     pub running: Option<OperationKind>,
     /// A cancel was requested and the running operation has not ended yet.
     pub cancelling: bool,
-    /// The selected D2R location, `None` when none is selected or it no longer validates.
+    /// This product's D2R location, `None` when none is selected or it no longer validates.
     pub location: Option<LocationView>,
     pub readiness: Readiness,
     /// The earliest-started process under the D2R root, any product.
@@ -303,6 +303,13 @@ pub struct ProductState {
     /// The installed release's folder is gone: Play is refused until Repair restores it.
     #[serde(default)]
     pub mod_missing: bool,
+    /// Not installed, and the last valid feed offers no release of it yet.
+    #[serde(default)]
+    pub coming_soon: bool,
+    /// While a game runs in this product's D2R folder: the product the launcher
+    /// started there, `None` when the game was started another way.
+    #[serde(default)]
+    pub running_product: Option<ProductId>,
 }
 
 /// What one fresh assessment found.
@@ -346,7 +353,10 @@ impl Launcher {
     pub(super) fn assess(&self, product: &ProductId) -> Result<Assessed, LauncherError> {
         let (remembered, record, installed, recommended) = {
             let mut state = locked(&self.state)?;
-            let remembered = state.preferences().d2r_location.clone();
+            let remembered = state
+                .preferences()
+                .location_of(product)
+                .map(Path::to_path_buf);
             let record = state.installed_release(product).cloned();
             let installed = match &record {
                 Some(r) => Some(self.releases.installed(&mut state, r)?),
@@ -417,7 +427,12 @@ impl Launcher {
                 update_fixes: false,
             },
         };
-        let guidance = manifest.and_then(|m| loader_setup::guidance(&readiness, m));
+        let mut guidance = manifest.and_then(|m| loader_setup::guidance(&readiness, m));
+        if let (Some(g), Some(l), Readiness::LoaderUnsupported { found, .. }) =
+            (&mut guidance, &location, &readiness)
+        {
+            g.needed_by = self.needing_loader(product, &l.path, found);
+        }
         Ok(Assessed {
             record,
             location,
@@ -428,6 +443,34 @@ impl Launcher {
             guidance,
             mod_missing,
         })
+    }
+
+    /// The other products installed at `d2r` whose release allows its loader `found`.
+    fn needing_loader(&self, product: &ProductId, d2r: &Path, found: &str) -> Vec<ProductId> {
+        let mut others = self.known_products();
+        others.retain(|p| p != product);
+        let Ok(mut state) = locked(&self.state) else {
+            return Vec::new();
+        };
+        others.retain(|p| {
+            let record = state.installed_release(p).filter(|r| r.is_at(d2r)).cloned();
+            record
+                .and_then(|r| self.releases.installed(&mut state, &r).ok())
+                .is_some_and(|r| r.manifest.compatibility.allows_loader(found))
+        });
+        others
+    }
+
+    /// The exit watch running for `root`, if any: the product its Play started.
+    pub(super) fn watched(&self, root: &Path) -> Option<Option<ProductId>> {
+        let key = detect::same_folder_key(root);
+        self.exit_watches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(r, _)| detect::same_folder_key(r) == key)
+            .map(|(_, p)| p.clone())
+            .max()
     }
 
     /// Every product State knows, each once: installed ones, then the cached feed's.
@@ -459,8 +502,8 @@ impl Launcher {
         products
     }
 
-    /// Whether the cached feed lists `product` as coming soon and no release of
-    /// it is installed, so it has no manifest to recover against.
+    /// Whether no release of `product` is installed and the cached feed offers none
+    /// (coming soon, or not listed), so it has no manifest to recover against.
     fn is_coming_soon(&self, product: &ProductId) -> bool {
         let Ok(mut s) = locked(&self.state) else {
             return false;
@@ -470,8 +513,12 @@ impl Launcher {
         }
         s.cached(FEED_IDENTITY)
             .and_then(|c| Feed::parse(&c.bytes).ok())
-            .and_then(|f| f.product(product).map(|p| p.availability.clone()))
-            == Some(Availability::Upcoming)
+            .is_some_and(|f| {
+                !matches!(
+                    f.product(product).map(|p| &p.availability),
+                    Some(Availability::Available(_))
+                )
+            })
     }
 
     /// `location` with the known products whose install folder exists under it.
@@ -511,6 +558,16 @@ impl Launcher {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let catalog = catalog.for_product(product);
+        let coming_soon = running.is_none() && self.is_coming_soon(product);
+        let running_product = match (&assessed.readiness, &assessed.location) {
+            (Readiness::Running { .. }, Some(l)) => self.watched(&l.path).flatten(),
+            _ => None,
+        }
+        // Alpha League is an internal product of PD2R (#329).
+        .map(|p| match p.0 == crate::alpha::ALPHA_PRODUCT {
+            true => ProductId(crate::alpha::STANDARD_PRODUCT.to_owned()),
+            false => p,
+        });
         Ok(ProductState {
             product_id: product.clone(),
             installed: assessed.record,
@@ -526,45 +583,59 @@ impl Launcher {
             catalog,
             startup_failed: locked(&self.startup)?.get(product).copied(),
             mod_missing: assessed.mod_missing,
+            coming_soon,
+            running_product,
         })
     }
 
     /// `OperationInProgress` while any operation or recovery runs, `GameRunning`
-    /// while a game runs under the selected root.
-    fn refuse_location_change(&self, running: &Running) -> Result<(), LauncherError> {
+    /// while a game runs under `product`'s current root.
+    fn refuse_location_change(
+        &self,
+        running: &Running,
+        product: &ProductId,
+    ) -> Result<(), LauncherError> {
         running.refuse_any()?;
-        let current = locked(&self.state)?.preferences().d2r_location.clone();
+        let current = locked(&self.state)?
+            .preferences()
+            .location_of(product)
+            .map(Path::to_path_buf);
         match current {
             Some(d2r) => self.refuse_if_game_running(&d2r),
             None => Ok(()),
         }
     }
 
-    fn set_location(&self, picked: &Path) -> Result<GameLocation, LauncherError> {
+    fn set_location(
+        &self,
+        product: &ProductId,
+        picked: &Path,
+    ) -> Result<GameLocation, LauncherError> {
+        if super::news::product_page(product).is_none() && self.manifest_of(product).is_err() {
+            return Err(invalid(format!("unknown product {}", product.0)));
+        }
+        let bundled = super::news::product_pages().iter();
+        let mut others: Vec<_> = bundled.map(|(id, _)| ProductId(id.clone())).collect();
+        others.extend(self.known_products());
         // Held so no operation or Play starts while the location changes.
         let running = self.running();
-        self.refuse_location_change(&running)?;
+        self.refuse_location_change(&running, product)?;
         let location = detect::validate(picked, &*self.game)?;
         refuse_linked_root(&location.path)?;
         self.refuse_if_game_running(&location.path)?;
         let mut state = locked(&self.state)?;
-        let prefs = Preferences {
-            d2r_location: Some(location.path.clone()),
-            ..state.preferences().clone()
-        };
+        let mut prefs = state.preferences().clone();
+        prefs.set_location(product, &location.path, &others);
         state.set_preferences(prefs)?;
         drop(state);
         self.stamp_records();
         Ok(location)
     }
 
-    /// Records from before they carried a location (#260) belong to the selected
+    /// Records from before they carried a location (#260) belong to the product's
     /// location only when the product's folder is there; otherwise they stay unknown.
     pub(super) fn stamp_records(&self) {
         let Ok(mut state) = locked(&self.state) else {
-            return;
-        };
-        let Some(selected) = state.preferences().d2r_location.clone() else {
             return;
         };
         let unknown: Vec<InstalledRelease> = state
@@ -576,6 +647,10 @@ impl Launcher {
         for r in unknown {
             // No cached manifest: the folder can't be found, so the record stays unknown.
             let Ok(release) = self.releases.installed(&mut state, &r) else {
+                continue;
+            };
+            let selected = state.preferences().location_of(&r.product_id);
+            let Some(selected) = selected.map(Path::to_path_buf) else {
                 continue;
             };
             if product_root(&selected, &release.manifest).is_dir() {
@@ -689,7 +764,11 @@ impl Launcher {
         tracked: Option<Tracked>,
     ) {
         let (launcher, app) = (Arc::clone(self), app.clone());
-        self.exit_watches.fetch_add(1, Ordering::SeqCst);
+        let watch = (root.clone(), tracked.as_ref().map(|t| t.product.clone()));
+        self.exit_watches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(watch.clone());
         std::thread::spawn(move || {
             // An enumeration failure ends the watch; the UI then reads the state.
             let mut images = Vec::new();
@@ -743,7 +822,15 @@ impl Launcher {
                     upload = after(exited.is_some());
                 }
             }
-            launcher.exit_watches.fetch_sub(1, Ordering::SeqCst);
+            {
+                let mut watches = launcher
+                    .exit_watches
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(i) = watches.iter().position(|w| *w == watch) {
+                    watches.remove(i);
+                }
+            }
             // The window runs to the moment the root went empty, not to the end of
             // the grace that confirmed it.
             let window = launcher.startup_window;
@@ -774,7 +861,7 @@ impl Launcher {
     }
 
     /// Game watcher (#153): every [`START_POLL`], announces a game that started
-    /// under the selected D2R root outside Play (no exit watch runs) with
+    /// under a product's D2R root outside Play (no exit watch runs there) with
     /// [`STATE_EVENT`], then watches its exit. Without it the UI would not reread
     /// state, so Restart to update and the product page would not show the hold.
     /// Runs until the launcher exits.
@@ -787,32 +874,29 @@ impl Launcher {
     }
 
     fn announce_started_game<R: Runtime>(self: &Arc<Self>, app: &AppHandle<R>) {
-        let Some(root) = locked(&self.state)
-            .ok()
-            .and_then(|s| s.preferences().d2r_location.clone())
-        else {
+        let Ok(roots) = locked(&self.state).map(|s| s.preferences().locations()) else {
             return;
         };
         // Under the operation lock, like Play's spawn and exit watch.
         let _running = self.running();
-        if self.exit_watches.load(Ordering::SeqCst) > 0 {
-            return;
-        }
-        // A listing failure already reads as running; nothing to announce.
-        if self.games_under(&root).is_ok_and(|g| !g.is_empty()) {
-            let _ = app.emit(STATE_EVENT, Versioned::new(()));
-            self.watch_exit(app, root, None);
+        for root in roots {
+            // A listing failure already reads as running; nothing to announce.
+            if self.watched(&root).is_none() && self.games_under(&root).is_ok_and(|g| !g.is_empty())
+            {
+                let _ = app.emit(STATE_EVENT, Versioned::new(()));
+                self.watch_exit(app, root, None);
+            }
         }
     }
 
     /// Startup (blocking; `run` calls it on a worker thread): recovers every
     /// installed product and every product of the cached feed (an interrupted
     /// first install has a journal but no record), then enables Play, watches a
-    /// game already running under the root and any started later, and refreshes
+    /// game already running under a root and any started later, and refreshes
     /// the catalog in the background.
     pub fn start_up<R: Runtime>(self: &Arc<Self>, app: &AppHandle<R>) {
         self.stamp_records();
-        let root = match locked(&self.state) {
+        let roots = match locked(&self.state) {
             Ok(state) => {
                 state.log(&format!("launcher {} started", app.package_info().version));
                 for i in state.issues() {
@@ -822,9 +906,9 @@ impl Launcher {
                         i.file, i.problem, i.detail
                     ));
                 }
-                state.preferences().d2r_location.clone()
+                state.preferences().locations()
             }
-            Err(_) => None,
+            Err(_) => Vec::new(),
         };
         for product in &self.known_products() {
             // Coming soon and not installed: nothing to recover, nothing to log (#234).
@@ -834,8 +918,8 @@ impl Launcher {
             // A failure leaves the journal; readiness then reports recovery_required.
             // Without a D2R location there is nothing to recover, so that refusal
             // is not logged on every start.
-            match (self.recover(product), &root) {
-                (Err(e), Some(_)) => self.log(&format!("recovery of {} failed: {e}", product.0)),
+            match (self.recover(product), roots.is_empty()) {
+                (Err(e), false) => self.log(&format!("recovery of {} failed: {e}", product.0)),
                 // Logged so a report shows how an interrupted operation ended (#155).
                 (Ok(how @ (RecoveryView::RolledBack | RecoveryView::RolledForward)), _) => {
                     self.log(&format!("recovery of {}: {how:?}", product.0))
@@ -843,11 +927,11 @@ impl Launcher {
                 _ => {}
             }
         }
-        if let Some(root) = &root {
+        for root in &roots {
             self.restore_held_at_start(root);
         }
         self.recovered.store(true, Ordering::SeqCst);
-        if let Some(root) = root {
+        for root in roots {
             if self.games_under(&root).is_ok_and(|g| !g.is_empty()) {
                 self.watch_exit(app, root, None);
             }
@@ -953,21 +1037,27 @@ pub async fn get_product_state(
     launcher.state_of(&product_id).map(Versioned::new)
 }
 
-/// `detect_game_locations`: valid D2R locations, the remembered one first, then
-/// Battle.net's. Writes nothing; `select_game_location` picks from this reply.
+/// `detect_game_locations`: valid D2R locations, `product_id`'s first, then the
+/// other products' and Battle.net's. Writes nothing; `select_game_location` picks from this reply.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn detect_game_locations(
     launcher: State<'_, Arc<Launcher>>,
+    product_id: ProductId,
 ) -> Result<Versioned<Vec<LocationView>>, LauncherError> {
-    let remembered = locked(&launcher.state)?.preferences().d2r_location.clone();
-    let found = detect::candidates(remembered.as_deref(), &*launcher.game);
+    let prefs = locked(&launcher.state)?.preferences().clone();
+    let all = prefs.locations();
+    let remembered = prefs.location_of(&product_id).into_iter();
+    let found = detect::candidates(
+        remembered.chain(all.iter().map(PathBuf::as_path)),
+        &*launcher.game,
+    );
     *locked(&launcher.detected)? = found.clone();
     Ok(Versioned::new(
         found.into_iter().map(|l| launcher.view(l)).collect(),
     ))
 }
 
-/// `select_game_location`: remembers entry `index` of the latest
+/// `select_game_location`: remembers, for `product_id` only, entry `index` of the latest
 /// `detect_game_locations` reply, validated again. `InvalidRequest` for an index
 /// out of range (or before any detection); otherwise the same refusals as
 /// `choose_game_location`, including `GameRunning` under either location.
@@ -976,13 +1066,14 @@ pub async fn detect_game_locations(
 pub async fn select_game_location<R: Runtime>(
     app: AppHandle<R>,
     launcher: State<'_, Arc<Launcher>>,
+    product_id: ProductId,
     index: usize,
 ) -> Result<Versioned<LocationView>, LauncherError> {
     let picked = locked(&launcher.detected)?
         .get(index)
         .map(|l| l.path.clone())
         .ok_or_else(|| invalid(format!("no detected location {index}; detect again")))?;
-    let location = launcher.set_location(&picked)?;
+    let location = launcher.set_location(&product_id, &picked)?;
     location_changed(&app);
     Ok(Versioned::new(launcher.view(location)))
 }
@@ -993,7 +1084,7 @@ fn location_changed<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// `choose_game_location`: opens the native folder picker and remembers the
-/// validated choice. `None` when the player cancels. Refused with
+/// validated choice for `product_id` only. `None` when the player cancels. Refused with
 /// `GameRunning` while a game runs under the current location and
 /// `OperationInProgress` while an operation runs; `D2rNotFound` for a folder
 /// without a valid `D2R.exe` or behind a link. [`STATE_EVENT`] follows a
@@ -1002,8 +1093,9 @@ fn location_changed<R: Runtime>(app: &AppHandle<R>) {
 pub async fn choose_game_location<R: Runtime>(
     app: AppHandle<R>,
     launcher: State<'_, Arc<Launcher>>,
+    product_id: ProductId,
 ) -> Result<Versioned<Option<LocationView>>, LauncherError> {
-    launcher.refuse_location_change(&launcher.running())?;
+    launcher.refuse_location_change(&launcher.running(), &product_id)?;
     let picker = Arc::clone(&launcher);
     let picked = tauri::async_runtime::spawn_blocking(move || picker.desktop.pick_folder())
         .await
@@ -1011,7 +1103,7 @@ pub async fn choose_game_location<R: Runtime>(
     let Some(path) = picked else {
         return Ok(Versioned::new(None));
     };
-    let location = launcher.set_location(&path)?;
+    let location = launcher.set_location(&product_id, &path)?;
     location_changed(&app);
     Ok(Versioned::new(Some(launcher.view(location))))
 }
