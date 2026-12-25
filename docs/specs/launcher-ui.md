@@ -61,10 +61,10 @@ The launcher's own:
 
 **Sidebar** (113px, on `--bg`), marks only, from the owner's brand sheet:
 - The red Project Resurrected swirl at the top, 72px, above a 72px divider. The name is its accessible name; it is provisional and lives in one swappable place.
-- The products' marks in this order: ivory PD/2R, ice-blue 09, crimson C. Each is 64px in a 76px tile, 12px apart. The product's full name is the button's accessible name, and opens beside the mark on hover and keyboard focus.
+- The products' marks in this order: ivory PD/2R, ice-blue 09, crimson C. Each is about 34px tall in a 76px tile, 12px apart: the Riot Client's proportion of mark to tile. PD2R, solid and brightest, is drawn at 28px so the three look equally heavy, and each is centred by eye, not by its box (the C sits half a pixel right). The product's full name is the button's accessible name, and opens beside the mark on hover and keyboard focus.
 - Mark states, all in the product's own colour:
   - **Idle**: the mark alone, in full colour.
-  - **Hover**: a `--panel` tile, a mark 8% larger, light crossing it once, a short bar at the window's edge and the name.
+  - **Hover**: a `--panel` tile, a mark 6% larger, light crossing it once, a short bar at the window's edge and the name.
   - **Selected**: a tile filled with a faint tint of the product's colour, a full 40px edge bar and a glow. It has no outline, so an outline always means keyboard focus. The name does not open on hover: the page shows it.
   - **Focus**: the 2px `--focus` ring around the tile, and the name. **Pressed**: a mark 3% smaller.
 - Community links (GitHub, Discord, Ko-fi) are stacked at the bottom of the sidebar, 34px from the bottom edge.
