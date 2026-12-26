@@ -112,7 +112,7 @@ impl Launcher {
         Ok(game)
     }
 
-    /// At startup: see [`local::clear_stale`].
+    /// At startup and on Quit: see [`local::clear_stale`].
     pub fn clear_stale_rooms(&self, hosted: &Hosted) {
         let roots = locked(&self.state).map(|s| s.preferences().locations());
         for root in roots.unwrap_or_default() {

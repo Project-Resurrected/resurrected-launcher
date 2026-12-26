@@ -546,6 +546,15 @@ fn a_refusal_of_the_account_or_season_stops_play_with_its_reason() {
     assert_eq!(r.play(&a, "a").unwrap_err().code, ErrorCode::NotSignedIn);
 }
 
+fn link(at: &Path, to: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([at, to])
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+}
+
 #[test]
 fn a_link_in_place_of_the_save_folder_is_refused() {
     let r = Rig::new();
@@ -553,16 +562,108 @@ fn a_link_in_place_of_the_save_folder_is_refused() {
     let other = r.dir.path().join("elsewhere");
     fs::create_dir_all(&other).unwrap();
     fs::create_dir_all(r.live().parent().unwrap()).unwrap();
-    let made = std::process::Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .args([r.live(), other.clone()])
-        .output()
-        .unwrap();
-    assert!(made.status.success());
+    link(&r.live(), &other);
     let e = r.play(&a, "a").unwrap_err();
     assert_eq!(e.code, ErrorCode::HostedRefused);
     assert!(e.message.starts_with("save_folder:"));
     assert!(snapshot(&other).is_empty());
+}
+
+/// Neither the account that comes back nor the one that makes room follows a link.
+#[test]
+fn a_link_in_place_of_a_folder_set_aside_is_refused() {
+    for mine in [true, false] {
+        let r = Rig::new();
+        let (a, b) = (r.world.account("a"), r.world.account("b"));
+        r.play(&a, "a").unwrap();
+        r.put(&pair("Newbie", Mode::Softcore, 5));
+        let aside = r.hosted.aside(&owner("a"));
+        let other = r.dir.path().join("elsewhere");
+        // A's folder lies elsewhere, with a new character that must not be registered.
+        if mine {
+            fs::rename(r.live(), &other).unwrap();
+        } else {
+            fs::create_dir_all(&other).unwrap();
+        }
+        link(&aside, &other);
+        let before = snapshot(&r.dir.path().join("elsewhere"));
+        let played = if mine {
+            r.play(&a, "a")
+        } else {
+            r.play(&b, "b")
+        };
+        let e = played.unwrap_err();
+        assert!(e.message.starts_with("save_folder:"), "{}", e.message);
+        assert_eq!(snapshot(&other), before);
+        assert!(r.servers.lock().unwrap().names("a").is_empty());
+        assert!(
+            !real_dir(&fs::symlink_metadata(&aside).unwrap()),
+            "still there"
+        );
+        assert_eq!(r.live().exists(), !mine);
+    }
+}
+
+/// A's folder is set aside and nothing is in place: a crash between the two renames, or
+/// the folder was deleted. A game started outside the launcher then makes a new one.
+#[test]
+fn a_folder_set_aside_comes_back_over_one_that_nobody_owns() {
+    for first in ["a", "b"] {
+        let r = Rig::new();
+        let (a, b) = (r.world.account("a"), r.world.account("b"));
+        r.play(&a, "a").unwrap();
+        let new = pair("Newbie", Mode::Softcore, 5);
+        r.put(&new);
+        fs::rename(r.live(), r.hosted.aside(&owner("a"))).unwrap();
+        let stray = pair("Stray", Mode::Softcore, 9);
+        r.put(&stray);
+        if first == "b" {
+            r.play(&b, "b").unwrap();
+        }
+        r.play(&a, "a").unwrap();
+        assert!(r.has(&new), "{first}");
+        assert_eq!(r.servers.lock().unwrap().names("a"), ["Newbie"]);
+        r.play(&b, "b").unwrap();
+        r.play(&a, "a").unwrap();
+        assert!(r.has(&new) && !r.live().join("Stray.d2s").exists());
+        assert!(r.servers.lock().unwrap().names("b").is_empty());
+        let kept = snapshot(r.live().parent().unwrap());
+        assert!(stray.values().all(|b| kept.values().any(|have| have == b)));
+    }
+}
+
+/// Two folders of one account, for example copied back by hand: both are kept.
+#[test]
+fn a_second_folder_of_an_account_never_locks_another_one_out() {
+    let r = Rig::new();
+    let (a, b) = (r.world.account("a"), r.world.account("b"));
+    r.play(&a, "a").unwrap();
+    r.put(&pair("Newbie", Mode::Softcore, 5));
+    let aside = r.hosted.aside(&owner("a"));
+    fs::create_dir_all(&aside).unwrap();
+    fs::write(aside.join("Old.d2s"), b"old").unwrap();
+    r.play(&b, "b").unwrap();
+    r.play(&a, "a").unwrap();
+    assert!(r.has(&pair("Newbie", Mode::Softcore, 5)));
+    let kept = snapshot(r.live().parent().unwrap());
+    assert!(kept.values().any(|have| have == b"old"));
+}
+
+/// The last game's exit registers a character after the next Play has downloaded.
+#[test]
+fn a_character_registered_after_the_download_stays_in_place() {
+    let r = Rig::new();
+    let a = r.world.account("a");
+    r.play(&a, "a").unwrap();
+    let new = pair("Newbie", Mode::Softcore, 5);
+    r.put(&new);
+    r.refuse("POST characters", 409, json!({"error": "in_use"}));
+    let fetched = r.hosted.fetch(&a, "a").unwrap();
+    r.accept();
+    r.hosted.register_new(&a, "a");
+    assert_eq!(r.servers.lock().unwrap().names("a"), ["Newbie"]);
+    r.hosted.handoff().publish(&fetched).unwrap();
+    assert!(r.has(&new) && r.backups().is_empty());
 }
 
 #[test]
@@ -635,11 +736,6 @@ fn the_plugin_gets_characters_and_grants_and_nothing_secret() {
             "invalid_request",
         ),
         ("character=Amazona".into(), 400, "invalid_request"),
-        (
-            format!("{JOIN}&x={}", "y".repeat(1024)),
-            400,
-            "invalid_request",
-        ),
     ] {
         let (got, body) = ask(addr, &token, &form);
         assert_eq!(
@@ -648,6 +744,9 @@ fn the_plugin_gets_characters_and_grants_and_nothing_secret() {
             "{form}"
         );
     }
+    // Dropped unread, so its answer may be lost.
+    let long = format!("{JOIN}&x={}", "y".repeat(1024));
+    assert_ne!(ask(addr, &token, &long).0, 200);
     drop(service);
     r.stopped(addr);
 }

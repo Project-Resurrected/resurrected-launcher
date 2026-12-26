@@ -39,6 +39,13 @@ Standard and League folders, saves and records are never touched. Global plugins
 6. The running games are listed once more. A game that someone else started in that last moment has complete files but not this
    service: Play ends with "quit the game" and the service stops.
 
+### Lock times
+
+- Play holds the operation lock while it waits for the save folder. The last game's exit may still be registering characters there, up
+  to 30 seconds for each request that gets no answer. No install or other Play starts meanwhile.
+- Step 4 holds the account's session lock. A program that something else has open, such as a virus scanner, is tried for 2 seconds, so
+  about 4 seconds for both. A sign-out waits that long.
+
 ### Save folder
 
 - **The servers' copy always wins.** A local file that differs, or that the servers don't have, moves to
@@ -46,7 +53,11 @@ Standard and League folders, saves and records are never touched. Global plugins
 - **One account per folder.** `pd2r-hosted-profile.json` holds a hash of the account and the names that came from the servers.
   For another account the whole folder moves aside to `PD2RHosted.<hash>` and comes back when its account plays again. A folder
   without this file belongs to nobody: its characters move to the backup and are never registered.
-- A link or a file in place of the folder is refused.
+- If a folder without that file is in place while this account's own one waits aside, it moves to `PD2RHosted.kept-<time>` and the own
+  one comes back.
+- A link or a file in place of the folder, or of one set aside, is refused.
+- A character that the player deletes in the game and makes again under the same name is not a new one: the next Play replaces it with
+  the servers' copy, and the new files move to the backup.
 
 ### New characters
 
@@ -67,8 +78,8 @@ One per game, on `127.0.0.1` with a random port, for the hosted-rooms plugin (`a
 - `POST /v1/grant` with `character`, `room`, `generation` and `mod`: a one-time grant for that room, asked from the service with the
   installed `build`. `generation` is a whole number of up to 15 digits.
 - A refusal is `<code><tab><text for the player>`.
-- **End**: when the game closes, or on sign-out or account switch, the service stops and the handover is removed. A handover left by a
-  launcher that ended first is removed at the next start.
+- **End**: when the game closes, on sign-out, on account switch or on Quit, the service stops and the handover is removed. A handover left by a
+  launcher that crashed is removed at the next start.
 
 ## Service requests
 
@@ -95,7 +106,7 @@ profile up to date.
 | `wrong_build` | the servers run another version of PD2R |
 | `suspended` | this account is suspended from hosted multiplayer |
 | `no_rooms` | the installed release has no hosted multiplayer |
-| `save_folder` | the save folder is a link or a file |
+| `save_folder` | a save folder is a link or a file |
 
 `hosted.refused` in `get_alpha_league_status` names the new characters that the servers refused, for the signed-in account only.
 

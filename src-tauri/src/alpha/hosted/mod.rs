@@ -56,7 +56,8 @@ pub struct Denied {
 }
 
 const UNAVAILABLE: &str = "unavailable";
-const TEXTS: [(&str, &str); 15] = [
+const SAVE_FOLDER: &str = "save_folder";
+const TEXTS: [(&str, &str); 16] = [
     (UNAVAILABLE, "The hosted service doesn't answer. Try again in a moment."),
     ("in_use", "One of your characters of this mode is still in a room. Wait until it has left."),
     ("under_review", "This character is held for review. You can play it again once the review is done."),
@@ -71,6 +72,7 @@ const TEXTS: [(&str, &str); 15] = [
     ("season_frozen", "The season is closed at the moment."),
     ("wrong_build", "The servers run another version of PD2R. Quit the game and update PD2R in the launcher."),
     ("unauthenticated", "You are signed out. Sign in to the launcher, then start the game from there."),
+    (SAVE_FOLDER, "A hosted save folder on this PC is a link or a file. Quit the game, then move it away."),
     ("wrong_folder", "The game doesn't use your hosted characters. Quit it, then start it from the launcher."),
 ];
 
@@ -158,6 +160,16 @@ fn io_err(what: &str, e: io::Error) -> LauncherError {
 /// Whose folder it is, without naming the account in it.
 fn owner(account_id: &str) -> String {
     wire::sha256_hex(account_id.as_bytes())[..32].to_owned()
+}
+
+/// Whether the folder `dir` is there; anything else in its place is refused, so no
+/// link is ever followed, renamed or written through.
+fn there(dir: &Path) -> Result<bool, Denied> {
+    match fs::symlink_metadata(dir) {
+        Ok(m) if real_dir(&m) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        _ => Err(Denied::new(SAVE_FOLDER, 409)),
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -380,6 +392,7 @@ impl Hosted {
         me: &str,
     ) -> Result<Vec<Listed>, Denied> {
         let mut new = Vec::new();
+        there(dir)?;
         // Never from a folder that is not this account's.
         let Some(mut marker) = read_marker(dir).filter(|m| m.owner == owner(me)) else {
             return Ok(new);
@@ -500,6 +513,15 @@ impl Hosted {
         })
     }
 
+    /// Moves a folder that another one has to make room for to a name of its own, for good.
+    fn keep(&self, dir: &Path) -> Result<(), LauncherError> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let name = format!(".kept-{}", now.map_or(0, |d| d.as_millis()));
+        (self.log)("hosted: a save folder in the way was moved to PD2RHosted.kept-<time>");
+        fs::rename(dir, saves::suffixed(&self.live, &name))
+            .map_err(|e| io_err("moving a folder out of the way", e))
+    }
+
     /// The folder's lock, to be taken before the account's session lock.
     pub fn handoff(&self) -> Handoff<'_> {
         Handoff {
@@ -509,26 +531,26 @@ impl Hosted {
     }
 
     /// Puts the folder of `me` in place: another account's is set aside whole, and a
-    /// folder nobody owns is taken over with all its characters as old ones.
+    /// folder nobody owns is taken over with all its characters as old ones, or kept
+    /// under another name while this account's own one waits.
     fn own_folder(&self, me: &str) -> Result<Marker, LauncherError> {
-        match fs::symlink_metadata(&self.live) {
-            Ok(m) if !real_dir(&m) => {
-                let why = "save_folder: the hosted save folder is a link or a file";
-                return Err(LauncherError::new(ErrorCode::HostedRefused, why));
-            }
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                return Err(io_err("reading the save folder", e))
-            }
-            _ => {}
-        }
         let me = owner(me);
+        let (live, waiting) = (there(&self.live)?, there(&self.aside(&me))?);
         match read_marker(&self.live) {
             Some(marker) if marker.owner == me => return Ok(marker),
-            Some(other) => fs::rename(&self.live, self.aside(&other.owner))
-                .map_err(|e| io_err("setting another account's folder aside", e))?,
+            Some(other) => {
+                let aside = self.aside(&other.owner);
+                if there(&aside)? {
+                    self.keep(&aside)?;
+                }
+                fs::rename(&self.live, aside)
+                    .map_err(|e| io_err("setting another account's folder aside", e))?;
+            }
+            // A game started outside the launcher made it while no folder was in place.
+            None if live && waiting => self.keep(&self.live)?,
             None => {}
         }
-        if !self.live.exists() && self.aside(&me).exists() {
+        if waiting {
             fs::rename(self.aside(&me), &self.live)
                 .map_err(|e| io_err("putting this account's folder back", e))?;
         }
@@ -624,7 +646,8 @@ pub struct Handoff<'a> {
 impl Handoff<'_> {
     /// Makes the save folder match `fetched`. Call only while [`keep_closed`] holds and
     /// no game runs. New characters the servers may still accept stay; every other save
-    /// file that differs moves to the backup folder. Stopped half-way, the next Play
+    /// file that differs moves to the backup folder. A character registered since the
+    /// download, by the last game's exit, stays as it is. Stopped half-way, the next Play
     /// finishes it: the marker already names every character as the servers'.
     pub fn publish(&self, fetched: &Fetched) -> Result<(), LauncherError> {
         let live = &self.hosted.live;
@@ -636,6 +659,9 @@ impl Handoff<'_> {
         let backup = live
             .join(BACKUP)
             .join(now.map_or(0, |d| d.as_millis()).to_string());
+        let downloaded: BTreeSet<_> = (fetched.files.keys())
+            .filter_map(|file| Some(wire::character_stem(file)?.0.to_ascii_lowercase()))
+            .collect();
         let mut moved = 0;
         for (file, path) in saves::list(live).map_err(|e| io_err("reading the save folder", e))? {
             let Some((name, kind)) = file.rsplit_once('.') else {
@@ -645,12 +671,14 @@ impl Handoff<'_> {
             if !["d2s", "d2rl", "d2i"].contains(&kind.as_str()) {
                 continue;
             }
+            let key = name.to_ascii_lowercase();
             let refused = self.inner.refused.get(name);
             let new = kind != "d2i"
-                && !marker.known.contains(&name.to_ascii_lowercase())
+                && !marker.known.contains(&key)
                 && refused.is_none_or(|(_, why)| !why.lasting());
+            let since = self.inner.roster.contains_key(&key) && !downloaded.contains(&key);
             let same = |want: &Vec<u8>| fs::read(&path).is_ok_and(|have| have == *want);
-            if new || fetched.files.get(&file).is_some_and(same) {
+            if new || since || fetched.files.get(&file).is_some_and(same) {
                 continue;
             }
             let aside = |e| io_err("moving a save to the backup folder", e);

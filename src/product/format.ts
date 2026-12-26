@@ -167,7 +167,7 @@ const HOSTED_COPY: Record<string, string> = {
   wrong_build: "The servers run another version of PD2R than this PC. Update PD2R if an update is offered. If not, try again later.",
   suspended: "This account is suspended from hosted multiplayer.",
   no_rooms: "The installed PD2R release has no hosted multiplayer. Update PD2R, then try again.",
-  save_folder: `The save folder ${LEAGUE.hosted.folder} is a link or a file. Move it away, then try again.`,
+  save_folder: `A save folder whose name starts with ${LEAGUE.hosted.folder} is a link or a file. Move it away, then try again.`,
 };
 
 /** {@link operationFailureText} in hosted multiplayer (#445), which shares the League's refusals. */

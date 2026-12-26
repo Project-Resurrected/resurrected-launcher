@@ -185,6 +185,22 @@ fn hosted_play_installs_downloads_starts_and_registers_at_exit() {
     r.end_game();
 }
 
+/// The window's Quit and the tray's go through the same gate.
+#[test]
+fn quitting_during_a_hosted_game_removes_the_handover() {
+    use tauri::Manager;
+    let r = Rig::new();
+    r.play().unwrap();
+    assert!(r.handover().exists());
+    let app = r.g.r.app.handle();
+    app.manage(Arc::clone(&r.g.r.launcher));
+    app.manage(Arc::clone(&r.hosted));
+    assert!(crate::app::begin_quit(app).is_ok());
+    assert!(!r.handover().exists());
+    assert_eq!(r.g.r.host.processes.lock().unwrap().len(), 1);
+    r.end_game();
+}
+
 fn saves_as(r: &Rig, name: &str, tag: u8) {
     crate::alpha::sync::saves::write_files(&r.live, &pair(name, Mode::Softcore, tag)).unwrap();
 }
