@@ -489,9 +489,9 @@ impl Journal {
 }
 
 thread_local! {
-    /// Unit tests simulate crashes with the fault injector, never by power loss, so
-    /// they skip the (slow) flushes unless a test turns them on for its thread;
-    /// every release build flushes.
+    /// Tests simulate crashes with the fault injector, never by power loss, so they
+    /// skip the (slow) flushes: unit tests by default, integration tests through
+    /// [`skip_flushes_on_this_thread`]. Every release build flushes.
     static FLUSH: std::cell::Cell<bool> = const { std::cell::Cell::new(!cfg!(test)) };
 }
 
@@ -503,6 +503,13 @@ fn flushing() -> bool {
 #[cfg(test)]
 pub(crate) fn flush_on_this_thread() {
     FLUSH.with(|f| f.set(true));
+}
+
+/// Test-only, for integration tests (they link the library without `cfg(test)`):
+/// skips the flushes on this thread. Absent from release builds.
+#[cfg(debug_assertions)]
+pub fn skip_flushes_on_this_thread() {
+    FLUSH.with(|f| f.set(false));
 }
 
 fn flush(f: &File) -> io::Result<()> {

@@ -227,6 +227,9 @@ pub struct Rig {
 
 impl Rig {
     fn on(server: &'static FixtureServer) -> Self {
+        // Crashes here are injected, never power loss: durable flushes only cost time.
+        #[cfg(debug_assertions)]
+        resurrected_launcher_lib::install::journal::skip_flushes_on_this_thread();
         let state_dir = tempfile::tempdir().unwrap();
         Self {
             game: DisposableGame::new(),
