@@ -122,6 +122,7 @@ export interface LauncherApi {
   // Alpha League play (#329 contract; live answers "unavailable" until it is connected)
   getAlphaLeagueStatus(): Promise<AlphaLeagueStatus>;
   playAlpha(): Promise<RunningGame>;
+  playHosted(): Promise<RunningGame>;
   updateAlpha(): Promise<AlphaUpdateResult>;
   getAlphaChallenges(): Promise<AlphaChallenges>;
 

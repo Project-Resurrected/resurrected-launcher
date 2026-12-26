@@ -51,7 +51,7 @@ use crate::install::preserve::{at, Files, OnDisk};
 use crate::install::record;
 use crate::state::StateStore;
 
-pub use league::LEAGUE;
+pub use league::{League, HOSTED, LEAGUE};
 
 // The League product record's values under the names the profile checks use.
 pub const ALPHA_FOLDER: &str = LEAGUE.folder;
@@ -59,6 +59,7 @@ pub const STANDARD_FOLDER: &str = LEAGUE.standard_folder;
 pub const ALPHA_PRODUCT: &str = LEAGUE.product;
 pub const STANDARD_PRODUCT: &str = LEAGUE.project;
 pub const ALPHA_MODINFO: &[u8] = LEAGUE.modinfo;
+#[cfg(test)]
 const ALPHA_MODINFO_SHA256: &str = LEAGUE.modinfo_sha256;
 
 /// One file of a trusted D2RLoader build.
@@ -118,6 +119,8 @@ pub struct AlphaProfile {
 pub enum Refusal {
     /// The release is not an Alpha League release (folder, saves, file ownership).
     NotAlphaRelease(String),
+    /// The release has no hosted-rooms plugin or layout, or a player may edit it (#445).
+    NoHostedRooms(String),
     /// The Alpha release is not the same PD2R build as the installed Standard release.
     NotSameBuild(String),
     /// Alpha's readiness (`game::readiness::assess`) does not allow Play.
@@ -167,6 +170,7 @@ impl Refusal {
             Refusal::ConfigInvalid(detail) => Some(config_invalid_reason(detail)),
             Refusal::ModConfigUnsafe(_) => Some("mod_config_unsafe"),
             Refusal::NotAlphaRelease(_)
+            | Refusal::NoHostedRooms(_)
             | Refusal::NotSameBuild(_)
             | Refusal::NotReady(_)
             | Refusal::LoaderUnsupported(_)
@@ -237,31 +241,33 @@ fn under(path: &str, dir: &str) -> bool {
     strip_ci(path, &format!("{dir}/")).is_some_and(|rest| !rest.is_empty())
 }
 
-/// Checks the trusted Alpha release manifest before it is staged: it is product
-/// `pd2r-alpha` beside Standard's `pd2r` with its own release id, installs to
+/// Checks the trusted Alpha release manifest before it is staged, against the record
+/// ([`League`]) of its product id; for [`LEAGUE`]: it is product `pd2r-alpha` beside Standard's `pd2r` with its own release id, installs to
 /// `mods/PD2RLeague`, keeps saves in their own folder apart from Standard's, ships
 /// both `modinfo.json` files as managed [`ALPHA_MODINFO`] and its `d2rloader.toml` as
 /// a managed file, every plugin or patch it ships is managed (release-approved, never
-/// player-edited), and it is the same PD2R build as the installed Standard release.
+/// player-edited), its record's `required` files are managed, and it is the same PD2R
+/// build as the installed Standard release.
 pub fn check_release(alpha: &ReleaseManifest, standard: &ReleaseManifest) -> Result<(), Refusal> {
     let refuse = |s: String| Err(Refusal::NotAlphaRelease(s));
-    if alpha.product_id.0 != ALPHA_PRODUCT || standard.product_id.0 != STANDARD_PRODUCT {
+    let record = league::of(&alpha.product_id.0);
+    let Some(league) = record.filter(|_| standard.product_id.0 == STANDARD_PRODUCT) else {
         return refuse(format!(
             "products {} and {} are not {ALPHA_PRODUCT} and {STANDARD_PRODUCT}",
             alpha.product_id.0, standard.product_id.0
         ));
-    }
+    };
     if alpha.release_id == standard.release_id {
         return refuse(format!("release id {} is Standard's", alpha.release_id));
     }
-    if alpha.mod_folder() != ALPHA_FOLDER {
+    if alpha.mod_folder() != league.folder {
         return refuse(format!("installs to {}", alpha.install_root.as_str()));
     }
     let saves = alpha.saves.folder.as_str().trim_end_matches('/');
     let shared = |other: &str| saves.eq_ignore_ascii_case(other.trim_end_matches('/'));
-    if !shared(ALPHA_FOLDER)
+    if !shared(league.folder)
         || shared(standard.saves.folder.as_str())
-        || standard.mod_folder().eq_ignore_ascii_case(ALPHA_FOLDER)
+        || standard.mod_folder().eq_ignore_ascii_case(league.folder)
     {
         return refuse(format!("save folder {saves} is not Alpha's own"));
     }
@@ -274,8 +280,8 @@ pub fn check_release(alpha: &ReleaseManifest, standard: &ReleaseManifest) -> Res
             }
             Some(f)
                 if rel != CONFIG
-                    && (f.size != ALPHA_MODINFO.len() as u64
-                        || f.sha256.to_string() != ALPHA_MODINFO_SHA256) =>
+                    && (f.size != league.modinfo.len() as u64
+                        || f.sha256.to_string() != league.modinfo_sha256) =>
             {
                 return refuse(format!("{rel} is not the Alpha League modinfo"))
             }
@@ -287,11 +293,18 @@ pub fn check_release(alpha: &ReleaseManifest, standard: &ReleaseManifest) -> Res
             return refuse(format!("{} is player-editable", f.path.as_str()));
         }
     }
+    for rel in league.required {
+        let rel = rel.replace("<data>", &format!("{}.mpq", league.folder));
+        if !find(alpha, &rel).is_some_and(|f| alpha.ownership_of(&f.path) == Ownership::Managed) {
+            return Err(Refusal::NoHostedRooms(rel));
+        }
+    }
     check_same_build(alpha, standard)
 }
 
-/// The Alpha League release of the verified Standard release manifest `standard`
-/// (its exact bytes), as PD2R's `tools/alpha_stage.py` stages it (#352): product
+/// `league`'s release of the verified Standard release manifest `standard` (its exact
+/// bytes). [`HOSTED`]'s keeps the League's release id: it is the same build, and the
+/// service approves one build id a season for both. [`LEAGUE`]'s is as PD2R's `tools/alpha_stage.py` stages it (#352): product
 /// `pd2r-alpha`, release id `pd2r-alpha-<version>`, installed to `mods/PD2RLeague`
 /// with saves in `PD2RLeague`, `PD2Resurrected.mpq/` as `PD2RLeague.mpq/`, both
 /// `modinfo.json` files [`ALPHA_MODINFO`], `d2rloader.toml` managed and no required
@@ -302,7 +315,11 @@ pub fn check_release(alpha: &ReleaseManifest, standard: &ReleaseManifest) -> Res
 /// Returns the manifest and the bytes it parses from (whose SHA-256 identifies it);
 /// the parsed packs' `content_id` and `archive` are then set back to Standard's. It
 /// passes [`check_release`] against `standard`, or is refused.
-pub fn derive_manifest(standard: &[u8]) -> Result<(ReleaseManifest, Vec<u8>), Refusal> {
+pub fn derive_manifest(
+    league: &League,
+    standard: &[u8],
+) -> Result<(ReleaseManifest, Vec<u8>), Refusal> {
+    let folder = league.folder;
     use serde_json::{json, Value as Json};
     let refuse = |s: String| Refusal::NotAlphaRelease(s);
     let source = ReleaseManifest::parse(standard).map_err(|e| refuse(e.to_string()))?;
@@ -313,26 +330,26 @@ pub fn derive_manifest(standard: &[u8]) -> Result<(ReleaseManifest, Vec<u8>), Re
         )));
     }
     let mut doc: Json = serde_json::from_slice(standard).map_err(|e| refuse(e.to_string()))?;
-    doc["product_id"] = json!(ALPHA_PRODUCT);
+    doc["product_id"] = json!(league.product);
     doc["release_id"] = json!(format!("{ALPHA_PRODUCT}-{}", source.display_version));
-    doc["install_root"] = json!(format!("mods/{ALPHA_FOLDER}"));
-    doc["saves"]["folder"] = json!(ALPHA_FOLDER);
+    doc["install_root"] = json!(format!("mods/{folder}"));
+    doc["saves"]["folder"] = json!(folder);
     doc["compatibility"]["required_settings"] = json!([]);
     let data = format!("{STANDARD_FOLDER}.mpq/");
-    let modinfo = hex(&Sha256::digest(ALPHA_MODINFO));
+    let modinfo = hex(&Sha256::digest(league.modinfo));
     let mut files = Vec::new();
     for f in doc["files"].as_array_mut().into_iter().flatten() {
         let path = f["path"].as_str().unwrap_or_default();
         let path = match strip_ci(path, &data) {
-            Some(rest) => format!("{ALPHA_FOLDER}.mpq/{rest}"),
+            Some(rest) => format!("{folder}.mpq/{rest}"),
             None => path.to_owned(),
         };
         if modinfo_paths(&source)
             .iter()
-            .chain(&modinfo_paths_of(ALPHA_FOLDER))
+            .chain(&modinfo_paths_of(folder))
             .any(|m| m.eq_ignore_ascii_case(&path))
         {
-            f["size"] = json!(ALPHA_MODINFO.len());
+            f["size"] = json!(league.modinfo.len());
             f["sha256"] = json!(modinfo);
         }
         if path.eq_ignore_ascii_case(CONFIG) {
@@ -401,16 +418,17 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Standard's verified installation in `d2r`, to seed a fresh Alpha install of the
+/// Standard's verified installation in `d2r`, to seed a fresh install of `league`'s
 /// [`derive_manifest`] release with ([`crate::install::ops::run_seeded`]): matching
-/// files are taken from it, and both `modinfo.json` files are [`ALPHA_MODINFO`].
+/// files are taken from it, and both `modinfo.json` files are the record's.
 /// `None` when State records no verified `standard` installation there.
 pub fn seed<'a>(
+    league: &League,
     state: &Mutex<StateStore>,
     d2r: &Path,
     standard: &'a ReleaseManifest,
 ) -> Result<Option<crate::install::reuse::Seed<'a>>, LauncherError> {
-    let fixed = modinfo_paths_of(ALPHA_FOLDER).map(|p| (p, ALPHA_MODINFO));
+    let fixed = modinfo_paths_of(league.folder).map(|p| (p, league.modinfo));
     crate::install::reuse::Seed::installed(state, d2r, standard, fixed.into())
 }
 
@@ -600,7 +618,8 @@ fn checked_preflight(
             alpha.release_id
         )));
     };
-    check_global_config(&global_config(d2r)?.1, play)?;
+    let folder = alpha.mod_folder();
+    check_global_config(folder, &global_config(d2r)?.1, play)?;
     // Play sets global extensions aside under the operation lock ([`held::hold`]),
     // which requires none left before spawning; inspection still refuses them.
     let found: Vec<_> = [(PLUGINS, "dll"), (PATCHES, "json")]
@@ -642,8 +661,8 @@ fn checked_preflight(
     check_loader(d2r, alpha, trusted)?;
     Ok(AlphaProfile {
         root,
-        save_folder: ALPHA_FOLDER.to_owned(),
-        args: ["-mod".to_owned(), ALPHA_FOLDER.to_owned()],
+        save_folder: folder.to_owned(),
+        args: ["-mod".to_owned(), folder.to_owned()],
     })
 }
 
@@ -757,19 +776,18 @@ fn parse_config(text: &str) -> Result<Table, Refusal> {
 
 /// The strict global configuration check ([`preflight`]'s), run again by Alpha Play
 /// right before it publishes the save set and starts the game.
-pub(crate) fn check_global(d2r: &Path) -> Result<(), Refusal> {
-    check_global_config(&global_config(d2r)?.1, false)
+pub(crate) fn check_global(league: &League, d2r: &Path) -> Result<(), Refusal> {
+    check_global_config(league.folder, &global_config(d2r)?.1, false)
 }
 
 const TRUSTED_MODS: [&str; 3] = ["d2rloader", "advanced", "trusted_mods"];
 
-/// An exact `PD2RLeague` entry, as D2RLoader's "Always allow this mod" writes it.
-fn trusts_alpha(v: &Value) -> bool {
-    v.as_str()
-        .is_some_and(|n| n.eq_ignore_ascii_case(ALPHA_FOLDER))
+/// An exact entry of mod `folder`, as D2RLoader's "Always allow this mod" writes it.
+fn trusts(folder: &str, v: &Value) -> bool {
+    v.as_str().is_some_and(|n| n.eq_ignore_ascii_case(folder))
 }
 
-/// Removes every exact `PD2RLeague` entry from the global `trusted_mods` and returns
+/// Removes every exact entry of `league`'s mod folder (`PD2RLeague`) from the global `trusted_mods` and returns
 /// whether it wrote (#347): the one global loader setting Alpha changes, so D2RLoader
 /// checks Alpha's plugins and patches again and Allow approves only the current set.
 /// It never adds trust or relaxes another setting.
@@ -782,7 +800,8 @@ fn trusts_alpha(v: &Value) -> bool {
 /// removed). Only the entries' text, their separators and lines holding nothing else
 /// are cut; every other byte (BOM, comments, line endings, other mods) is kept. The
 /// file is replaced by a rename from a sibling, and only if it still has the bytes read.
-pub(crate) fn untrust_alpha(d2r: &Path) -> Result<bool, Refusal> {
+pub(crate) fn untrust_alpha(league: &League, d2r: &Path) -> Result<bool, Refusal> {
+    let folder = league.folder;
     for dir in ["d2rloader", "d2rloader/config"] {
         match fs::symlink_metadata(at(d2r, dir)) {
             Ok(m) if real_dir(&m) => {}
@@ -791,7 +810,7 @@ pub(crate) fn untrust_alpha(d2r: &Path) -> Result<bool, Refusal> {
     }
     let (text, old) = global_config(d2r)?;
     match lookup(&old, &TRUSTED_MODS)? {
-        Some(Value::Array(names)) if names.iter().any(trusts_alpha) => {}
+        Some(Value::Array(names)) if names.iter().any(|v| trusts(folder, v)) => {}
         _ => return Ok(false),
     }
     let bom = if text.starts_with('\u{feff}') {
@@ -815,7 +834,7 @@ pub(crate) fn untrust_alpha(d2r: &Path) -> Result<bool, Refusal> {
             toml::de::DeValue::Table(t) if i < 2 => cur = t,
             toml::de::DeValue::Array(a) if i == 2 => {
                 spans = (a.iter())
-                    .filter(|e| matches!(e.get_ref(), toml::de::DeValue::String(n) if n.eq_ignore_ascii_case(ALPHA_FOLDER)))
+                    .filter(|e| matches!(e.get_ref(), toml::de::DeValue::String(n) if n.eq_ignore_ascii_case(folder)))
                     .map(|e| e.span())
                     .collect();
             }
@@ -829,13 +848,13 @@ pub(crate) fn untrust_alpha(d2r: &Path) -> Result<bool, Refusal> {
     let mut expected = old;
     let names = trusted_mods_mut(&mut expected)
         .ok_or_else(|| Refusal::ConfigInvalid("trusted_mods could not be located".into()))?;
-    names.retain(|v| !trusts_alpha(v));
+    names.retain(|v| !trusts(folder, v));
     if parse_config(&edited)? != expected {
         return invalid(format!(
-            "removing {ALPHA_FOLDER} from trusted_mods would change other settings"
+            "removing {folder} from trusted_mods would change other settings"
         ));
     }
-    check_global_config(&expected, false)?;
+    check_global_config(folder, &expected, false)?;
     replace_config(
         &at(d2r, CONFIG),
         text.as_bytes(),
@@ -971,8 +990,8 @@ fn flag(table: &Table, path: &[&str]) -> Result<Option<bool>, Refusal> {
 
 /// Absent keys take the [`ALPHA_LOADER`] defaults, which are safe: console off, mod
 /// extensions loaded and asked about, `trusted_mods = []`. With `alpha_trusted_ok`,
-/// an exact `PD2RLeague` entry (which [`untrust_alpha`] removes) is let through.
-fn check_global_config(t: &Table, alpha_trusted_ok: bool) -> Result<(), Refusal> {
+/// an exact entry of the mod's `folder` (which [`untrust_alpha`] removes) is let through.
+fn check_global_config(folder: &str, t: &Table, alpha_trusted_ok: bool) -> Result<(), Refusal> {
     if flag(t, &["d2rloader", "developer", "enable_console"])? == Some(true) {
         return Err(Refusal::DebugEnabled("enable_console".into()));
     }
@@ -1005,14 +1024,14 @@ fn check_global_config(t: &Table, alpha_trusted_ok: bool) -> Result<(), Refusal>
         Some(Value::Array(names)) => {
             for name in names
                 .iter()
-                .filter(|n| !(alpha_trusted_ok && trusts_alpha(n)))
+                .filter(|n| !(alpha_trusted_ok && trusts(folder, n)))
             {
                 let Some(name) = name.as_str() else {
                     return invalid("trusted_mods must list mod names".into());
                 };
                 // Windows ignores case and trailing dots and spaces in folder names.
                 let name = name.trim().trim_end_matches(['.', ' ']);
-                if name.eq_ignore_ascii_case(ALPHA_FOLDER) || name.contains(['*', '?']) {
+                if name.eq_ignore_ascii_case(folder) || name.contains(['*', '?']) {
                     return Err(Refusal::ModExtensionsUnchecked("trusted_mods".into()));
                 }
             }
@@ -1269,22 +1288,22 @@ fn check_modinfo(root: &Path, alpha: &ReleaseManifest, packed: bool) -> Result<(
             None if !file_matches(&path, f)? => return Err(Refusal::MissingFile(rel)),
             None => fs::read(&path).map_err(|e| io("reading modinfo.json", e))?,
         };
-        if !names_alpha(&bytes) {
+        let folder = alpha.mod_folder();
+        if !names_mod(folder, &bytes) {
             return Err(Refusal::NotAlphaRelease(format!(
-                "{rel} does not name {ALPHA_FOLDER} with savepath {ALPHA_FOLDER}/"
+                "{rel} does not name {folder} with savepath {folder}/"
             )));
         }
     }
     Ok(())
 }
 
-/// Whether `modinfo` is JSON naming [`ALPHA_FOLDER`] with savepath `PD2RLeague/`.
-fn names_alpha(modinfo: &[u8]) -> bool {
+/// Whether `modinfo` is JSON naming mod `folder` with savepath `<folder>/`.
+pub(crate) fn names_mod(folder: &str, modinfo: &[u8]) -> bool {
     let doc = serde_json::from_slice::<serde_json::Value>(modinfo).ok();
     let text = |k: &str| doc.as_ref()?.get(k)?.as_str().map(str::to_owned);
-    text("name").as_deref() == Some(ALPHA_FOLDER)
-        && text("savepath")
-            .is_some_and(|p| p.trim_end_matches('/').eq_ignore_ascii_case(ALPHA_FOLDER))
+    text("name").as_deref() == Some(folder)
+        && text("savepath").is_some_and(|p| p.trim_end_matches('/').eq_ignore_ascii_case(folder))
 }
 
 /// A file in the mod's data folder overrides game data, so only release files may be there.
@@ -1344,6 +1363,7 @@ pub fn check_game_build(d2r: &Path, alpha: &ReleaseManifest) -> Result<(), Refus
 }
 
 pub(crate) mod held;
+pub mod hosted;
 pub mod league;
 pub mod sync;
 #[cfg(test)]

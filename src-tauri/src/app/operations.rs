@@ -350,14 +350,15 @@ fn quitting() -> LauncherError {
 
 impl Running {
     /// [`ErrorCode::OperationInProgress`] while `product` has an operation or
-    /// recovery running, while the hidden Alpha product is being provisioned
-    /// (#338: it reads Standard's install), or the launcher is quitting.
+    /// recovery running, while a hidden Alpha or hosted product is being provisioned
+    /// (#338, #445: it reads Standard's install), or the launcher is quitting.
     pub(super) fn refuse(&self, product: &ProductId) -> Result<(), LauncherError> {
         if self.quitting {
             return Err(quitting());
         }
-        let alpha = ProductId(crate::alpha::ALPHA_PRODUCT.to_owned());
-        for p in [product, &alpha] {
+        let [alpha, hosted] =
+            [&crate::alpha::LEAGUE, &crate::alpha::HOSTED].map(|l| ProductId(l.product.to_owned()));
+        for p in [product, &alpha, &hosted] {
             if self.ops.contains_key(p) || self.recovering.contains(p) {
                 return Err(LauncherError::new(
                     ErrorCode::OperationInProgress,

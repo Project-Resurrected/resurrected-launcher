@@ -162,6 +162,20 @@ function heldExtensionsText(message: string): string {
   return `The launcher couldn't safely move a global D2RLoader plugin or patch. Check d2rloader/plugins, d2rloader/patches and ${LEAGUE.held} for missing or changed files or links. Keep your backups and try Play again.`;
 }
 
+/** `hosted_refused` (#445), keyed only by Rust's fixed reason token. */
+const HOSTED_COPY: Record<string, string> = {
+  wrong_build: "The servers run another version of PD2R than this PC. Update PD2R if an update is offered. If not, try again later.",
+  suspended: "This account is suspended from hosted multiplayer.",
+  no_rooms: "The installed PD2R release has no hosted multiplayer. Update PD2R, then try again.",
+  save_folder: `A save folder whose name starts with ${LEAGUE.hosted.folder} is a link or a file. Move it away, then try again.`,
+};
+
+/** {@link operationFailureText} in hosted multiplayer (#445), which shares the League's refusals. */
+export const hostedFailureText = (error: unknown) =>
+  operationFailureText(error, "Hosted multiplayer")
+    .replaceAll("Alpha League", "Hosted multiplayer")
+    .replaceAll(LEAGUE.folder, LEAGUE.hosted.folder);
+
 /** Player wording for any launcher error, by code. Rust's `message` is a diagnostic and is never
  *  shown (it carries paths and byte counts); insufficient_space only has its sizes read out of it,
  *  and Alpha refusals only select static guidance from known diagnostics.
@@ -173,6 +187,10 @@ export function operationFailureText(error: unknown, short: string): string {
       return `Windows blocked a change to the ${short} folder; close Explorer windows in it and try again.`;
     case "alpha_loader_settings":
       return alphaLoaderSettingsText(e.message);
+    case "hosted_refused": {
+      const reason = e.message.split(":", 1)[0];
+      return Object.hasOwn(HOSTED_COPY, reason) ? HOSTED_COPY[reason] : "Hosted multiplayer couldn't start. Try again.";
+    }
     case "inventory_mismatch":
       if (e.message.startsWith("Alpha League refused: GlobalExtensions(")) {
         return "Alpha League can't start while global D2RLoader plugins or patches are active. Close any apps adding files to d2rloader/plugins or d2rloader/patches, then try Play again.";

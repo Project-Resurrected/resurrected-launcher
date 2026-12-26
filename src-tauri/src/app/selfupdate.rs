@@ -655,6 +655,10 @@ impl Launcher {
 pub fn begin_quit<R: Runtime>(app: &AppHandle<R>) -> Result<(), Refusal> {
     let launcher = app.state::<Arc<Launcher>>();
     launcher.begin_quit()?;
+    // A hosted game goes on without its local service (#445).
+    if let Some(hosted) = app.try_state::<Arc<crate::alpha::hosted::Hosted>>() {
+        launcher.clear_stale_rooms(&hosted);
+    }
     // Quitting with the window open keeps its spot too (#188).
     crate::lifecycle::position::save(app);
     if let Some(updater) = app.try_state::<Arc<SelfUpdater>>() {

@@ -120,13 +120,14 @@ pub fn run() {
         // Alpha League sync (#329) and Play (#330): inert unless this build pins a
         // season and has the account service.
         let (events, log_dir) = (app.handle().clone(), data.clone());
+        let (hosted_events, hosted_log) = (events.clone(), log_dir.clone());
+        let mod_saves = saved_games
+            .unwrap_or_default()
+            .join("Diablo II Resurrected")
+            .join("mods");
         let sync = Arc::new(crate::alpha::sync::AlphaSync::new(
             data.join("alpha"),
-            saved_games
-                .unwrap_or_default()
-                .join("Diablo II Resurrected")
-                .join("mods")
-                .join(crate::alpha::ALPHA_FOLDER),
+            mod_saves.join(crate::alpha::ALPHA_FOLDER),
             crate::alpha::sync::SEASON
                 .filter(|_| crate::account::SERVICE_URL.is_some())
                 .filter(|_| saved_games_known)
@@ -139,6 +140,17 @@ pub fn run() {
             Box::new(move |line| crate::state::log::append(&log_dir, line)),
         ));
         app.manage(Arc::clone(&sync));
+        // Hosted multiplayer (#445): only in a build that also names its room directory.
+        let hosted = Arc::new(crate::alpha::hosted::Hosted::new(
+            mod_saves.join(crate::alpha::HOSTED.folder),
+            crate::alpha::hosted::rooms().filter(|_| sync.available()),
+            Box::new(move || {
+                let _ = hosted_events.emit(crate::app::STATE_EVENT, Versioned::new(()));
+            }),
+            Box::new(move |line| crate::state::log::append(&hosted_log, line)),
+        ));
+        launcher.clear_stale_rooms(&hosted);
+        app.manage(hosted);
         launcher.run_alpha_sync(Arc::clone(&account), sync);
         let handle = app.handle().clone();
         std::thread::spawn(move || launcher.start_up(&handle));

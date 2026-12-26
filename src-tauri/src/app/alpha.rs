@@ -15,12 +15,14 @@ use super::winapi::ProcessHandle;
 use crate::account::companion::Companion;
 use crate::account::whispers::Whispers;
 use crate::account::{Account, AccountStatus, AlphaAccess};
+use crate::alpha::hosted::Hosted;
 use crate::alpha::sync::wire::Track;
 use crate::alpha::sync::{random_hex, read_hint, AlphaSync, LeagueStatus};
-use crate::alpha::{self, Refusal, ALPHA_PRODUCT, STANDARD_PRODUCT};
+use crate::alpha::{self, League, Refusal, ALPHA_PRODUCT, HOSTED, LEAGUE, STANDARD_PRODUCT};
+use crate::catalog::ReleaseManifest;
 use crate::contract::{
-    ErrorCode, LauncherError, OperationKind, Phase, ProductId, ProgressEvent, RunningGame,
-    Versioned,
+    ErrorCode, GameLocation, LauncherError, OperationKind, Phase, ProductId, ProgressEvent,
+    Readiness, RunningGame, Versioned,
 };
 use crate::game::{launch, read_ahead};
 
@@ -52,6 +54,11 @@ pub(super) fn refused(r: Refusal) -> LauncherError {
         | Refusal::GlobalExtensions(_)
         | Refusal::UnapprovedFile(_)
         | Refusal::MissingFile(_) => ErrorCode::InventoryMismatch,
+        Refusal::NoHostedRooms(rel) => {
+            // The UI picks its words by the token before the colon.
+            let why = format!("no_rooms: this PD2R release has no managed {rel}");
+            return LauncherError::new(ErrorCode::HostedRefused, why);
+        }
         Refusal::ConfigInvalid(_)
         | Refusal::DebugEnabled(_)
         | Refusal::ModExtensionsUnchecked(_)
@@ -60,7 +67,33 @@ pub(super) fn refused(r: Refusal) -> LauncherError {
     LauncherError::new(code, format!("Alpha League refused: {r:?}"))
 }
 
-fn signed_in(account: &Account) -> Result<String, LauncherError> {
+/// [`AlphaSync::check_access`] for `league`'s installed or wanted release. Servers on
+/// another build are a reason of its own for hosted multiplayer (#445).
+pub(super) fn check_access(
+    league: &League,
+    sync: &AlphaSync,
+    account: &Account,
+    account_id: &str,
+    build: &str,
+) -> Result<Option<String>, LauncherError> {
+    let checked = sync.check_access(account, account_id, build);
+    checked.map_err(|e| match e.code {
+        ErrorCode::GameBuildUnsupported if league.product == HOSTED.product => LauncherError::new(
+            ErrorCode::HostedRefused,
+            format!("wrong_build: {}", e.message),
+        ),
+        _ => e,
+    })
+}
+
+/// A profile checked under the operation lock, ready to start.
+pub(super) struct Ready {
+    location: GameLocation,
+    manifest: ReleaseManifest,
+    readiness: Readiness,
+}
+
+pub(super) fn signed_in(account: &Account) -> Result<String, LauncherError> {
     match account.status() {
         AccountStatus::SignedIn { account_id, .. } => Ok(account_id),
         AccountStatus::Unavailable => Err(LauncherError::new(
@@ -97,7 +130,88 @@ impl Launcher {
                 "Alpha League is already starting",
             ));
         };
-        let product = ProductId(ALPHA_PRODUCT.to_owned());
+        // Checked without the operation lock: preflight hashes and the network are slow.
+        let (root, alpha_manifest) =
+            self.ready_profile(app, &LEAGUE, account, sync, &account_id)?;
+        let build = &alpha_manifest.release_id;
+        let pin = check_access(&LEAGUE, sync, account, &account_id, build)?;
+        self.refuse_running_game(&root)?;
+        let pulled = sync.pull(account, &account_id, build, pin)?;
+        let grant = account.launch_grant(&account_id);
+        // Stopped with this game's exit watch, or dropped if it never starts (#400).
+        let companion = Companion::start(Arc::clone(account), &account_id).ok();
+        let mut handoff_env = launch::grant_env(grant, companion.as_ref());
+        let run = random_hex()?;
+        // The game's own marker says when it is in a game: only then does it
+        // count as present (#405).
+        let in_game = {
+            let (launcher, root, run) = (Arc::clone(self), root.clone(), run.clone());
+            let live = sync.save_folder().to_path_buf();
+            move || {
+                read_hint(&live, &run).is_some_and(|h| {
+                    !h.left()
+                        && launcher
+                            .games_under(&root)
+                            .is_ok_and(|g| g.iter().any(|p| p.pid == h.pid))
+                })
+            }
+        };
+        // Like the companion: without it the game says whispers are off.
+        let whispers =
+            Whispers::start(Arc::clone(account), &account_id, in_game, sync.whispers()).ok();
+        if let Some(w) = &whispers {
+            handoff_env.push((launch::CHAT_PIPE.to_owned(), w.name().to_owned()));
+        }
+        // Publication and spawn under the operation lock, like Play.
+        let running = self.running();
+        running.refuse_any()?;
+        let ready = self.recheck_profile(&LEAGUE, &root, build)?;
+        // The sync lock before the account's (#337): an upload holds sync, then
+        // takes session to send; the reverse order here could deadlock with it.
+        let handoff = sync.handoff();
+        // Refuses if a capture or upload since the pull made it stale.
+        let publish = || handoff.publish(&pulled);
+        let mut env = vec![(LEAGUE.run_env.to_owned(), run.clone())];
+        env.append(&mut handoff_env);
+        let game = self.start_profile(&LEAGUE, &ready, account, &account_id, &env, publish)?;
+        drop(handoff);
+        let alive = Arc::new(AtomicBool::new(true));
+        let (launcher, d2r) = (Arc::clone(self), root.clone());
+        let restore = Box::new(move || {
+            // Operation lock first, then sync in `capture`: the app's lock order.
+            let _op = launcher.running();
+            launcher.restore_held(&d2r);
+        });
+        let after_exit = after_alpha_exit(
+            Arc::clone(sync),
+            Arc::clone(account),
+            alive.clone(),
+            restore,
+        );
+        self.track_profile(app, &LEAGUE, ready, &game, after_exit, companion, whispers)?;
+        drop(running);
+        self.watch_sessions(
+            root,
+            run,
+            alive,
+            Arc::clone(account),
+            Arc::clone(sync),
+            pulled.starters(),
+        );
+        Ok(game)
+    }
+
+    /// `league`'s profile, installed or updated first when it is not the wanted release:
+    /// its root and manifest once readiness, the game build and preflight pass.
+    pub(super) fn ready_profile<R: Runtime>(
+        self: &Arc<Self>,
+        app: &AppHandle<R>,
+        league: &'static League,
+        account: &Arc<Account>,
+        sync: &Arc<AlphaSync>,
+        account_id: &str,
+    ) -> Result<(PathBuf, ReleaseManifest), LauncherError> {
+        let product = ProductId(league.product.to_owned());
         // First eligible Play provisions the hidden profile (#338), and a Play
         // wanting another distinct Alpha release updates it: the staged one a
         // build pins, or else the one derived from the verified Standard (#354),
@@ -106,11 +220,16 @@ impl Launcher {
         // while a current record with a pending journal (e.g. a crash after
         // InstalledRecordCommitted before CleanedUp) recovers from its trusted
         // cached manifest without staging files.
-        let pin = self.alpha_pin();
+        let pin = self.alpha_pin().filter(|_| league.product == ALPHA_PRODUCT);
         // Unpinned: the derived release. If it cannot be derived, an installed
         // record plays as is (readiness refuses a stale one) and none provisions,
         // which reports why.
-        let want = pin.or_else(|| self.derived_alpha().ok().map(|d| d.2));
+        let want = match (pin, self.derived_alpha(league)) {
+            (Some(pin), _) => Some(pin),
+            // Standard moved to a release without hosted rooms (#445).
+            (None, Err(e)) if e.code == ErrorCode::HostedRefused => return Err(e),
+            (None, derived) => derived.ok().map(|d| d.2),
+        };
         enum ProvisionAction {
             Current,
             RecoverCurrent,
@@ -149,10 +268,10 @@ impl Launcher {
         match action {
             ProvisionAction::Current => {}
             ProvisionAction::RecoverCurrent => {
-                self.recover_current_alpha(app, account, sync, &account_id)?;
+                self.recover_current_alpha(app, league, account, sync, account_id)?;
             }
             ProvisionAction::Provision => {
-                self.provision_alpha(app, pin, account, sync, &account_id)?;
+                self.provision_alpha(app, league, pin, account, sync, account_id)?;
             }
         }
         let _ = app.emit(
@@ -168,40 +287,18 @@ impl Launcher {
                 files_total: None,
             }),
         );
-        // Checked without the operation lock: preflight hashes and the network are slow.
-        let (root, alpha_manifest) = self.alpha_ready(&product)?;
-        let pin = sync.check_access(account, &account_id, &alpha_manifest.release_id)?;
-        self.refuse_running_game(&root)?;
-        let pulled = sync.pull(account, &account_id, &alpha_manifest.release_id, pin)?;
-        let grant = account.launch_grant(&account_id);
-        // Stopped with this game's exit watch, or dropped if it never starts (#400).
-        let companion = Companion::start(Arc::clone(account), &account_id).ok();
-        let mut handoff_env = launch::grant_env(grant, companion.as_ref());
-        let run = random_hex()?;
-        // The game's own marker says when it is in a game: only then does it
-        // count as present (#405).
-        let in_game = {
-            let (launcher, root, run) = (Arc::clone(self), root.clone(), run.clone());
-            let live = sync.save_folder().to_path_buf();
-            move || {
-                read_hint(&live, &run).is_some_and(|h| {
-                    !h.left()
-                        && launcher
-                            .games_under(&root)
-                            .is_ok_and(|g| g.iter().any(|p| p.pid == h.pid))
-                })
-            }
-        };
-        // Like the companion: without it the game says whispers are off.
-        let whispers =
-            Whispers::start(Arc::clone(account), &account_id, in_game, sync.whispers()).ok();
-        if let Some(w) = &whispers {
-            handoff_env.push((launch::CHAT_PIPE.to_owned(), w.name().to_owned()));
-        }
-        // Publication and spawn under the operation lock, like Play.
-        let running = self.running();
-        running.refuse_any()?;
-        let a = self.assess(&product)?;
+        self.alpha_ready(&product)
+    }
+
+    /// Under the operation lock: the profile checked by [`Launcher::ready_profile`] is
+    /// still the playable one at `root`.
+    pub(super) fn recheck_profile(
+        &self,
+        league: &League,
+        root: &Path,
+        release_id: &str,
+    ) -> Result<Ready, LauncherError> {
+        let a = self.assess(&ProductId(league.product.to_owned()))?;
         if let Some(code) = a.readiness.play_refusal() {
             return Err(LauncherError::new(
                 code,
@@ -211,44 +308,57 @@ impl Launcher {
         let (Some(location), Some(installed)) = (a.location, a.installed) else {
             return Err(LauncherError::new(
                 ErrorCode::ProductNotInstalled,
-                "Alpha League is not installed",
+                "the profile is not installed",
             ));
         };
-        if installed.manifest.release_id != alpha_manifest.release_id || location.path != root {
+        if installed.manifest.release_id != release_id || location.path != *root {
             return Err(LauncherError::new(
                 ErrorCode::InvalidRequest,
                 "the Alpha install changed; try again",
             ));
         }
-        // The sync lock before the account's (#337): an upload holds sync, then
-        // takes session to send; the reverse order here could deadlock with it.
-        let handoff = sync.handoff();
+        Ok(Ready {
+            location,
+            manifest: installed.manifest,
+            readiness: a.readiness,
+        })
+    }
+
+    /// Publishes the saves and starts the game, under the operation lock, only while
+    /// `account_id` is still signed in.
+    pub(super) fn start_profile(
+        &self,
+        league: &League,
+        ready: &Ready,
+        account: &Account,
+        account_id: &str,
+        env: &[(String, String)],
+        publish: impl FnOnce() -> Result<(), LauncherError>,
+    ) -> Result<RunningGame, LauncherError> {
         // The pull ran unlocked, so the account may have changed since (#330): the
         // profile is published and the game spawned only while the pulling account
         // is still signed in, and no sign-out or switch lands until both are done.
-        let game = account.while_signed_in_as(&account_id, || {
+        let root = &ready.location.path;
+        account.while_signed_in_as(account_id, || {
             // Again under the lock, right before the save folder is replaced: a game
             // (or a Play in its loader hand-off) may have started since the pull.
-            self.refuse_running_game(&root)?;
+            self.refuse_running_game(root)?;
             // Global plugins and patches load with every mod: set them aside for
             // this game (#353), and put them back if it never starts.
-            alpha::held::hold(&root).map_err(refused)?;
+            alpha::held::hold(root).map_err(refused)?;
             let launched = (|| {
                 // Only the still-authorized account may restore the loader's
                 // per-file checks for Alpha, under the operation lock (ADR 0005).
-                alpha::untrust_alpha(&root).map_err(refused)?;
+                alpha::untrust_alpha(league, root).map_err(refused)?;
                 // The saved loader configuration again, strictly, right before launch.
-                alpha::check_global(&root).map_err(refused)?;
-                // Refuses if a capture or upload since the pull made it stale.
-                handoff.publish(&pulled)?;
-                let mut env = vec![(alpha::LEAGUE.run_env.to_owned(), run.clone())];
-                env.extend(handoff_env.iter().cloned());
+                alpha::check_global(league, root).map_err(refused)?;
+                publish()?;
                 launch::play_env(
-                    &location,
-                    &installed.manifest,
-                    &a.readiness,
+                    &ready.location,
+                    &ready.manifest,
+                    &ready.readiness,
                     &*self.game,
-                    &env,
+                    env,
                 )
                 .map_err(|e| match e.code {
                     ErrorCode::Internal => LauncherError::new(ErrorCode::GameRunning, e.message),
@@ -256,24 +366,25 @@ impl Launcher {
                 })
             })();
             if launched.is_err() {
-                self.restore_held(&root);
+                self.restore_held(root);
             }
             launched
-        })?;
-        drop(handoff);
-        let alive = Arc::new(AtomicBool::new(true));
-        let (launcher, d2r) = (Arc::clone(self), root.clone());
-        let restore = Box::new(move || {
-            // Operation lock first, then sync in `capture`: the app's lock order.
-            let _op = launcher.running();
-            launcher.restore_held(&d2r);
-        });
-        let after_exit = after_alpha_exit(
-            Arc::clone(sync),
-            Arc::clone(account),
-            alive.clone(),
-            restore,
-        );
+        })
+    }
+
+    /// Watches a started profile until its game is gone, still under the operation lock.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn track_profile<R: Runtime>(
+        self: &Arc<Self>,
+        app: &AppHandle<R>,
+        league: &League,
+        ready: Ready,
+        game: &RunningGame,
+        after_exit: AfterExit,
+        companion: Option<Companion>,
+        whispers: Option<Whispers>,
+    ) -> Result<(), LauncherError> {
+        let product = ProductId(league.product.to_owned());
         let mut tracked = Tracked {
             product: product.clone(),
             started: Instant::now(),
@@ -286,20 +397,11 @@ impl Launcher {
         locked(&self.startup)?.remove(&product);
         let launcher = Arc::clone(self);
         tracked.read_ahead =
-            read_ahead::start(location.path.clone(), installed.manifest, move |line| {
+            read_ahead::start(ready.location.path.clone(), ready.manifest, move |line| {
                 launcher.log(&line);
             });
-        self.watch_exit(app, location.path.clone(), Some(tracked));
-        drop(running);
-        self.watch_sessions(
-            root,
-            run,
-            alive,
-            Arc::clone(account),
-            Arc::clone(sync),
-            pulled.starters(),
-        );
-        Ok(game)
+        self.watch_exit(app, ready.location.path, Some(tracked));
+        Ok(())
     }
 
     /// Puts back the global extensions an Alpha game had set aside (#353); a
@@ -552,21 +654,26 @@ pub async fn get_alpha_league_status(
     launcher: State<'_, Arc<Launcher>>,
     account: State<'_, Arc<Account>>,
     sync: State<'_, Arc<AlphaSync>>,
+    hosted: State<'_, Arc<Hosted>>,
 ) -> Result<Versioned<LeagueStatus>, LauncherError> {
-    let (launcher, account, sync) = (
+    let (launcher, account, sync, hosted) = (
         Arc::clone(&launcher),
         Arc::clone(&account),
         Arc::clone(&sync),
+        Arc::clone(&hosted),
     );
     // Off the main thread: it reads the outbox from disk.
     tauri::async_runtime::spawn_blocking(move || {
         let me = signed_in(&account).ok();
         let mut status = sync.status(me.as_deref());
         if let LeagueStatus::Available {
-            update_available, ..
+            update_available,
+            hosted: shown,
+            ..
         } = &mut status
         {
             *update_available = Some(launcher.alpha_update_available());
+            *shown = hosted.status(me.as_deref());
         }
         Versioned::new(status)
     })
@@ -709,4 +816,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "alpha_play_tests.rs"]
-mod play_tests;
+pub(super) mod play_tests;

@@ -1463,10 +1463,16 @@ fn every_service_sample_file_has_a_test() {
         .filter(|name| name.ends_with(".json"))
         .collect();
     files.sort();
-    // Read below, in `account::whispers`, and the last two in `alpha::sync`.
+    // Read below, in `alpha::hosted`, `account::whispers` and, the last two, `alpha::sync`.
     assert_eq!(
         files,
-        ["account.json", "market.json", "save.json", "season.json"]
+        [
+            "account.json",
+            "hosted.json",
+            "market.json",
+            "save.json",
+            "season.json"
+        ]
     );
 }
 

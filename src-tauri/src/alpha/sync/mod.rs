@@ -197,6 +197,9 @@ pub enum LeagueStatus {
         /// build's pinned release (#367). Populated by `get_alpha_league_status`.
         #[serde(skip_serializing_if = "Option::is_none")]
         update_available: Option<bool>,
+        /// Only in a build with hosted multiplayer (#445).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hosted: Option<crate::alpha::hosted::HostedStatus>,
     },
 }
 
@@ -661,6 +664,7 @@ impl AlphaSync {
             sync,
             public_standings: self.public_board(),
             update_available: None,
+            hosted: None,
         }
     }
 

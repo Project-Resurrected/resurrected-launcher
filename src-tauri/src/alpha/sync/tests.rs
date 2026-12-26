@@ -44,14 +44,19 @@ pub(crate) struct League {
     pub(crate) compatible_upload_builds: Vec<String>,
     /// Who a browser sign-in signs in as.
     pub(crate) sign_in_as: String,
-    frozen: bool,
+    pub(crate) frozen: bool,
     /// The public board answers this season instead of the active one.
     board_season: Option<String>,
     /// `GET /v1/projects/pd2r/challenges` for every eligible account (`None`: 404).
     pub(crate) track: Option<Value>,
     /// `GET /v1/projects/pd2r/challenges/catalog`'s bytes (`None`: 404).
     catalog: Option<String>,
+    /// Answers `/v1/projects/pd2r/hosted/<leaf>` for an account (#445; `None`: 404).
+    pub(crate) hosted: Option<HostedMock>,
 }
+
+/// Takes the account, `<leaf>` and the request.
+pub(crate) type HostedMock = Box<dyn Fn(&str, &str, &Hit) -> Answer + Send>;
 
 /// The pinned catalog the mock serves by default; [`track_json`] names its SHA-256.
 const CATALOG_JSON: &str = r#"{"catalog":1,"season":"s1","objectives":[]}"#;
@@ -149,6 +154,12 @@ fn handle(league: &Mutex<League>, hit: &Hit) -> Answer {
     if hit.path == "/v1/projects/pd2r/challenges" {
         return match &l.track {
             Some(t) => Answer::new(200, t.to_string()),
+            None => Answer::new(404, r#"{"error":"not_found"}"#),
+        };
+    }
+    if let Some(leaf) = hit.path.strip_prefix("/v1/projects/pd2r/hosted/") {
+        return match &l.hosted {
+            Some(answer) => answer(&acct, leaf, hit),
             None => Answer::new(404, r#"{"error":"not_found"}"#),
         };
     }
@@ -2328,11 +2339,11 @@ fn hand_track_writes_the_catalog_first_and_keeps_the_pair_on_failure() {
 
 // The League service's own answers (#423) to the build and season they are about.
 
-const SAMPLE_ACCOUNT: &str = "acct-1";
+pub(crate) const SAMPLE_ACCOUNT: &str = "acct-1";
 const SAMPLE_SEASON: &str = "alpha-1";
 const SAMPLE_BUILD: &str = "pd2r-alpha-test";
 
-fn sample_world() -> (World, AlphaSync, Account) {
+pub(crate) fn sample_world() -> (World, AlphaSync, Account) {
     let w = World::new();
     w.set(|l| {
         l.eligible.insert(SAMPLE_ACCOUNT.into());

@@ -50,6 +50,7 @@
     "allow-get-alpha-league-status",
     "allow-play-alpha",
     "allow-update-alpha",
+    "allow-play-hosted",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

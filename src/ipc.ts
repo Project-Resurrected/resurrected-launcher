@@ -69,7 +69,8 @@ export type ErrorCode =
   | "not_signed_in"
   | "sign_in_refused"
   | "alpha_loader_settings"
-  | "alpha_season_closed";
+  | "alpha_season_closed"
+  | "hosted_refused";
 
 /**
  * Mirrors `contract::LauncherError`. Every command rejects with one, except a
@@ -629,7 +630,14 @@ export type AlphaLeagueStatus =
       public_standings: AlphaPublicStandings | null;
       /** True when an installed Alpha profile is behind Standard or the pinned release (#367). */
       update_available?: boolean;
+      /** Hosted multiplayer (#445); absent in a build without it. */
+      hosted?: HostedStatus;
     };
+
+/** Mirrors `alpha::hosted::HostedStatus`: the new characters the servers refused, with words for the player. */
+export interface HostedStatus {
+  refused: { character: string; text: string }[];
+}
 
 /** Mirrors `app::alpha_install::AlphaUpdateResult` (#367). */
 export interface AlphaUpdateResult {
@@ -650,6 +658,14 @@ export async function getAlphaLeagueStatus(): Promise<AlphaLeagueStatus> {
  */
 export async function playAlpha(): Promise<RunningGame> {
   return current(await invoke<Versioned<RunningGame>>("play_alpha"));
+}
+
+/**
+ * Starts D2R with the hosted multiplayer profile (#445); never falls back to another mode. Rejects like
+ * {@link playAlpha}, or with `hosted_refused` and a reason token before the colon.
+ */
+export async function playHosted(): Promise<RunningGame> {
+  return current(await invoke<Versioned<RunningGame>>("play_hosted"));
 }
 
 /**

@@ -478,12 +478,13 @@ impl Launcher {
     pub fn known_products(&self) -> Vec<ProductId> {
         let mut products: Vec<ProductId> = Vec::new();
         if let Ok(mut s) = locked(&self.state) {
-            // Alpha League is an internal product of PD2R (#329), never listed.
+            // Alpha League (#329) and hosted multiplayer (#445) are internal products
+            // of PD2R, never listed.
             let mut ids: Vec<ProductId> = s
                 .installed_releases()
                 .iter()
                 .map(|r| r.product_id.clone())
-                .filter(|p| p.0 != crate::alpha::ALPHA_PRODUCT)
+                .filter(|p| crate::alpha::league::of(&p.0).is_none())
                 .collect();
             let feed = s
                 .cached(FEED_IDENTITY)
@@ -563,8 +564,8 @@ impl Launcher {
             (Readiness::Running { .. }, Some(l)) => self.watched(&l.path).flatten(),
             _ => None,
         }
-        // Alpha League is an internal product of PD2R (#329).
-        .map(|p| match p.0 == crate::alpha::ALPHA_PRODUCT {
+        // Internal products of PD2R (#329, #445).
+        .map(|p| match crate::alpha::league::of(&p.0).is_some() {
             true => ProductId(crate::alpha::STANDARD_PRODUCT.to_owned()),
             false => p,
         });
