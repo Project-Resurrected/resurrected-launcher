@@ -138,6 +138,21 @@ describe("state re-reads", () => {
     await waitFor(() => expect(reads(api)).toBeGreaterThan(before));
     expect(reads(api) - before).toBeLessThanOrEqual(2);
   });
+
+  it("re-reads at once for a new step, and shares one later read between its counts", async () => {
+    const reads = (a: FixtureApi) => a.calls.filter((c) => c.name === "getProductState" && c.args[0] === "pd2r").length;
+    const { api } = mount("downloading");
+    await loaded();
+    const step = { ...api.scene.progress![0], phase: "verifying", boundary: "staged" } as const;
+    const before = reads(api);
+    await act(async () => api.emitProgress(step));
+    expect(reads(api)).toBe(before + 1);
+    // Each count settles before the next, so coalescing alone would read for every one.
+    for (let i = 0; i < 20; i++) await act(async () => api.emitProgress(step));
+    expect(reads(api) - before).toBeLessThanOrEqual(5);
+    const counted = reads(api);
+    await waitFor(() => expect(reads(api)).toBeGreaterThan(counted));
+  });
 });
 
 describe("a game the launcher didn't start", () => {
