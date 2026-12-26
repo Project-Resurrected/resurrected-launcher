@@ -417,7 +417,7 @@ fn debug_tools_refuse_alpha_in_every_toml_spelling() {
 /// The global configuration's bytes after [`untrust_alpha`] on `text`.
 fn untrusted(i: &Install, text: &str) -> (Result<bool, Refusal>, String) {
     i.config(text);
-    let result = untrust_alpha(&i.root);
+    let result = untrust_alpha(&LEAGUE, &i.root);
     (result, fs::read_to_string(at(&i.root, CONFIG)).unwrap())
 }
 
@@ -465,7 +465,7 @@ fn untrust_alpha_removes_only_the_exact_entry_and_keeps_every_other_byte() {
         );
         i.preflight().unwrap();
         // Nothing left to remove: no write.
-        assert_eq!(untrust_alpha(&i.root), Ok(false));
+        assert_eq!(untrust_alpha(&LEAGUE, &i.root), Ok(false));
         assert_eq!(
             fs::read_dir(at(&i.root, "d2rloader/config"))
                 .unwrap()
@@ -558,7 +558,7 @@ fn untrust_alpha_refuses_a_linked_config_folder() {
         return;
     }
     assert!(matches!(
-        untrust_alpha(&i.root),
+        untrust_alpha(&LEAGUE, &i.root),
         Err(Refusal::ConfigInvalid(_))
     ));
     assert_eq!(
@@ -832,8 +832,8 @@ fn unlisted_data_files_refuse_alpha() {
 
 #[test]
 fn both_modinfo_files_must_be_the_alpha_league_modinfo() {
-    assert!(names_alpha(ALPHA_MODINFO));
-    assert!(!names_alpha(STANDARD_MODINFO));
+    assert!(names_mod(ALPHA_FOLDER, ALPHA_MODINFO));
+    assert!(!names_mod(ALPHA_FOLDER, STANDARD_MODINFO));
     assert_eq!(hex(ALPHA_MODINFO), ALPHA_MODINFO_SHA256);
     let not_alpha =
         |r: Result<(), Refusal>| assert!(matches!(r, Err(Refusal::NotAlphaRelease(_))), "{r:?}");

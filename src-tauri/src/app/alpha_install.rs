@@ -19,14 +19,14 @@ use sha2::{Digest, Sha256};
 
 use tauri::{AppHandle, Emitter, Runtime};
 
-use super::alpha::refused;
+use super::alpha::{check_access, refused};
 use super::game::STATE_EVENT;
 use super::operations::{
     locked, GameAware, Launcher, Progress, Release, Reservation, OUTCOME_EVENT, PROGRESS_EVENT,
 };
 use crate::account::Account;
 use crate::alpha::sync::AlphaSync;
-use crate::alpha::{self, Refusal, ALPHA_PRODUCT, STANDARD_PRODUCT};
+use crate::alpha::{self, League, Refusal, ALPHA_PRODUCT, LEAGUE, STANDARD_PRODUCT};
 use crate::catalog::{manifest_identity, ReleaseManifest};
 use crate::contract::{
     ErrorCode, LauncherError, OperationKind, OperationOutcome, OutcomeReport, Phase, ProductId,
@@ -235,17 +235,18 @@ impl Launcher {
                 &standard_release.sha256,
             )?
         };
-        let (alpha, alpha_bytes) = alpha::derive_manifest(&bytes).map_err(refused)?;
+        let (alpha, alpha_bytes) = alpha::derive_manifest(&LEAGUE, &bytes).map_err(refused)?;
         let pin = digest(&alpha_bytes);
         Ok((alpha, alpha_bytes, pin))
     }
 
-    /// The Alpha release of the verified Standard installed at the selected D2R
+    /// `league`'s release of the verified Standard installed at the selected D2R
     /// folder (#354): its manifest, bytes and their SHA-256, then Standard's own
     /// manifest. Derived from the bytes State cached for that Standard record and
     /// still hashing to it, so its packs are always Standard's real ones.
     pub(super) fn derived_alpha(
         &self,
+        league: &League,
     ) -> Result<(ReleaseManifest, Vec<u8>, Sha256Digest, ReleaseManifest), LauncherError> {
         let cached = {
             let mut state = locked(&self.state)?;
@@ -261,7 +262,7 @@ impl Launcher {
                 .ok_or_else(|| not_installed("Standard's release manifest is not cached"))?
         };
         let standard = ReleaseManifest::parse(&cached.bytes)?;
-        let (alpha, bytes) = alpha::derive_manifest(&cached.bytes).map_err(refused)?;
+        let (alpha, bytes) = alpha::derive_manifest(league, &cached.bytes).map_err(refused)?;
         let pin = digest(&bytes);
         Ok((alpha, bytes, pin, standard))
     }
@@ -350,18 +351,19 @@ impl Launcher {
         Ok(d2r)
     }
 
-    /// Recovers a pending journal for the currently installed `pd2r-alpha`
-    /// profile using its trusted cached manifest, with no staging manifest or
+    /// Recovers a pending journal for the currently installed profile of `league`
+    /// using its trusted cached manifest, with no staging manifest or
     /// archive required. Runs only after target and access checks pass, and
     /// rechecks everything under the operation reservation before touching disk.
     pub(super) fn recover_current_alpha<R: Runtime>(
         self: &Arc<Self>,
         app: &AppHandle<R>,
+        league: &League,
         account: &Account,
         sync: &AlphaSync,
         account_id: &str,
     ) -> Result<(), LauncherError> {
-        let product = ProductId(ALPHA_PRODUCT.to_owned());
+        let product = ProductId(league.product.to_owned());
         let kind = OperationKind::Repair;
         let progress = Progress::new(product.clone(), kind, |e| {
             let _ = app.emit(PROGRESS_EVENT, Versioned::new(e));
@@ -383,7 +385,7 @@ impl Launcher {
                 )));
             }
             let (before_d2r, before_standard) = self.verified_target(&manifest, None)?;
-            sync.check_access(account, account_id, &manifest.release_id)?;
+            check_access(league, sync, account, account_id, &manifest.release_id)?;
 
             let cancel = Arc::new(AtomicBool::new(false));
             let _reserved = self.reserve_alpha(&product, &cancel)?;
@@ -427,7 +429,7 @@ impl Launcher {
         result.map(drop)
     }
 
-    /// Installs `pd2r-alpha` beside the verified Standard when it has no record,
+    /// Installs `league`'s product beside the verified Standard when it has no record,
     /// or updates it when its record is not the wanted distinct release: the
     /// staged one `pin` names, or with no pin the one derived from Standard. Before
     /// any write: the pinned manifest, the matching Standard release, the Alpha
@@ -439,12 +441,13 @@ impl Launcher {
     pub(super) fn provision_alpha<R: Runtime>(
         self: &Arc<Self>,
         app: &AppHandle<R>,
+        league: &'static League,
         pin: Option<Sha256Digest>,
         account: &Account,
         sync: &AlphaSync,
         account_id: &str,
     ) -> Result<(), LauncherError> {
-        let product = ProductId(ALPHA_PRODUCT.to_owned());
+        let product = ProductId(league.product.to_owned());
         let kind = if locked(&self.state)?.installed_release(&product).is_some() {
             OperationKind::Update
         } else {
@@ -467,7 +470,7 @@ impl Launcher {
                     (ReleaseManifest::parse(&bytes)?, bytes, pin, None)
                 }
                 None => {
-                    let (m, bytes, pin, standard) = self.derived_alpha()?;
+                    let (m, bytes, pin, standard) = self.derived_alpha(league)?;
                     (m, bytes, pin, Some(standard))
                 }
             };
@@ -489,7 +492,7 @@ impl Launcher {
                     return Err(not_installed("no staged archive"));
                 }
             }
-            sync.check_access(account, account_id, &manifest.release_id)?;
+            check_access(league, sync, account, account_id, &manifest.release_id)?;
 
             let cancel = Arc::new(AtomicBool::new(false));
             let _reserved = self.reserve_alpha(&product, &cancel)?;
@@ -500,7 +503,10 @@ impl Launcher {
                 account,
                 account_id,
             )?;
-            sync.drain_progress(account, account_id, &manifest.release_id)?;
+            // Hosted characters have no progress of their own to upload (#445).
+            if league.product == ALPHA_PRODUCT {
+                sync.drain_progress(account, account_id, &manifest.release_id)?;
+            }
             account.while_signed_in_as(account_id, || Ok(()))?;
             self.refuse_running_game(&d2r)?;
             let host = GameAware {
@@ -509,6 +515,7 @@ impl Launcher {
                 d2r: &d2r,
             };
             let result = self.provision_alpha_inner(
+                league,
                 &d2r,
                 &manifest,
                 &bytes,
@@ -533,6 +540,7 @@ impl Launcher {
     #[allow(clippy::too_many_arguments)]
     fn provision_alpha_inner(
         self: &Arc<Self>,
+        league: &League,
         d2r: &Path,
         manifest: &ReleaseManifest,
         bytes: &[u8],
@@ -544,7 +552,7 @@ impl Launcher {
         progress: &Progress<impl Fn(crate::contract::ProgressEvent) + Send + Sync>,
         cancel: &AtomicBool,
     ) -> Result<(bool, OutcomeReport), LauncherError> {
-        let product = ProductId(ALPHA_PRODUCT.to_owned());
+        let product = ProductId(league.product.to_owned());
         // The hidden product has no startup recovery: an interrupted earlier
         // provisioning is resolved here before any cache or install write, with
         // no staged archive prerequisite.
@@ -607,7 +615,7 @@ impl Launcher {
 
         let seed = match standard {
             Some(standard) => Some(
-                alpha::seed(&self.state, d2r, standard)?
+                alpha::seed(league, &self.state, d2r, standard)?
                     .ok_or_else(|| not_installed("Standard is not installed here"))?,
             ),
             None => None,
@@ -876,6 +884,7 @@ impl Launcher {
                 Phase::Reusing
             });
             let (changed, report) = self.provision_alpha_inner(
+                &LEAGUE,
                 &d2r,
                 &alpha_manifest,
                 &alpha_bytes,

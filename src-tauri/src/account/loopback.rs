@@ -136,7 +136,7 @@ fn reply(
 }
 
 /// Percent-decodes a query value (`+` is a space); `None` for malformed escapes or UTF-8.
-fn decode(value: &str) -> Option<String> {
+pub(crate) fn decode(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

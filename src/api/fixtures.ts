@@ -545,6 +545,9 @@ export interface AccountFixture {
   alphaSetup?: "preparing" | "ready" | "error";
   /** Dev and tests: simulated direct Alpha update flow (#367). */
   alphaUpdate?: "updating" | "partial_error" | "standard_error" | "alpha_only";
+  /** Hosted multiplayer (#445), with a League season only. Default: a build without it. "refused": the servers
+   *  refused two new characters. Any other value but "ready": Play is refused for that reason. */
+  hosted?: (typeof HOSTED_STATES)[number];
 }
 
 export const ACCOUNT_STATES = ["unavailable", "signed_out", "signed_in", "signed_in_named", "signed_in_long"] as const;
@@ -558,6 +561,7 @@ export const CACHE_STATES = ["own", "other", "expired"] as const;
 export const BOARD_STATES = ["rows", "empty", "none", "old", "long", "unknown"] as const;
 export const ALPHA_SETUP_STATES = ["preparing", "ready", "error"] as const;
 export const ALPHA_UPDATE_STATES = ["updating", "partial_error", "standard_error", "alpha_only"] as const;
+export const HOSTED_STATES = ["ready", "refused", "wrong_build", "suspended", "no_rooms", "season_ended"] as const;
 const FIXTURE_ACCOUNT = "fixture-account";
 /** Illustrative season id, like the one a #329 build pins. */
 export const FIXTURE_SEASON = "alpha-1";
@@ -589,7 +593,7 @@ const STANDINGS: Omit<AlphaPublicStandings, "season"> = {
 
 /** Like native: the cache owner, an eligibility that counts only while that account is signed in and eligible,
  *  and the public board, which never depends on either. */
-function leagueStatus({ league, cache, board }: AccountFixture, eligibleNow: boolean): AlphaLeagueStatus {
+function leagueStatus({ league, cache, board, hosted }: AccountFixture, eligibleNow: boolean): AlphaLeagueStatus {
   const sync: Record<AlphaSync["state"], AlphaSync> = {
     none: { state: "none" },
     pending: { state: "pending", retry_after: null },
@@ -609,6 +613,17 @@ function leagueStatus({ league, cache, board }: AccountFixture, eligibleNow: boo
     eligible_until,
     sync: sync[league],
     public_standings: board === "none" ? null : { ...rows, season: board === "old" ? "alpha-0" : season, fetched_at: STANDINGS.fetched_at },
+    ...(hosted && {
+      hosted: {
+        refused:
+          hosted === "refused"
+            ? [
+                { character: "Ashwalker", text: "You already have a hosted character with this name. Make one with another name." },
+                { character: "Moorlight", text: "You have the most characters of this mode that the servers keep." },
+              ]
+            : [],
+      },
+    }),
   };
 }
 
@@ -1027,6 +1042,17 @@ export function createFixtureApi(key: string, options: FixtureOptions = {}): Fix
         });
       }
       const game = { pid: 4343, image: "D2R.exe", since: Math.floor(Date.now() / 1000) };
+      set({ readiness: { status: "running", since: game.since }, running_game: game, startup_failed: null });
+      return Promise.resolve(game);
+    },
+    playHosted() {
+      record("playHosted");
+      if (sessionLost) endSession();
+      if (!acct.hosted) return refuse("account_unavailable", "Hosted multiplayer isn't available in this launcher build.");
+      if (account.state !== "signed_in") return refuse("not_signed_in", "Sign in first.");
+      if (acct.hosted === "season_ended") return refuse("alpha_season_closed", "season_ended: refused");
+      if (acct.hosted !== "ready" && acct.hosted !== "refused") return refuse("hosted_refused", `${acct.hosted}: refused`);
+      const game = { pid: 4344, image: "D2R.exe", since: Math.floor(Date.now() / 1000) };
       set({ readiness: { status: "running", since: game.since }, running_game: game, startup_failed: null });
       return Promise.resolve(game);
     },

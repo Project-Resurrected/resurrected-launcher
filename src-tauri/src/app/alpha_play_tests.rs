@@ -25,16 +25,18 @@ use crate::install::preflight::SystemHost;
 use crate::state::{InstalledRelease, Preferences, StateStore};
 
 /// A pid no process can have, so the exit watch follows the root listing only.
-const PID: u32 = u32::MAX - 1;
+pub(crate) const PID: u32 = u32::MAX - 1;
 
-type Env = Vec<(String, String)>;
-type Spawned = (PathBuf, Vec<String>, Env);
+pub(crate) type Env = Vec<(String, String)>;
+pub(crate) type Spawned = (PathBuf, Vec<String>, Env);
 
 /// Processes, versions and spawning in memory: D2R 3.4.95032 and loader 1.4.0-beta.
 #[derive(Clone, Default)]
-struct Host {
-    processes: Arc<Mutex<Vec<RunningGame>>>,
-    spawned: Arc<Mutex<Vec<Spawned>>>,
+pub(crate) struct Host {
+    pub(crate) processes: Arc<Mutex<Vec<RunningGame>>>,
+    pub(crate) spawned: Arc<Mutex<Vec<Spawned>>>,
+    /// A game started outside the launcher shows up after this many more listings (#445).
+    pub(crate) appears: Arc<Mutex<Option<(usize, RunningGame)>>>,
     /// Every spawn fails, as if the loader could not start.
     fail_spawn: Arc<AtomicBool>,
     /// The environment each failed spawn was given.
@@ -46,6 +48,12 @@ impl crate::game::GameHost for Host {
         Vec::new()
     }
     fn processes(&self) -> io::Result<Vec<RunningGame>> {
+        let mut appears = self.appears.lock().unwrap();
+        match appears.take() {
+            Some((0, game)) => self.processes.lock().unwrap().push(game),
+            Some((n, game)) => *appears = Some((n - 1, game)),
+            None => {}
+        }
         Ok(self.processes.lock().unwrap().clone())
     }
     fn product_version(&self, file: &Path) -> io::Result<Option<String>> {
@@ -165,15 +173,15 @@ impl Releases for Installed {
     }
 }
 
-struct Rig {
-    world: World,
-    root: PathBuf,
+pub(crate) struct Rig {
+    pub(crate) world: World,
+    pub(crate) root: PathBuf,
     _install: (tempfile::TempDir, tempfile::TempDir),
-    launcher: Arc<Launcher>,
-    account: Arc<Account>,
-    sync: Arc<AlphaSync>,
-    host: Host,
-    app: tauri::App<MockRuntime>,
+    pub(crate) launcher: Arc<Launcher>,
+    pub(crate) account: Arc<Account>,
+    pub(crate) sync: Arc<AlphaSync>,
+    pub(crate) host: Host,
+    pub(crate) app: tauri::App<MockRuntime>,
 }
 
 fn rig() -> Rig {
@@ -266,7 +274,7 @@ impl Rig {
     }
 }
 
-fn wait_until(what: &str, done: impl Fn() -> bool) {
+pub(crate) fn wait_until(what: &str, done: impl Fn() -> bool) {
     let until = Instant::now() + Duration::from_secs(30);
     while !done() {
         assert!(Instant::now() < until, "timed out waiting for {what}");
@@ -701,6 +709,13 @@ fn invoke(
     app.manage(Arc::clone(launcher));
     app.manage(Arc::clone(account));
     app.manage(Arc::clone(sync));
+    // As in an ordinary build: no hosted multiplayer (#445).
+    app.manage(Arc::new(Hosted::new(
+        PathBuf::from("unused"),
+        crate::alpha::hosted::rooms(),
+        Box::new(|| {}),
+        Box::new(|_| {}),
+    )));
     let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .unwrap();
@@ -729,6 +744,11 @@ fn the_alpha_commands_are_registered_and_allowed() {
     assert_eq!(status["state"], "available");
     assert_eq!(status["season"], "s1");
     assert_eq!(status["account_id"], "a");
+    assert!(status.get("hosted").is_none());
+    assert_eq!(
+        call("play_hosted").unwrap_err()["code"],
+        "account_unavailable"
+    );
     assert_eq!(status["eligible_until"], serde_json::Value::Null);
     assert_eq!(status["public_standings"]["season"], "s1");
     // get_alpha_access is the noting role check: eligible sets the cache.
@@ -2487,14 +2507,14 @@ fn standard_release(
 /// A release build's rig: no Alpha, and the rig's Standard files reinstalled as
 /// the schema-4 Standard `0.8.1` through the ordinary transaction (packed when
 /// `packed`), its manifest cached as the catalog would. Then a player plugin.
-struct Regular {
-    r: Rig,
+pub(crate) struct Regular {
+    pub(crate) r: Rig,
     dir: tempfile::TempDir,
-    payload: BTreeMap<String, Vec<u8>>,
+    pub(crate) payload: BTreeMap<String, Vec<u8>>,
 }
 
 impl Regular {
-    fn new(packed: bool) -> Self {
+    pub(crate) fn new(packed: bool) -> Self {
         Self::with(packed, Downloader::new())
     }
 
@@ -2540,7 +2560,7 @@ impl Regular {
     /// Installs (or, from `from`, updates to) Standard `version` of the payload,
     /// from its packs placed in the pack cache: nothing is downloaded. Returns
     /// its manifest bytes.
-    fn standard(&self, version: &str, from: Option<&ReleaseManifest>) -> Vec<u8> {
+    pub(crate) fn standard(&self, version: &str, from: Option<&ReleaseManifest>) -> Vec<u8> {
         use crate::contract::{NoFaults, OperationKind};
         use crate::install::ops::{self, Env};
         use crate::install::paths::{cached_pack, pack_cache};
@@ -2593,8 +2613,8 @@ impl Regular {
 
     /// The Alpha release derived from the installed Standard, which the league
     /// then confirms.
-    fn derived(&self) -> (ReleaseManifest, Sha256Digest) {
-        let (m, _, pin, _) = self.r.launcher.derived_alpha().unwrap();
+    pub(crate) fn derived(&self) -> (ReleaseManifest, Sha256Digest) {
+        let (m, _, pin, _) = self.r.launcher.derived_alpha(&LEAGUE).unwrap();
         self.r.world.league.lock().unwrap().build = Some(m.release_id.clone());
         (m, pin)
     }
@@ -2736,7 +2756,7 @@ fn a_release_build_refuses_another_build_or_season_before_any_write() {
 
 impl Regular {
     /// The installed Standard's cached manifest bytes.
-    fn standard_bytes(&self) -> Vec<u8> {
+    pub(crate) fn standard_bytes(&self) -> Vec<u8> {
         let mut state = locked(&self.r.launcher.state).unwrap();
         let r = state
             .installed_release(&ProductId(STANDARD_PRODUCT.into()))

@@ -1,6 +1,7 @@
 //! PD2R's local MPQ is a physical representation of the same release inventory.
 //! Only the managed files under `<mod>.mpq` enter the archive: `PD2Resurrected.mpq`
-//! for Standard, `PD2RLeague.mpq` for Alpha League. The journal
+//! for Standard, `PD2RLeague.mpq` for Alpha League, `PD2RHosted.mpq` for hosted
+//! multiplayer. The journal
 //! owns the candidate and activation just as it owns other staged entries.
 
 use std::path::Path;
@@ -9,7 +10,7 @@ use super::journal::Paths;
 use super::plan::{Inspection, Request, Want};
 use super::preserve::Digest;
 use super::transaction::RecordChange;
-use crate::alpha::LEAGUE;
+use crate::alpha::{HOSTED, LEAGUE};
 use crate::catalog::{Ownership, ReleaseManifest};
 use crate::contract::{ErrorCode, LauncherError, OperationKind, RelativePath};
 use crate::state::{InstalledRelease, PackedArchive};
@@ -18,9 +19,10 @@ use crate::state::{InstalledRelease, PackedArchive};
 mod storm;
 
 /// The products that may pack, with their mod folders.
-const PRODUCTS: [(&str, &str); 2] = [
+const PRODUCTS: [(&str, &str); 3] = [
     (LEAGUE.project, LEAGUE.standard_folder),
     (LEAGUE.product, LEAGUE.folder),
+    (HOSTED.product, HOSTED.folder),
 ];
 const WORK: &str = ".resurrected-mpq-work";
 #[cfg(all(windows, feature = "packed-mpq"))]

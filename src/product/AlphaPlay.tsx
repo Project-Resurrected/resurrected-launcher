@@ -17,11 +17,14 @@ import {
 } from "../api/types";
 import LEAGUE from "../league.json";
 import { arrowKeys } from "../ui/focus";
-import { formatBytes, formatCount, formatTimeLeft, operationFailureText, startedAgo } from "./format";
+import { formatBytes, formatCount, formatTimeLeft, hostedFailureText, operationFailureText, startedAgo } from "./format";
 import { progressStats, type Sample } from "./stats";
 
-export type PlayMode = "standard" | "alpha";
-export const MODE_NAME: Record<PlayMode, string> = { standard: "Standard", alpha: "Alpha League" };
+/** "hosted" (#445): the same League season and release in a profile of its own, only in a build that has it. */
+export type LeagueMode = "alpha" | "hosted";
+export type PlayMode = "standard" | LeagueMode;
+export const MODE_NAME: Record<PlayMode, string> = { standard: "Standard", alpha: "Alpha League", hosted: "Hosted multiplayer" };
+const failureText = (e: unknown, mode: LeagueMode) => (mode === "hosted" ? hostedFailureText(e) : operationFailureText(e, MODE_NAME[mode]));
 
 /** Why the last Alpha Play stopped before launching. */
 export type AlphaBlock =
@@ -41,6 +44,8 @@ export type AlphaAction = "play" | "update";
 
 export interface AlphaSetupState {
   active: boolean;
+  /** The mode that `active` and `outcome` are about. */
+  mode: LeagueMode;
   action: AlphaAction;
   samples: Sample[];
   /** True once a setup phase (other than `launching`) or setup outcome arrived for this play. */
@@ -53,6 +58,7 @@ export interface AlphaSetupState {
 
 const INITIAL_SETUP: AlphaSetupState = {
   active: false,
+  mode: "alpha",
   action: "play",
   samples: [],
   sawSetup: false,
@@ -73,8 +79,8 @@ class AlphaSetupStore {
     this.state = next;
     this.listeners.forEach((l) => l());
   }
-  start(action: AlphaAction = "play") {
-    this.set({ active: true, action, samples: [], sawSetup: false, sawReusing: false, setupSucceeded: false, outcome: null });
+  start(action: AlphaAction = "play", mode: LeagueMode = "alpha") {
+    this.set({ ...INITIAL_SETUP, active: true, action, mode });
   }
   progress(event: ProgressEvent) {
     if (!this.state.active) return;
@@ -93,7 +99,7 @@ class AlphaSetupStore {
     this.set({ ...this.state, sawSetup: true, setupSucceeded: nextSucceeded });
   }
   finish(outcome: AlphaOutcome | null) {
-    this.set({ active: false, action: "play", samples: [], sawSetup: false, sawReusing: false, setupSucceeded: false, outcome });
+    this.set({ ...INITIAL_SETUP, mode: this.state.mode, outcome });
   }
   clearOutcome() {
     if (!this.state.outcome) return;
@@ -113,7 +119,9 @@ export function alphaProgressView(
   samples: Sample[],
   action: AlphaAction = "play",
   sawReusing = false,
+  mode: LeagueMode = "alpha",
 ): { label: string; percent: number | null; detail: string } {
+  const name = MODE_NAME[mode];
   const stats = progressStats(samples);
   const last = samples.at(-1)?.event ?? null;
   const phase = last?.phase;
@@ -127,7 +135,7 @@ export function alphaProgressView(
     case "planning":
       return standardStep
         ? { label: "Checking PD2R update", percent: null, detail: "Checking your game installation before updating…" }
-        : { label: "Checking Alpha League setup", percent: null, detail: "Checking your game installation…" };
+        : { label: `Checking ${name} setup`, percent: null, detail: "Checking your game installation…" };
     case "reusing":
       return {
         label: "Reusing existing Standard files",
@@ -142,7 +150,7 @@ export function alphaProgressView(
       if (stats.speed !== null) parts.push(`${formatBytes(stats.speed)}/s`);
       if (stats.secondsLeft !== null) parts.push(formatTimeLeft(stats.secondsLeft));
       return {
-        label: standardStep ? "Updating shared PD2R files" : "Downloading Alpha League files",
+        label: standardStep ? "Updating shared PD2R files" : `Downloading ${name} files`,
         percent: stats.percent,
         detail:
           parts.join(" · ") ||
@@ -151,7 +159,7 @@ export function alphaProgressView(
     }
     case "extracting":
       return {
-        label: standardStep ? "Unpacking shared PD2R files" : "Preparing Alpha League files",
+        label: standardStep ? "Unpacking shared PD2R files" : `Preparing ${name} files`,
         percent: stats.percent,
         detail:
           stats.bytesDone !== null && stats.bytesTotal !== null
@@ -160,49 +168,49 @@ export function alphaProgressView(
       };
     case "packing":
       return {
-        label: standardStep ? "Packing shared PD2R files" : "Preparing Alpha League MPQ",
+        label: standardStep ? "Packing shared PD2R files" : `Preparing ${name} MPQ`,
         percent: stats.percent,
         detail: fileCount("Packed")
           ? `${fileCount("Packed")} · this can take a few minutes`
           : standardStep
             ? "Building the shared PD2R archive locally"
-            : "Building Alpha League archive locally · this can take a few minutes",
+            : `Building ${name} archive locally · this can take a few minutes`,
       };
     case "verifying":
       return {
-        label: standardStep ? "Verifying shared PD2R files" : "Verifying Alpha League files",
+        label: standardStep ? "Verifying shared PD2R files" : `Verifying ${name} files`,
         percent: stats.percent,
         detail: fileCount("Checked") ?? "Checking file integrity",
       };
     case "activating":
       return {
-        label: standardStep ? "Finalizing PD2R update" : "Finalizing Alpha League setup",
+        label: standardStep ? "Finalizing PD2R update" : `Finalizing ${name} setup`,
         percent: stats.percent,
         detail: fileCount("Moved") ?? "Moving prepared files into place",
       };
     case "committing":
     case "cleaning_up":
       return {
-        label: standardStep ? "Finishing PD2R update" : "Finishing Alpha League setup",
+        label: standardStep ? "Finishing PD2R update" : `Finishing ${name} setup`,
         percent: null,
-        detail: standardStep ? "Recording the shared PD2R update" : "Recording the Alpha League installation",
+        detail: standardStep ? "Recording the shared PD2R update" : `Recording the ${name} installation`,
       };
     case "recovering":
       return {
-        label: standardStep ? "Restoring previous PD2R files" : "Recovering Alpha League files",
+        label: standardStep ? "Restoring previous PD2R files" : `Recovering ${name} files`,
         percent: stats.percent,
         detail: "Restoring the previous setup state",
       };
     case "launching":
       return {
-        label: "Launching Alpha League",
+        label: `Launching ${name}`,
         percent: null,
-        detail: "Syncing Alpha progress and starting Diablo II: Resurrected",
+        detail: `${mode === "hosted" ? "Getting your characters from the servers" : "Syncing Alpha progress"} and starting Diablo II: Resurrected`,
       };
     default:
       return action === "update"
-        ? { label: "Updating Alpha League", percent: null, detail: "Checking Alpha League access and available update…" }
-        : { label: "Starting Alpha League", percent: null, detail: "Checking Alpha League access and setup…" };
+        ? { label: `Updating ${name}`, percent: null, detail: `Checking ${name} access and available update…` }
+        : { label: `Starting ${name}`, percent: null, detail: `Checking ${name} access and setup…` };
   }
 }
 
@@ -260,15 +268,17 @@ export function useCountdown(total: number, key: unknown): number {
   return left;
 }
 
+const isLeague = (product: string) => product === LEAGUE.product || product === LEAGUE.hosted.product;
+
 /**
- * Alpha Play: sign-in, then the Alpha role, then native Alpha play. Never falls back to Standard.
+ * Alpha Play, or hosted Play (#445): sign-in, then the Alpha role, then native Alpha play. Never falls back to Standard.
  * A lost session refreshes the shared account (#328), so the Sign in row and notice agree.
  * Setup progress and outcomes are kept per API so leaving the page or passing BUSY_SAFETY_MS
  * never unlocks Play while Alpha setup is still running (#365).
  */
 export function useAlphaPlay(
   onLaunched: () => Promise<unknown>,
-  fail: (e: unknown) => void,
+  fail: (e: unknown, text?: string) => void,
   refreshAccount: () => Promise<AccountStatus | null>,
   refreshLeague?: () => Promise<unknown>,
 ) {
@@ -280,17 +290,18 @@ export function useAlphaPlay(
   useEffect(() => {
     const sub = subscribe(
       api.onProgress((event) => {
-        if (event.product_id === LEAGUE.product) store.progress(event);
+        if (isLeague(event.product_id)) store.progress(event);
       }),
       api.onOutcome((outcome) => {
-        if (outcome.product_id !== LEAGUE.product) return;
+        if (!isLeague(outcome.product_id)) return;
         store.markSetupOutcome(outcome.status === "succeeded");
       }),
     );
     return sub.stop;
   }, [api, store]);
 
-  const play = useCallback(async () => {
+  const play = useCallback(async (mode: LeagueMode) => {
+    const name = MODE_NAME[mode];
     if (store.get().active) return;
     setBlock(null);
     store.clearOutcome();
@@ -298,7 +309,7 @@ export function useAlphaPlay(
       await refreshAccount();
       setBlock({ kind: "sign_in" });
       if (setupSucceeded) {
-        store.finish({ kind: "ready", detail: "Alpha League is set up. Sign in, then choose Play to launch it." });
+        store.finish({ kind: "ready", detail: `${name} is set up. Sign in, then choose Play to launch it.` });
       }
     };
     try {
@@ -308,37 +319,41 @@ export function useAlphaPlay(
       if (access.status === "signed_out") return await lost(false);
       if (access.status === "not_eligible") return setBlock({ kind: "not_eligible" });
       if (access.status === "unavailable") return setBlock({ kind: "outage", secs: retryAfter(access.retry_after) });
-      store.start("play");
-      await api.playAlpha();
+      store.start("play", mode);
+      await (mode === "hosted" ? api.playHosted() : api.playAlpha());
       store.finish(null);
       await onLaunched().catch(fail);
     } catch (e) {
       const { setupSucceeded, sawSetup } = store.get();
       const code = isLauncherError(e) ? e.code : null;
       if (code === "not_signed_in") {
-        store.finish(setupSucceeded ? { kind: "ready", detail: "Alpha League is set up. Sign in, then choose Play to launch it." } : null);
+        store.finish(setupSucceeded ? { kind: "ready", detail: `${name} is set up. Sign in, then choose Play to launch it.` } : null);
         await lost(false);
       } else if (code === "account_unavailable") {
         store.finish(
           setupSucceeded
-            ? { kind: "ready", detail: "Alpha League is set up. Once the service is back, choose Play to launch it." }
+            ? { kind: "ready", detail: `${name} is set up. Once the service is back, choose Play to launch it.` }
             : null,
         );
         setBlock({ kind: "outage", secs: retryAfter(null) });
       } else if (code === "alpha_season_closed") {
         store.finish(null);
         setBlock({ kind: "season_closed" });
+      } else if (code === "sign_in_refused" && mode === "hosted") {
+        store.finish(null);
+        setBlock({ kind: "not_eligible" });
       } else if (setupSucceeded) {
         const detail =
           code === "cancelled"
             ? "Diablo II: Resurrected wasn't opened in this attempt."
-            : `Diablo II: Resurrected didn't open: ${operationFailureText(e, "Alpha League")}`;
+            : `Diablo II: Resurrected didn't open: ${failureText(e, mode)}`;
         store.finish({ kind: "ready", detail });
       } else if (sawSetup) {
-        store.finish({ kind: "error", text: operationFailureText(e, "Alpha League") });
+        store.finish({ kind: "error", text: failureText(e, mode) });
       } else {
         store.finish(null);
-        fail(e);
+        if (mode === "hosted") fail(e, failureText(e, mode));
+        else fail(e);
       }
     }
   }, [api, onLaunched, fail, refreshAccount, store]);
@@ -415,8 +430,9 @@ export function visibleLeague(league: AlphaLeagueStatus | null, accountId: strin
 }
 
 /** Actionable Alpha League status beside Play, or null to show Standard's ready/version line (#384). */
-export function alphaLine(league: AlphaLeagueStatus | null, signedIn: boolean): { dot: "warn" | "idle"; text: string } | null {
+export function alphaLine(league: AlphaLeagueStatus | null, signedIn: boolean, mode: PlayMode): { dot: "warn" | "idle"; text: string } | null {
   if (league?.state !== "available") return null;
+  if (mode === "hosted") return signedIn ? null : { dot: "idle", text: "Hosted multiplayer · sign in to play" };
   const sync: AlphaSync = league.sync;
   if (sync.state === "pending") return { dot: "warn", text: "Alpha League · progress saved on this PC · uploads automatically" };
   if (sync.state === "kept_local") return { dot: "warn", text: "Alpha League · your progress is kept on this PC" };

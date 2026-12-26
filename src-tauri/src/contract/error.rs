@@ -71,6 +71,9 @@ pub enum ErrorCode {
     AlphaLoaderSettings,
     /// The Alpha League season has ended or is frozen (#425).
     AlphaSeasonClosed,
+    /// Hosted multiplayer can't start (#445); `message` begins with a fixed reason
+    /// token and a colon, as for `AlphaLoaderSettings`.
+    HostedRefused,
 }
 
 /// Error with a stable [`ErrorCode`] and a diagnostic message.

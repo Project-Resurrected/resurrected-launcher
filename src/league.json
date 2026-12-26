@@ -2,5 +2,6 @@
   "project": "pd2r",
   "product": "pd2r-alpha",
   "folder": "PD2RLeague",
-  "held": "d2rloader/pd2r-league-held"
+  "held": "d2rloader/pd2r-league-held",
+  "hosted": { "product": "pd2r-hosted", "folder": "PD2RHosted" }
 }

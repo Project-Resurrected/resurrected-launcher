@@ -254,7 +254,10 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
   const lifts = switched || journey !== firstJourney;
   const stats = progressStats(samples);
 
-  const fail = useCallback((e: unknown) => toast.show({ tone: "error", text: operationFailureText(e, product.short) }), [toast, product.short]);
+  const fail = useCallback(
+    (e: unknown, text = operationFailureText(e, product.short)) => toast.show({ tone: "error", text }),
+    [toast, product.short],
+  );
 
   // #328: PD2R's Play offers Standard (the default, account-free) or Alpha League in a build with a
   // League season; without one, signed in or not, there is no League here (#437). The mode is local state.
@@ -269,10 +272,13 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
     }
   }, [alpha.setup.outcome, refreshLeague]);
   const alphaBusy = alphaOffered && alpha.setup.active;
-  const alphaMode =
-    alphaOffered &&
-    (mode === "alpha" || alpha.setup.active || alpha.setup.outcome !== null) &&
-    (journey === "ready" || journey === "offline" || journey === "update");
+  // #445: hosted multiplayer is a third mode, only in a build that has it.
+  const hostedStatus = nativeLeague?.state === "available" ? nativeLeague.hosted : undefined;
+  const modes: PlayMode[] = hostedStatus ? ["standard", "alpha", "hosted"] : ["standard", "alpha"];
+  const chosen = alpha.setup.active || alpha.setup.outcome !== null ? alpha.setup.mode : mode;
+  const playMode = alphaOffered && (journey === "ready" || journey === "offline" || journey === "update") ? chosen : "standard";
+  const modeName = MODE_NAME[playMode];
+  const alphaMode = playMode === "alpha";
   const signedIn = account.status?.state === "signed_in";
   const accountId = account.status?.state === "signed_in" ? account.status.account_id : null;
   const league = visibleLeague(nativeLeague, accountId);
@@ -695,7 +701,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
       case "ready":
       case "offline": {
         if (alphaBusy) {
-          const view = alphaProgressView(alpha.setup.samples, alpha.setup.action, alpha.setup.sawReusing);
+          const view = alphaProgressView(alpha.setup.samples, alpha.setup.action, alpha.setup.sawReusing, alpha.setup.mode);
           return <Progress compact={compact} hideCancel label={view.label} percent={view.percent} detail={view.detail} cancelLabel="In progress" />;
         }
         const ver = installed ? label(installed.release_id, installed.display_version) : "";
@@ -709,35 +715,12 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                   : `Offline · ${ver}${installed?.verified ? " verified" : ""} · can't check for updates`,
               )
             : line("ok", `Ready · ${ver}${latest ? " (latest)" : ""}`);
-        const aLine = alphaLine(league, signedIn);
-        const modeSelect = (
-          <Menu
-            label={`Play mode: ${MODE_NAME[alphaMode ? "alpha" : "standard"]}`}
-            wide
-            glyph={
-              <>
-                <span className="mode-name">{MODE_NAME[alphaMode ? "alpha" : "standard"]}</span>
-                <span className="mode-chevron">▾</span>
-              </>
-            }
-            className="mode-select"
-            menuClassName="mode-menu"
-            blocked={pending.key !== null || alphaBusy}
-            items={(["standard", "alpha"] as const).map((m) => ({
-              label: MODE_NAME[m],
-              checked: (alphaMode ? "alpha" : "standard") === m,
-              onSelect: () => {
-                setMode(m);
-                alpha.clear();
-              },
-            }))}
-          />
-        );
+        const aLine = playMode === "standard" ? null : alphaLine(league, signedIn, playMode);
         return (
           <>
             {alphaOffered ? (
               <span className="play-stack">
-                {modeSelect}
+                {modeSelect()}
                 {alphaNeedsUpdate ? (
                   <BusyButton
                     className="primary"
@@ -752,9 +735,9 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                   <BusyButton
                     className="primary"
                     busy={pending.key === "play"}
-                    blocked={pending.key !== null || alphaBusy || (alphaMode && alphaClosed)}
-                    aria-describedby={alphaMode && alphaClosed && !compact ? ids.alpha : undefined}
-                    onClick={() => void pending.run("play", alphaMode ? alpha.play : play)}
+                    blocked={pending.key !== null || alphaBusy || (playMode !== "standard" && alphaClosed)}
+                    aria-describedby={playMode !== "standard" && alphaClosed && !compact ? ids.alpha : undefined}
+                    onClick={() => void pending.run("play", playMode === "standard" ? play : () => alpha.play(playMode))}
                   >
                     Play
                   </BusyButton>
@@ -765,14 +748,12 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
             )}
             {!compact && manage}
             {!compact &&
-              (alphaMode
-                ? alphaNeedsUpdate
-                  ? line("new", "Alpha League · update available (Standard is already up to date)")
-                  : aLine
-                    ? line(aLine.dot, aLine.text)
-                    : readyLine
-                : readyLine)}
-            {!compact && alphaMode && !alphaClosed && !alphaBlock && !alpha.setup.outcome && (
+              (alphaNeedsUpdate
+                ? line("new", "Alpha League · update available (Standard is already up to date)")
+                : aLine
+                  ? line(aLine.dot, aLine.text)
+                  : readyLine)}
+            {!compact && playMode !== "standard" && !alphaClosed && !alphaBlock && !alpha.setup.outcome && (
               // #347, #384: D2RLoader's Allow approves this extension set only; Always allow would skip Alpha's file checks.
               <p className="alpha-hint">
                 If prompted, choose <b>Allow</b>, not <b>Always allow this mod</b>.
@@ -783,7 +764,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
       }
       case "update": {
         if (alphaBusy) {
-          const view = alphaProgressView(alpha.setup.samples, alpha.setup.action, alpha.setup.sawReusing);
+          const view = alphaProgressView(alpha.setup.samples, alpha.setup.action, alpha.setup.sawReusing, alpha.setup.mode);
           return <Progress compact={compact} hideCancel label={view.label} percent={view.percent} detail={view.detail} cancelLabel="In progress" />;
         }
         const updateLine =
@@ -796,34 +777,11 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
           offered && recommended?.release_id !== installed?.release_id
             ? `Alpha League · ${offered} available${updateDownload ? ` · ${formatBytes(updateDownload)} to download` : ""}`
             : "Alpha League · update available";
-        const updateModeSelect = alphaOffered ? (
-          <Menu
-            label={`Play mode: ${MODE_NAME[alphaMode ? "alpha" : "standard"]}`}
-            wide
-            glyph={
-              <>
-                <span className="mode-name">{MODE_NAME[alphaMode ? "alpha" : "standard"]}</span>
-                <span className="mode-chevron">▾</span>
-              </>
-            }
-            className="mode-select"
-            menuClassName="mode-menu"
-            blocked={pending.key !== null || alphaBusy}
-            items={(["standard", "alpha"] as const).map((m) => ({
-              label: MODE_NAME[m],
-              checked: (alphaMode ? "alpha" : "standard") === m,
-              onSelect: () => {
-                setMode(m);
-                alpha.clear();
-              },
-            }))}
-          />
-        ) : null;
         return (
           <>
             {alphaOffered ? (
               <span className="play-stack">
-                {updateModeSelect}
+                {modeSelect()}
                 {alphaMode ? (
                   <BusyButton
                     className="primary"
@@ -842,7 +800,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
               busy("primary", "Update", "update", () => operate("update"))
             )}
             {!compact &&
-              !alphaMode &&
+              playMode === "standard" &&
               installed &&
               !["build_unsupported", "loader_unsupported", "loader_modified"].includes(state.readiness.status) &&
               busy("ghost", `Play ${installed.display_version}`, "play", play)}
@@ -931,17 +889,42 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
     }
   };
 
-  /** Why Alpha League can't start, and what happens to progress (#328). Standard is never mentioned as a fallback. */
+  /** The Play mode choice above Play or Update. */
+  const modeSelect = (): ReactNode => (
+    <Menu
+      label={`Play mode: ${modeName}`}
+      wide
+      glyph={
+        <>
+          <span className="mode-name">{modeName}</span>
+          <span className="mode-chevron">▾</span>
+        </>
+      }
+      className="mode-select"
+      menuClassName="mode-menu"
+      blocked={pending.key !== null || alphaBusy}
+      items={modes.map((m) => ({
+        label: MODE_NAME[m],
+        checked: playMode === m,
+        onSelect: () => {
+          setMode(m);
+          alpha.clear();
+        },
+      }))}
+    />
+  );
+
+  /** Why Alpha League or hosted multiplayer (#445) can't start, and what happens to progress (#328). Standard is never mentioned as a fallback. */
   const alphaNotice = (): ReactNode => {
     // Only pending progress is sure to upload: what the league refused may never be sent again (#425).
     const pendingSync = league?.state === "available" && league.sync.state === "pending";
-    const kept = keepsLocal(league) ? ` Your Alpha progress on this PC is kept${pendingSync ? " and uploads once you can play again" : ""}.` : "";
+    const kept = alphaMode && keepsLocal(league) ? ` Your Alpha progress on this PC is kept${pendingSync ? " and uploads once you can play again" : ""}.` : "";
     const body = (() => {
       switch (alphaBlock?.kind) {
         case "sign_in":
           return (
             <>
-              <b>Alpha League needs a Project account.</b>{" "}
+              <b>{modeName} needs a Project account.</b>{" "}
               <button type="button" className="link" onClick={() => void account.signIn()}>
                 Sign in
               </button>{" "}
@@ -952,7 +935,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
         case "not_eligible":
           return (
             <>
-              <b>This account doesn't have Alpha League access.</b> Alpha League is invite only.{kept}
+              <b>This account doesn't have {modeName} access.</b> {modeName} is invite only.{kept}
             </>
           );
         case "outage":
@@ -966,15 +949,15 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
         case "season_closed":
           return (
             <>
-              <b>The Alpha League season has ended or is frozen.</b> You can't play Alpha League right now.
-              {keepsLocal(league) && " Your Alpha progress on this PC is kept."}
+              <b>The Alpha League season has ended or is frozen.</b> You can't play {modeName} right now.
+              {kept && " Your Alpha progress on this PC is kept."}
             </>
           );
         default:
           if (alpha.setup.outcome?.kind === "ready") {
             return (
               <>
-                <b>Alpha League is ready.</b> {alpha.setup.outcome.detail} Choose Play to launch Alpha League.
+                <b>{modeName} is ready.</b> {alpha.setup.outcome.detail} Choose Play to launch {modeName}.
               </>
             );
           }
@@ -997,7 +980,18 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
           if (alpha.setup.outcome?.kind === "error") {
             return (
               <>
-                <b>Alpha League setup couldn't finish.</b> {alpha.setup.outcome.text}
+                <b>{modeName} setup couldn't finish.</b> {alpha.setup.outcome.text}
+              </>
+            );
+          }
+          if (playMode === "hosted") {
+            const [first, ...more] = (signedIn && hostedStatus?.refused) || [];
+            if (!first) return null;
+            // One reason at a time, so the notice stays clear of the hero copy in a small window.
+            return (
+              <>
+                <b>{first.character} wasn't added to the servers.</b> {first.text}
+                {more.length > 0 && ` Also not added: ${more.map((c) => c.character).join(", ")}.`}
               </>
             );
           }
@@ -1210,7 +1204,7 @@ function Loaded({ product, data, refresh, open, tab: forcedTab, trayFocus, onOpe
                 </Notice>
               )}
               {notice()}
-              {alphaMode && alphaNotice()}
+              {playMode !== "standard" && alphaNotice()}
               <div className={`act${journey === "startup-failed" ? " act-failed" : ""}${lifts ? " lifts" : ""}`}>{actions(false)}</div>
             </div>
             {alphaOffered ? (

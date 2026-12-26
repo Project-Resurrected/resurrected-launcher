@@ -6,7 +6,8 @@
 //! the Settings and troubleshooting commands in [`settings`] and the window
 //! controls in [`window`] (#74), the news feed and outbound links in [`news`] (#80),
 //! the launcher self-update commands in [`selfupdate`] (#88), the Project
-//! account commands in [`account`] (#327) and Alpha League in [`alpha`] (#330).
+//! account commands in [`account`] (#327), Alpha League in [`alpha`] (#330) and
+//! hosted multiplayer in [`hosted`] (#445).
 //! There is no generic shell, filesystem, path, URL, download or execute command,
 //! and there must never be one: arguments from the frontend are product IDs,
 //! intents, consents and inspection tokens only, and Rust validates every request.
@@ -35,6 +36,7 @@ mod account;
 pub mod alpha;
 mod alpha_install;
 mod game;
+mod hosted;
 mod news;
 mod operations;
 pub mod private_stage;
@@ -127,7 +129,8 @@ pub fn invoke_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync 
         alpha::get_alpha_challenges,
         alpha::get_alpha_league_status,
         alpha::play_alpha,
-        alpha::update_alpha
+        alpha::update_alpha,
+        hosted::play_hosted
     ]
 }
 
@@ -366,6 +369,7 @@ mod tests {
         "get_alpha_league_status",
         "play_alpha",
         "update_alpha",
+        "play_hosted",
     ];
 
     fn root_file(rel: &str) -> String {

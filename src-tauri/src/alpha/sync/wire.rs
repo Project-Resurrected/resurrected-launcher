@@ -85,7 +85,7 @@ pub fn content_digest(files: &Files) -> String {
 }
 
 /// `<name>.d2s` / `<name>.d2rl`: 2-15 characters, a letter first, then letters, `-`, `_`.
-fn character_stem(name: &str) -> Option<(&str, bool)> {
+pub(crate) fn character_stem(name: &str) -> Option<(&str, bool)> {
     let (stem, save) = if let Some(s) = name.strip_suffix(".d2s") {
         (s, true)
     } else {
@@ -217,7 +217,7 @@ struct RawSnapshot {
 }
 
 /// Base64 that decodes to at most [`MAX_FILE`] bytes and re-encodes to itself.
-fn decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
     if text.len() > MAX_FILE.div_ceil(3) * 4 {
         return None;
     }

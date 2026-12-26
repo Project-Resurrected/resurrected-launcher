@@ -9,6 +9,7 @@ use super::alpha_install::AlphaUpdateResult;
 use super::news::SocialLink;
 use super::*;
 use crate::account::{AccountStatus, AlphaAccess};
+use crate::alpha::hosted::{HostedStatus, RefusedCharacter};
 use crate::alpha::sync::wire::{Catalog, Objective, Refused, Reward, Track};
 use crate::alpha::sync::{LeagueStatus, PublicStandings, Standing, SyncState};
 use crate::contract::*;
@@ -141,6 +142,12 @@ fn samples() -> Value {
             }
         }),
         update_available: Some(full),
+        hosted: full.then(|| HostedStatus {
+            refused: vec![RefusedCharacter {
+                character: s("Hero"),
+                text: s("The season is over."),
+            }],
+        }),
     };
     let track = |full: bool| Track {
         season: s("s1"),

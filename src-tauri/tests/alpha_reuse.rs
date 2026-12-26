@@ -51,13 +51,13 @@ fn derived_alpha_release_passes_check_release_for_schema_3_and_4() {
         real_layout_packs(true).manifest_json,
     ] {
         let source = ReleaseManifest::parse(&standard).unwrap();
-        let (derived, bytes) = alpha::derive_manifest(&standard).unwrap();
+        let (derived, bytes) = alpha::derive_manifest(&alpha::LEAGUE, &standard).unwrap();
         check_release(&derived, &source).unwrap();
         assert_eq!(derived.release_id, "pd2r-alpha-0.8.1");
         assert_eq!(derived.saves.folder.as_str(), "PD2RLeague");
         assert!(derived.compatibility.required_settings.is_empty());
         assert_eq!(
-            alpha::derive_manifest(&standard).unwrap().1,
+            alpha::derive_manifest(&alpha::LEAGUE, &standard).unwrap().1,
             bytes,
             "deterministic"
         );
@@ -69,7 +69,7 @@ fn derived_alpha_release_passes_check_release_for_schema_3_and_4() {
     }
     let league = release(PD2R_LEAGUE_1).manifest_json;
     assert!(
-        alpha::derive_manifest(&league).is_err(),
+        alpha::derive_manifest(&alpha::LEAGUE, &league).is_err(),
         "not a Standard release"
     );
 }
@@ -157,11 +157,12 @@ impl Rig {
         served: &ReleaseManifest,
         host: &dyn resurrected_launcher_lib::install::preflight::Host,
     ) -> (ReleaseManifest, Vec<String>) {
-        let (mut manifest, bytes) = alpha::derive_manifest(&standard.manifest_json).unwrap();
+        let (mut manifest, bytes) =
+            alpha::derive_manifest(&alpha::LEAGUE, &standard.manifest_json).unwrap();
         for (a, s) in manifest.packs.iter_mut().zip(&served.packs) {
             a.archive = s.archive.clone();
         }
-        let seed = alpha::seed(&self.state, self.game.d2r(), served)
+        let seed = alpha::seed(&alpha::LEAGUE, &self.state, self.game.d2r(), served)
             .unwrap()
             .expect("Standard is installed and verified");
         let root = self.game.d2r().join(manifest.install_root.as_str());
@@ -324,9 +325,11 @@ fn packed_seed_falls_back_to_repack_when_standard_mpq_is_absent_unverified_or_co
             .unwrap()
             .mark_unverified(&ProductId("pd2r".into()))
             .unwrap();
-        assert!(alpha::seed(&rig.state, rig.game.d2r(), &served)
-            .unwrap()
-            .is_none());
+        assert!(
+            alpha::seed(&alpha::LEAGUE, &rig.state, rig.game.d2r(), &served)
+                .unwrap()
+                .is_none()
+        );
     }
 
     // 3. Corrupt/tampered Standard MPQ (receipt mismatch) -> downloads packs and uses full repack,
@@ -359,11 +362,12 @@ fn packed_seed_falls_back_to_repack_when_standard_mpq_is_absent_unverified_or_co
         let standard_before = tree(&standard_root);
         let standard_record = rig.record("pd2r");
 
-        let (mut manifest, bytes) = alpha::derive_manifest(&standard.manifest_json).unwrap();
+        let (mut manifest, bytes) =
+            alpha::derive_manifest(&alpha::LEAGUE, &standard.manifest_json).unwrap();
         for (a, s) in manifest.packs.iter_mut().zip(&served.packs) {
             a.archive = s.archive.clone();
         }
-        let seed = alpha::seed(&rig.state, rig.game.d2r(), &served)
+        let seed = alpha::seed(&alpha::LEAGUE, &rig.state, rig.game.d2r(), &served)
             .unwrap()
             .unwrap();
         let root = rig.game.d2r().join(manifest.install_root.as_str());
@@ -431,7 +435,8 @@ fn packed_seed_falls_back_to_repack_when_seed_manifest_differs_in_member_set() {
         ]
         .into(),
     };
-    let (mut manifest, bytes) = alpha::derive_manifest(&standard.manifest_json).unwrap();
+    let (mut manifest, bytes) =
+        alpha::derive_manifest(&alpha::LEAGUE, &standard.manifest_json).unwrap();
     for (a, s) in manifest.packs.iter_mut().zip(&served.packs) {
         a.archive = s.archive.clone();
     }

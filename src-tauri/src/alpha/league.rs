@@ -16,6 +16,9 @@ pub struct League {
     /// The exact `modinfo.json` naming `folder`, at the mod root and in `<folder>.mpq`.
     pub modinfo: &'static [u8],
     pub modinfo_sha256: &'static str,
+    /// Files its release must ship as managed ones, `<data>/` standing for the
+    /// `<folder>.mpq/` data folder.
+    pub required: &'static [&'static str],
     /// Where global plugins and patches wait during a League game, relative to the game.
     pub held: &'static str,
     /// The variable that hands the game its run id.
@@ -42,6 +45,7 @@ pub const LEAGUE: League = League {
     // As PD2R's Alpha staging (`tools/alpha_stage.py`) writes it.
     modinfo: b"{\n  \"name\": \"PD2RLeague\",\n  \"savepath\": \"PD2RLeague/\"\n}",
     modinfo_sha256: "d757587159e1cefbb9683e6dd2fd24b032800a6a7aff1697445dc144d3f96fed",
+    required: &[],
     held: "d2rloader/pd2r-league-held",
     run_env: "PD2R_ALPHA_RUN",
     session_file: "pd2r-session.json",
@@ -51,6 +55,31 @@ pub const LEAGUE: League = League {
     track_header: "pd2r-challenge-track 1",
     catalog_file: "pd2r-challenges-catalog.json",
 };
+
+/// Hosted multiplayer (#445): the same season and PD2R build as [`LEAGUE`], in a mod
+/// folder and save folder of its own, with characters that the servers own. Its release
+/// must have the hosted-rooms plugin and its layouts. It has no part in the League's
+/// save sync, challenges or run id.
+pub const HOSTED: League = League {
+    product: "pd2r-hosted",
+    folder: "PD2RHosted",
+    modinfo: b"{\n  \"name\": \"PD2RHosted\",\n  \"savepath\": \"PD2RHosted/\"\n}",
+    modinfo_sha256: "d18c9f2a389e99b7632e8411a24c4c2895a1eaa906e1a5524ca117f4b2def70f",
+    required: &[
+        "d2rloader/plugins/pd2r-hosted-rooms.dll",
+        "<data>/data/global/ui/layouts/pd2r-hosted-rooms/Roomshd.json",
+        "<data>/data/global/ui/layouts/pd2r-hosted-rooms/Noticehd.json",
+        "<data>/data/global/ui/layouts/pd2r-hosted-rooms/Charactershd.json",
+    ],
+    ..LEAGUE
+};
+
+/// The record whose hidden product id is `product`; `None` for a listed product.
+pub fn of(product: &str) -> Option<&'static League> {
+    [&LEAGUE, &HOSTED]
+        .into_iter()
+        .find(|l| l.product == product)
+}
 
 impl League {
     /// The service route of `rest` in this League's project. Every League and market
@@ -79,13 +108,27 @@ mod tests {
     }
 
     #[test]
+    fn hosted_shares_no_product_or_folder_with_league_or_standard() {
+        assert_eq!(HOSTED.project, LEAGUE.project);
+        for other in [LEAGUE.product, LEAGUE.project] {
+            assert_ne!(HOSTED.product, other);
+        }
+        for other in [LEAGUE.folder, LEAGUE.standard_folder] {
+            assert!(!HOSTED.folder.eq_ignore_ascii_case(other));
+        }
+        assert_eq!(of("pd2r-hosted").unwrap().folder, "PD2RHosted");
+        assert!(of("pd2r").is_none());
+    }
+
+    #[test]
     fn the_ui_record_is_this_record() {
         let ui: serde_json::Value =
             serde_json::from_str(include_str!("../../../src/league.json")).unwrap();
         assert_eq!(
             ui,
             serde_json::json!({"project": LEAGUE.project, "product": LEAGUE.product,
-                "folder": LEAGUE.folder, "held": LEAGUE.held})
+                "folder": LEAGUE.folder, "held": LEAGUE.held,
+                "hosted": {"product": HOSTED.product, "folder": HOSTED.folder}})
         );
     }
 }

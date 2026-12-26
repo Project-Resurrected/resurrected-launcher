@@ -185,6 +185,14 @@ export default {
     "available": {
       "account_id": "acct-1",
       "eligible_until": 1,
+      "hosted": {
+        "refused": [
+          {
+            "character": "Hero",
+            "text": "The season is over."
+          }
+        ]
+      },
       "public_standings": {
         "fetched_at": 1,
         "hardcore": [

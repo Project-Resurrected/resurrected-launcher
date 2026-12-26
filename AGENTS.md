@@ -20,6 +20,7 @@ Read only the rows you touch. Specs are in `docs/specs/`. Run `cargo` from `src-
 | Sign-in, appearance, whispers | `src-tauri/src/account/` | `project-account.md` | `T account::` |
 | League save sync | `src-tauri/src/alpha/sync/` | `alpha-sync.md` (index: one page per topic; a refused upload: `alpha-sync-refusals.md`) | `T alpha::sync::` |
 | League profile, Play, update | `src-tauri/src/alpha/`, `src-tauri/src/app/alpha*.rs` | `alpha-profile.md`, `alpha-sync-play.md`, `alpha-sync-release-builds.md` | `T alpha::tests::` (profile), `T app::alpha::` (Play) |
+| Hosted multiplayer | `src-tauri/src/alpha/hosted/`, `src-tauri/src/app/hosted.rs` | `hosted-play.md` | `T hosted` |
 | Catalog, manifest | `src-tauri/src/catalog/` | `release-manifest.md` | `T catalog::` |
 | Install, update, packs | `src-tauri/src/install/` | `release-packs.md`, `release-file-lists.md` | `T install::` |
 | News | `src-tauri/src/catalog/news.rs`, `src-tauri/src/app/news.rs`, `news/` | `news-feed.md` | `T news::` |
