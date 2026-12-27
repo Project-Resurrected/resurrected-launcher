@@ -123,13 +123,14 @@ pub fn inspect(env: &Env, req: &Request) -> Result<Inspection, LauncherError> {
 /// [`inspect`] only from the installed-file record: `None`, having read nothing,
 /// when there is no record to trust (#300). For figures shown before the player
 /// asks for the operation: it reads file times and hashes only the files that
-/// changed since the record.
+/// changed since the record. It writes nothing and never takes the operation
+/// lock, so the player's click is not refused while it runs (#305); the click's
+/// own [`inspect`] records what changed.
 pub fn inspect_from_record(env: &Env, req: &Request) -> Result<Option<Inspection>, LauncherError> {
     let root = plan::product_root(req.d2r, req.release);
-    match plan::trusted_record(env.state, req)? {
-        Some(trusted) => plan_and_refresh(env, req, &root, trusted).map(Some),
-        None => Ok(None),
-    }
+    plan::trusted_record(env.state, req)?
+        .map(|trusted| plan::inspect(env.state, req, &root, trusted, &mut |_, _| {}))
+        .transpose()
 }
 
 /// Plans from `trusted`, then records what it hashed anew (a file edited or
@@ -801,8 +802,11 @@ pub fn recover(
         // Already dropped before files moved; dropped again so no record outlives
         // an interrupted operation (#300). Best effort: one left behind is still
         // only a stamp-keyed cache. Rolled back, it describes the restored files
-        // (moved back with their times); rolled forward, it names the previous
-        // release, so it is not trusted.
+        // (moved back with their times). Rolled forward, it names the previous
+        // release, so it is not trusted, except after a Repair, which keeps the
+        // release. It is safe there too: a file the Repair replaced matches its
+        // old entry only when unpacking gave it the archive's time again, and
+        // then it is the file that entry was made from.
         let s = lock(env.state)?;
         if let Err(e) = record::drop_record(&s.file_record_path(&root)) {
             s.log(&format!(
