@@ -736,6 +736,31 @@ fn unknown_file_conflict_offers_clean_install_which_keeps_a_labelled_backup() {
     assert_eq!(tree(backup), before);
 }
 
+// An editor backup such as `loot.json.~1~` has a name no release may use.
+#[test]
+fn clean_install_keeps_a_file_whose_name_no_release_may_use() {
+    let rig = Rig::new();
+    let (r1, m1) = install_1(&rig);
+    let root = product_root(&rig, &m1);
+    let odd = root.join("lootfilter").join("loot.json.~1~");
+    fs::create_dir_all(odd.parent().unwrap()).unwrap();
+    fs::write(&odd, b"mine").unwrap();
+    let plugin = add_unknown_plugin(&root);
+    let before = tree(&root);
+
+    let mut clean = rig.request(CleanInstall, &r1, &m1, Some(&m1));
+    let insp = ops::inspect(&rig.env(&NoFaults), &clean).unwrap();
+    assert_eq!(insp.backup_only, [rel(UNKNOWN_PLUGIN)]);
+    clean.consent_clean_install = true;
+    let report = rig.run(&clean).unwrap();
+    let [backup] = &report.clean_install_backups[..] else {
+        panic!("one labelled backup: {:?}", report.clean_install_backups);
+    };
+    assert_eq!(tree(backup), before, "the old folder, byte for byte");
+    assert!(!odd.exists());
+    let _ = plugin;
+}
+
 #[test]
 fn cancel_before_download_leaves_the_installation_unchanged() {
     let rig = Rig::new();

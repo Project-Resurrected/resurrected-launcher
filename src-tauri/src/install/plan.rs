@@ -644,8 +644,11 @@ pub(crate) fn inspect(
             if kind != CleanInstall {
                 expect.push((rel, Want::Size(size)));
             } else if rel != DISPOSABLE_SENTINEL {
-                let p =
-                    RelativePath::new(rel).map_err(|e| invalid(format!("unknown file: {e}")))?;
+                // A player's file may have a name no release may use (`loot.json.~1~`).
+                // It goes into the backup with its folder; only the list leaves it out.
+                let Ok(p) = RelativePath::new(rel) else {
+                    continue;
+                };
                 // An old-release file with its published bytes is not the player's.
                 if let OnDisk::File(d) = files.on_disk(&under(root, &p), p.as_str())? {
                     if published_before(req, &p, &d) {
