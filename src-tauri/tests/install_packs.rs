@@ -1230,27 +1230,79 @@ fn a_touched_file_is_reread_until_it_settles_then_recorded() {
 }
 
 /// #300: a pre-click figure for an install with one edited file hashes just
-/// that file, and records it, so the next figure reads nothing.
+/// that file. It leaves the record alone, so it never holds the operation lock
+/// an Update click needs (#305); the click's own inspection records the file.
 #[test]
 fn the_update_figure_hashes_only_files_changed_since_the_record() {
     let rig = Rig::new();
     let (_, m1) = rig.install(PACK_1);
     let (r2, m2) = rig.packs(PACK_2);
-    edit_loot_filter(&rig.root(&r2));
+    let root = rig.root(&r2);
+    edit_loot_filter(&root);
+    let record = fs::read(record_path(&rig, &root)).unwrap();
     let update = rig.request(Update, &r2, &m2, Some(&m1));
     let figure = || reads(|| ops::inspect_from_record(&rig.env(&NoFaults), &update).unwrap());
     let (insp, read) = figure();
     assert!(insp.is_some());
     assert_eq!(read, 1);
-    assert_eq!(figure().1, 0);
+    let after = fs::read(record_path(&rig, &root)).unwrap();
+    assert!(after == record, "the figure writes nothing");
+    assert_eq!(figure().1, 1, "so the next one reads the file again");
+    let (_, read) = reads(|| ops::inspect(&rig.env(&NoFaults), &update).unwrap());
+    assert_eq!(read, 1);
+    assert_eq!(figure().1, 0, "the click's inspection recorded it");
 }
 
-/// #300: recovery that cannot drop the record still reports its outcome, and the
-/// record it left describes the restored files: the next plan is the full-hash plan.
+/// Puts `record` back and recovers while it cannot be deleted.
+#[cfg(windows)]
+fn recover_keeping_record(rig: &Rig, root: &Path, m: &ReleaseManifest, record: &[u8]) -> Recovery {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::write(record_path(rig, root), record).unwrap();
+    // Opened with no sharing, so the delete fails.
+    let held = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(record_path(rig, root))
+        .unwrap();
+    let recovered = ops::recover(&rig.env(&NoFaults), rig.game.d2r(), m).unwrap();
+    drop(held);
+    assert!(record_path(rig, root).exists());
+    recovered
+}
+
+/// #300: a Repair that rolls forward keeps the installed release, so a record
+/// recovery cannot drop is still trusted (#305). It still makes the full-hash plan.
+#[cfg(windows)]
+#[test]
+fn a_record_left_by_a_repair_rolled_forward_is_trusted_and_stays_correct() {
+    let rig = Rig::new();
+    let (r1, m1) = rig.install(PACK_1);
+    let (r2, m2) = rig.packs(PACK_2);
+    let root = rig.root(&r1);
+    let record = fs::read(record_path(&rig, &root)).unwrap();
+    fs::write(root.join(ART_ACT1), b"damaged managed file").unwrap();
+    let crash = FailAt {
+        boundary: Boundary::InstalledRecordCommitted,
+        point: FaultPoint::BeforeStep,
+    };
+    let repair = rig.request(Repair, &r1, &m1, Some(&m1));
+    assert!(rig.run_with(&crash, &repair).0.is_err());
+    let recovered = recover_keeping_record(&rig, &root, &m1, &record);
+    assert_eq!(recovered, Recovery::RolledForward);
+    assert_eq!(tree(&root), release_tree(&r1));
+    let update = rig.request(Update, &r2, &m2, Some(&m1));
+    let quick = ops::inspect_from_record(&rig.env(&NoFaults), &update).unwrap();
+    forget_record(&rig, &root);
+    let full = ops::inspect(&rig.env(&NoFaults), &update).unwrap();
+    assert_eq!(plan_of(&quick.expect("trusted")), plan_of(&full));
+}
+
+/// #300: recovery that cannot drop the record still reports its outcome. After a
+/// rollback the record it left describes the restored files: the next plan is the
+/// full-hash plan.
 #[cfg(windows)]
 #[test]
 fn recovery_that_cannot_drop_the_record_succeeds_and_the_record_stays_correct() {
-    use std::os::windows::fs::OpenOptionsExt;
     let rig = Rig::new();
     let (_, m1) = rig.install(PACK_1);
     let (r2, m2) = rig.packs(PACK_2);
@@ -1262,17 +1314,8 @@ fn recovery_that_cannot_drop_the_record_succeeds_and_the_record_stays_correct() 
         point: FaultPoint::AfterEntry(0),
     };
     assert!(rig.run_with(&fault, &update).0.is_err());
-    fs::write(record_path(&rig, &root), record).unwrap();
-    // Opened with no sharing, so the delete fails.
-    let held = fs::File::options()
-        .read(true)
-        .share_mode(0)
-        .open(record_path(&rig, &root))
-        .unwrap();
-    let recovered = ops::recover(&rig.env(&NoFaults), rig.game.d2r(), &m2).unwrap();
+    let recovered = recover_keeping_record(&rig, &root, &m2, &record);
     assert_eq!(recovered, Recovery::RolledBack);
-    drop(held);
-    assert!(record_path(&rig, &root).exists());
     let quick = ops::inspect(&rig.env(&NoFaults), &update).unwrap();
     forget_record(&rig, &root);
     let full = ops::inspect(&rig.env(&NoFaults), &update).unwrap();
