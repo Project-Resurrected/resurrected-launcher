@@ -1940,8 +1940,16 @@ fn start_up_writes_the_launcher_log_that_diagnostics_includes() {
         )),
         "{text}"
     );
-    // The offline startup refresh fails, and says so.
-    assert!(text.contains("] catalog refresh failed: "), "{text}");
+    // The offline startup refresh fails, and says so. Failing the same way again
+    // adds nothing: the report holds only the end of the log.
+    let failures = |text: &str| text.matches("] catalog refresh failed: ").count();
+    assert_eq!(failures(&text), 1, "{text}");
+    rig.invoke("refresh_catalog", json!({})).unwrap();
+    wait_until("the second refresh", || {
+        matches!(rig.state().catalog, CatalogState::Failed { .. })
+    });
+    let text = fs::read_to_string(&log).unwrap();
+    assert_eq!(failures(&text), 1, "{text}");
 
     let reply = rig
         .invoke("preview_diagnostics", json!({ "include_log": true }))

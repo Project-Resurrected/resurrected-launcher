@@ -273,6 +273,38 @@ mod catalog_state_tests {
             }
         );
     }
+
+    #[test]
+    fn a_refresh_logs_only_the_failures_the_last_one_did_not_have() {
+        let error = |message: &str| LauncherError::new(ErrorCode::LauncherUpdateRequired, message);
+        let product = |id: &str, message: &str| (ProductId(id.into()), error(message));
+        let refreshed = |product_errors: Vec<_>| CatalogState::Refreshed { product_errors };
+        let failed = |message: &str| CatalogState::Failed {
+            error: error(message),
+        };
+        let count = |last: &CatalogState, done: &CatalogState| new_failures(last, done).len();
+
+        let old = refreshed(vec![product("eod", "needs 0.3.0")]);
+        assert_eq!(count(&CatalogState::NotRefreshed, &old), 1);
+        assert_eq!(count(&old, &old), 0, "the same failure again");
+        let more = refreshed(vec![
+            product("eod", "needs 0.3.0"),
+            product("classic", "needs 0.3.0"),
+        ]);
+        let lines = new_failures(&old, &more);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("catalog: classic manifest failed: "));
+        assert_eq!(
+            count(&old, &refreshed(vec![product("eod", "needs 0.4.0")])),
+            1
+        );
+        assert_eq!(count(&refreshed(vec![]), &old), 1, "back after a success");
+
+        assert_eq!(count(&old, &failed("offline")), 1);
+        assert_eq!(count(&failed("offline"), &failed("offline")), 0);
+        assert_eq!(count(&failed("offline"), &failed("bad feed")), 1);
+        assert_eq!(count(&failed("offline"), &refreshed(vec![])), 0);
+    }
 }
 
 /// Reply to `get_product_state`.
@@ -960,28 +992,23 @@ impl Launcher {
     /// Starts a catalog refresh unless one is running; emits [`STATE_EVENT`] when
     /// it ends.
     fn refresh_in_background<R: Runtime>(self: &Arc<Self>, app: &AppHandle<R>) {
-        {
+        let last = {
             let mut catalog = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
             if *catalog == CatalogState::Refreshing {
                 return;
             }
-            *catalog = CatalogState::Refreshing;
-        }
+            std::mem::replace(&mut *catalog, CatalogState::Refreshing)
+        };
         let (launcher, app) = (Arc::clone(self), app.clone());
         std::thread::spawn(move || {
             launcher.releases.warm(&launcher.state);
             let done = match launcher.refresh_catalog() {
-                Ok(product_errors) => {
-                    for (product, error) in &product_errors {
-                        launcher.log(&format!("catalog: {} manifest failed: {error}", product.0));
-                    }
-                    CatalogState::Refreshed { product_errors }
-                }
-                Err(error) => {
-                    launcher.log(&format!("catalog refresh failed: {error}"));
-                    CatalogState::Failed { error }
-                }
+                Ok(product_errors) => CatalogState::Refreshed { product_errors },
+                Err(error) => CatalogState::Failed { error },
             };
+            for line in new_failures(&last, &done) {
+                launcher.log(&line);
+            }
             launcher.releases.warm(&launcher.state);
             *launcher.catalog.lock().unwrap_or_else(|e| e.into_inner()) = done;
             let _ = app.emit(STATE_EVENT, Versioned::new(()));
@@ -1004,6 +1031,29 @@ impl Launcher {
         let failures = fetched.failures().to_vec();
         catalog::apply(&mut *locked(&self.state)?, fetched)?;
         Ok(failures)
+    }
+}
+
+/// The log lines of a refresh that ended as `done`: its failures, except those the
+/// refresh before it (`last`) ended with too. The refresh runs every 20 minutes, and
+/// the diagnostics report holds only the end of the log.
+fn new_failures(last: &CatalogState, done: &CatalogState) -> Vec<String> {
+    match done {
+        CatalogState::Refreshed { product_errors } => {
+            let known = match last {
+                CatalogState::Refreshed { product_errors } => product_errors.as_slice(),
+                _ => &[],
+            };
+            product_errors
+                .iter()
+                .filter(|failure| !known.contains(failure))
+                .map(|(product, error)| format!("catalog: {} manifest failed: {error}", product.0))
+                .collect()
+        }
+        CatalogState::Failed { error } if last != done => {
+            vec![format!("catalog refresh failed: {error}")]
+        }
+        _ => Vec::new(),
     }
 }
 
