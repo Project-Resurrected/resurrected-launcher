@@ -749,7 +749,7 @@ pub async fn set_launcher_auto_download(
     enabled: bool,
 ) -> Result<(), LauncherError> {
     let mut state = locked(&launcher.state)?;
-    let mut preferences = state.preferences().clone();
+    let mut preferences = state.preferences_for_write()?;
     preferences.download_launcher_updates_automatically = enabled;
     state.set_preferences(preferences)
 }

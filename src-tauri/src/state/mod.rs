@@ -413,6 +413,21 @@ impl StateStore {
         &self.preferences
     }
 
+    /// The preferences to change and hand to [`Self::set_preferences`]. A file that was
+    /// locked when the store opened left the defaults here; once it can be read its
+    /// content is adopted, so saving one setting never resets the others.
+    pub fn preferences_for_write(&mut self) -> Result<Preferences, LauncherError> {
+        if let Some(fresh) = self.recheck::<Preferences>(
+            PREFERENCES_FILE,
+            PREFERENCES_SCHEMA,
+            Preferences::validate,
+        )? {
+            self.preferences = fresh;
+        }
+        Ok(self.preferences.clone())
+    }
+
+    /// Replaces the preferences. Start from [`Self::preferences_for_write`].
     pub fn set_preferences(&mut self, preferences: Preferences) -> Result<(), LauncherError> {
         preferences.validate().map_err(invalid)?;
         self.recheck::<Preferences>(PREFERENCES_FILE, PREFERENCES_SCHEMA, Preferences::validate)?;
@@ -893,6 +908,32 @@ mod tests {
             fs::read(dir.path().join(aside)).unwrap(),
             b"{ newer launcher, half-parsed"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preferences_locked_at_start_survive_the_next_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PREFERENCES_FILE);
+        let saved = Preferences {
+            d2r_location: Some(PathBuf::from(r"D:\Games\D2R")),
+            start_with_windows: true,
+            ..Preferences::default()
+        };
+        StateStore::open(dir.path())
+            .set_preferences(saved.clone())
+            .unwrap();
+        let lock = hold(&path, 0);
+        let mut store = StateStore::open(dir.path());
+        assert_eq!(store.preferences(), &Preferences::default());
+        assert!(store.preferences_for_write().is_err());
+        drop(lock);
+
+        let mut prefs = store.preferences_for_write().unwrap();
+        assert_eq!(prefs, saved);
+        prefs.download_launcher_updates_automatically = false;
+        store.set_preferences(prefs.clone()).unwrap();
+        assert_eq!(StateStore::open(dir.path()).preferences(), &prefs);
     }
 
     #[test]

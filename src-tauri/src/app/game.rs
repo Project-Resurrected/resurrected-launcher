@@ -624,7 +624,7 @@ impl Launcher {
         refuse_linked_root(&location.path)?;
         self.refuse_if_game_running(&location.path)?;
         let mut state = locked(&self.state)?;
-        let mut prefs = state.preferences().clone();
+        let mut prefs = state.preferences_for_write()?;
         prefs.set_location(product, &location.path, &others);
         state.set_preferences(prefs)?;
         drop(state);
