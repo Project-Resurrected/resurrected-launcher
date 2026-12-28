@@ -370,7 +370,7 @@ impl Tx<'_> {
                 entries: entries.clone(),
             });
             self.j.save()?;
-            self.j.save_progress(b, 0)?;
+            self.j.save_progress(b, 0);
             self.check(b, FaultPoint::BeforeStep)?;
             let mut saved = Instant::now();
             for (i, entry) in entries.iter().enumerate() {
@@ -388,7 +388,7 @@ impl Tx<'_> {
                 // A diagnostics hint recovery never reads: a durable write per entry
                 // cost ~9 ms each, minutes on a 30,000-file release (#307).
                 if i + 1 == entries.len() || saved.elapsed() >= PROGRESS_HINT_INTERVAL {
-                    self.j.save_progress(b, i + 1)?;
+                    self.j.save_progress(b, i + 1);
                     saved = Instant::now();
                 }
                 // Cleanup's few whole-folder deletes are no measure of its time.

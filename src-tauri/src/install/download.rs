@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use ureq::http::Uri;
 use ureq::tls::TlsConfig;
 
+use super::journal::replace_retrying_transient;
 use super::paths::TransactionPaths;
 use crate::catalog::Archive;
 use crate::contract::{ErrorCode, LauncherError, Sha256Digest};
@@ -345,7 +346,8 @@ impl Downloader {
             let _ = fs::remove_file(partial);
         }
         result?;
-        fs::rename(partial, dest).map_err(|e| io_error("renaming download to", dest, e))?;
+        replace_retrying_transient(partial, dest)
+            .map_err(|e| io_error("renaming download to", dest, e))?;
         Ok(Fetched::Downloaded)
     }
 
@@ -374,7 +376,8 @@ impl Downloader {
             .download_to(url, partial, expect, cancel, progress)
             .and_then(|(n, digest)| {
                 let digest = nonzero(digest)?;
-                fs::rename(partial, dest).map_err(|e| io_error("renaming download to", dest, e))?;
+                replace_retrying_transient(partial, dest)
+                    .map_err(|e| io_error("renaming download to", dest, e))?;
                 Ok((n, digest))
             });
         if result.is_err() {
