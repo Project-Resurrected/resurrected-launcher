@@ -468,10 +468,14 @@ impl Journal {
 
     /// Per-entry progress, rewritten at most once a second: a hint for
     /// diagnostics, never read by recovery.
-    pub fn save_progress(&self, boundary: Boundary, done: usize) -> Result<(), LauncherError> {
+    /// Best effort for that reason: a file another program holds for a moment must
+    /// not fail the step and roll the operation back.
+    pub fn save_progress(&self, boundary: Boundary, done: usize) {
         let path = progress_path(&self.paths.root);
         let text = format!("{boundary:?} {done}\n");
-        write_atomic(&path, text.as_bytes()).map_err(|e| io_error("writing progress", &path, e))
+        if write_atomic(&path, text.as_bytes()).is_err() {
+            let _ = fs::remove_file(sibling(&path, ".tmp"));
+        }
     }
 
     /// Closes the journal after `CleanedUp`.
@@ -534,9 +538,25 @@ fn transient(e: &io::Error) -> bool {
 /// retry never acts on a state the journal did not plan; otherwise (and once the
 /// attempts run out) the last error is returned unchanged.
 fn rename_retrying_transient(r: &PlannedRename) -> io::Result<()> {
+    retrying_transient(
+        || durable_rename(&r.from, &r.to, false),
+        || r.on_disk() == EntryOnDisk::NotDone,
+    )
+}
+
+/// Moves a finished download from `from` over `to`, re-attempted the same way: the
+/// scanner that opens a new file is the usual holder.
+pub(super) fn replace_retrying_transient(from: &Path, to: &Path) -> io::Result<()> {
+    retrying_transient(|| durable_rename(from, to, true), || from.exists())
+}
+
+fn retrying_transient(
+    rename: impl Fn() -> io::Result<()>,
+    still_to_do: impl Fn() -> bool,
+) -> io::Result<()> {
     let mut pauses = RENAME_BACKOFF_MS.iter();
     loop {
-        let e = match durable_rename(&r.from, &r.to, false) {
+        let e = match rename() {
             Ok(()) => return Ok(()),
             Err(e) => e,
         };
@@ -544,7 +564,7 @@ fn rename_retrying_transient(r: &PlannedRename) -> io::Result<()> {
             return Err(e);
         };
         pause(std::time::Duration::from_millis(ms));
-        if r.on_disk() != EntryOnDisk::NotDone {
+        if !still_to_do() {
             return Err(e);
         }
     }
@@ -570,7 +590,7 @@ fn pause(d: std::time::Duration) {
 
 /// Injects `n` access-denied refusals into this thread's next renames.
 #[cfg(test)]
-fn inject_access_denied(n: u32) {
+pub(super) fn inject_access_denied(n: u32) {
     RENAME_FAULTS.with(|f| f.set(n));
     PAUSES.with(|p| p.borrow_mut().clear());
 }
@@ -679,6 +699,19 @@ mod tests {
             unreachable!()
         };
         assert_eq!(fs::read(r.to.join("a.txt")).unwrap(), b"x");
+        assert_eq!(PAUSES.with(|p| p.borrow().len()), 2);
+    }
+
+    #[test]
+    fn a_download_survives_a_transient_access_denied() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a.zip.partial"), dir.path().join("a.zip"));
+        fs::write(&from, b"new").unwrap();
+        fs::write(&to, b"old").unwrap();
+        inject_access_denied(2);
+        replace_retrying_transient(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        assert!(!from.exists());
         assert_eq!(PAUSES.with(|p| p.borrow().len()), 2);
     }
 
